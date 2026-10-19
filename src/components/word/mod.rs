@@ -1,4 +1,5 @@
 mod background;
+mod close_guard;
 #[cfg(feature = "desktop")]
 mod clipboard;
 mod document_layout;
@@ -6,6 +7,7 @@ pub(crate) mod document_renderer;
 mod editor_surface;
 mod file_actions;
 mod file_backstage;
+mod file_explorer;
 mod javascript;
 mod outline;
 mod page_furniture_dialog;

@@ -56,6 +56,8 @@ fn main() {
     .expect("embedded app icon must contain 128 × 128 RGBA pixels");
     let desktop_config = dioxus::desktop::Config::default()
         .with_menu(None)
+        // Keep native close requests alive until the workspace confirms exit.
+        .with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides)
         .with_window(
             dioxus::desktop::WindowBuilder::new()
                 .with_inner_size(dioxus::desktop::LogicalSize::new(1440.0, 900.0))

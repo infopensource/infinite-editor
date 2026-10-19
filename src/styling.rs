@@ -14,6 +14,7 @@ macro_rules! word_css {
             include_str!("../assets/styling/word/status.css"),
             include_str!("../assets/styling/word/page-furniture.css"),
             include_str!("../assets/styling/word/outline.css"),
+            include_str!("../assets/styling/word/file-explorer.css"),
             include_str!("../assets/styling/word/title-bar-refinements.css"),
             include_str!("../assets/styling/word/page-furniture-refinements.css"),
             include_str!("../assets/styling/word/title-bar-actions.css"),

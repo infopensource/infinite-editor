@@ -298,16 +298,27 @@ pub(super) fn handle_save_document(
     });
 }
 
-// A caller creating a new document must wait for a successful save, including
+// A caller replacing or closing a document must wait for a successful save, including
 // the file picker. Cancellation or failure leaves the current document intact.
 pub(super) async fn save_document_now(
-    mut document: Signal<ProjectDocument>,
+    document: Signal<ProjectDocument>,
     resources: Signal<ResourceBundle>,
     current_location: Signal<Option<DocumentLocation>>,
     mut status_hint: Signal<String>,
     saved_document: Signal<ProjectDocument>,
 ) -> bool {
     status_hint.set("正在保存…".into());
+    if !sync_document_from_editor(document, status_hint).await {
+        return false;
+    }
+    save_current_document(document, resources, current_location, status_hint, saved_document).await
+}
+
+// Flush pending rich-text edits before trusting the Rust dirty state.
+pub(super) async fn sync_document_from_editor(
+    mut document: Signal<ProjectDocument>,
+    mut status_hint: Signal<String>,
+) -> bool {
     let result = super::javascript::eval_reply::<Option<String>>(r#"
             if (document.getElementById('infinite-prosemirror-host')) {
                 const prepared = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host');
@@ -318,30 +329,16 @@ pub(super) async fn save_document_now(
     match result {
         Ok(Some(markdown)) => {
             document.write().markdown = markdown;
-            save_current_document(
-                document,
-                resources,
-                current_location,
-                status_hint,
-                saved_document,
-            )
-            .await
+            true
         }
         Ok(None) => {
             // The File tab unmounts the editor; the Rust document is authoritative there.
             let mounted = super::javascript::eval_reply::<bool>("return !!document.querySelector('.editor-surface');")
                 .await;
             if matches!(mounted, Ok(false)) {
-                save_current_document(
-                    document,
-                    resources,
-                    current_location,
-                    status_hint,
-                    saved_document,
-                )
-                .await
+                true
             } else {
-                status_hint.set("请完成当前输入后再保存".into());
+                status_hint.set("请完成当前输入后再继续操作".into());
                 false
             }
         }

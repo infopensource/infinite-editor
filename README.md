@@ -40,6 +40,11 @@ document has unsaved changes, the editor asks whether to save, discard, or
 cancel before replacing it. Linux file managers that provide a `file://` URL
 instead of a file object are handled the same way.
 
+Closing the desktop window (including a system close request such as Alt+F4)
+checks the latest editor content for unsaved changes. Choose **Save and exit**,
+**Don't save**, or **Cancel**. Cancelling the save dialog or a failed save keeps
+the editor open; changes made during saving must be saved before exiting.
+
 Portable `.infdoc` files are ZIP containers with a fixed manifest:
 
 ```text

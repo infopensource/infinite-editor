@@ -60,6 +60,7 @@ struct ClipboardPasteRequest {
 
 #[component]
 pub fn WordWorkspace() -> Element {
+    let explorer = super::file_explorer::use_explorer();
     let mut active_tab = use_signal(|| RibbonTab::Home);
     let mut zoom = use_signal(|| 100u16);
     let mut editor_mode = use_signal(|| EditorMode::Wysiwyg);
@@ -78,6 +79,7 @@ pub fn WordWorkspace() -> Element {
     let mut new_saving = use_signal(|| false);
     let mut new_save_feedback = use_signal(String::new);
     let mut new_request_pending = use_signal(|| false);
+    let mut close_requested = use_signal(|| false);
     let mut auto_save_enabled = use_signal(|| false);
     let mut auto_save_start_pending = use_signal(|| false);
     let mut auto_save_error = use_signal(|| None::<String>);
@@ -480,6 +482,18 @@ pub fn WordWorkspace() -> Element {
             "data-page-layout": serde_json::to_string(&current_document.layout).unwrap_or_default(),
             {drop_bridge}
             ResizeHandles {}
+            super::close_guard::CloseDocumentGuard {
+                requested: close_requested,
+                document,
+                saved_document,
+                resources,
+                current_location,
+                status_hint,
+                document_revision,
+                busy: open_pending() || import_pending() || new_request_pending()
+                    || new_dialog_visible() || new_saving() || auto_save_start_pending()
+                    || browse_pending() || export_pending(),
+            }
             super::page_furniture_dialog::PageFurnitureDialogTemplate {}
             TitleBar {
                 document_title: title_name.clone(),
@@ -513,6 +527,7 @@ pub fn WordWorkspace() -> Element {
                 },
                 on_rename: move |title| document.write().layout.document.title = title,
                 on_save: move |_| handle_save_document(document, resources, current_location, status_hint, saved_document),
+                on_close: move |_| close_requested.set(true),
                 on_command: move |command| {
                     if editor_mode() == EditorMode::Wysiwyg {
                         prosemirror_surface::run_command(command);
@@ -711,7 +726,22 @@ pub fn WordWorkspace() -> Element {
                 }
             } else {
                 div { class: "document-workspace",
-                super::outline::Outline { document, editor_mode: editor_mode() }
+                super::file_explorer::FileExplorer {
+                    state: explorer,
+                    document,
+                    editor_mode: editor_mode(),
+                    current_file: current_location().map(|location| location.path().to_path_buf()),
+                    title: title_name.clone(),
+                    dirty: document_dirty(),
+                    busy: open_pending() || import_pending() || new_request_pending()
+                        || new_saving() || new_dialog_visible() || auto_save_start_pending(),
+                    on_open: move |path| {
+                        #[cfg(feature = "desktop")]
+                        open_dropped_paths(vec![path]);
+                        #[cfg(not(feature = "desktop"))]
+                        let _ = path;
+                    },
+                }
                 EditorSurface {
                     editor_mode: editor_mode(),
                     markdown_preview_open: markdown_preview_open(),

@@ -31,16 +31,6 @@ fn maximize_window() {
 }
 
 #[cfg(feature = "desktop")]
-fn close_window() {
-    dioxus::desktop::window().close();
-}
-
-#[cfg(not(feature = "desktop"))]
-fn close_window() {
-    // No-op for non-desktop platforms
-}
-
-#[cfg(feature = "desktop")]
 fn is_maximized() -> bool {
     dioxus::desktop::window().is_maximized()
 }
@@ -87,6 +77,7 @@ pub fn TitleBar(
     on_toggle_auto_save: EventHandler<()>,
     on_rename: EventHandler<String>,
     on_save: EventHandler<()>,
+    on_close: EventHandler<()>,
     on_command: EventHandler<String>,
 ) -> Element {
     let mut editing = use_signal(|| false);
@@ -223,7 +214,7 @@ pub fn TitleBar(
                     class: "window-btn close",
                     aria_label: "关闭窗口",
                     onpointerdown: move |evt| evt.stop_propagation(),
-                    onclick: move |_| close_window(),
+                    onclick: move |_| on_close.call(()),
                     TitleIcon { name: "close" }
                 }
             }

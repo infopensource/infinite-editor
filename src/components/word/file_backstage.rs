@@ -637,6 +637,8 @@ pub fn NewDocumentDialog(
     status: String,
     importing: bool,
     opening: bool,
+    #[props(default)]
+    closing: bool,
     on_cancel: EventHandler<()>,
     on_discard: EventHandler<()>,
     on_save: EventHandler<()>,
@@ -647,12 +649,13 @@ pub fn NewDocumentDialog(
             on_open_change: move |open: bool| { if !open && !saving { on_cancel.call(()); } },
             class: "editor-progress-backdrop",
             DialogContent {
-                id: "new-document-dialog",
+                id: if closing { "close-document-dialog" } else { "new-document-dialog" },
                 class: "dialog-card new-document-dialog",
                 header { class: "dialog-header",
                     DialogTitle { class: "new-document-title", "保存对当前文档的更改吗？" }
                     p {
-                        if opening { "打开文件前，可以保存当前文档中的修改。" }
+                        if closing { "退出前，可以保存当前文档中的修改。" }
+                        else if opening { "打开文件前，可以保存当前文档中的修改。" }
                         else if importing { "导入文件前，可以保存当前文档中的修改。" }
                         else { "新建文档前，可以保存当前文档中的修改。" }
                     }
@@ -661,10 +664,11 @@ pub fn NewDocumentDialog(
                     p { class: "new-document-feedback", role: "status", "{status}" }
                 }
                 footer { class: "dialog-footer",
-                    button { id: "new-discard", class: "dialog-btn discard", disabled: saving, onclick: move |_| on_discard.call(()), "不保存" }
-                    button { id: "new-cancel", class: "dialog-btn ghost", disabled: saving, onclick: move |_| on_cancel.call(()), "取消" }
-                    button { id: "new-save", class: "dialog-btn primary", disabled: saving, onclick: move |_| on_save.call(()),
+                    button { id: if closing { "close-discard" } else { "new-discard" }, class: "dialog-btn discard", disabled: saving, onclick: move |_| on_discard.call(()), "不保存" }
+                    button { id: if closing { "close-cancel" } else { "new-cancel" }, class: "dialog-btn ghost", disabled: saving, onclick: move |_| on_cancel.call(()), "取消" }
+                    button { id: if closing { "close-save" } else { "new-save" }, class: "dialog-btn primary", disabled: saving, onclick: move |_| on_save.call(()),
                         if saving { "正在保存…" }
+                        else if closing { "保存并退出" }
                         else if opening { "保存并打开" }
                         else if importing { "保存并导入" }
                         else { "保存并新建" }

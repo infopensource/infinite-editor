@@ -74,6 +74,42 @@ try {
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
   await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
+  if (process.argv.includes('--close')) {
+    // Exercise the production close callback in the web build. The desktop
+    // close action is a no-op here, allowing assertions after an approved exit.
+    const close = `document.querySelector('.window-btn.close').click()`;
+    await evaluate(close);
+    await pause(200);
+    if (await evaluate(`!!document.getElementById('close-document-dialog')`)) throw new Error('Clean document prompted to save');
+    await evaluate(`document.querySelector('.ProseMirror').focus()`);
+    await send('Input.insertText', { text: '退出时必须保留的内容' }, sessionId);
+    // Do not wait for the rich-text change debounce before closing.
+    await evaluate(close);
+    await until(`!!document.getElementById('close-document-dialog')`, 'Immediate close missed pending rich-text edits');
+    await evaluate(close);
+    await pause(100);
+    if (await evaluate(`document.querySelectorAll('#close-document-dialog').length !== 1`)) throw new Error('Repeated close duplicated confirmation');
+    if (!await evaluate(`document.getElementById('close-save').textContent === '保存并退出'`)) throw new Error('Wrong close action label');
+    await evaluate(`document.getElementById('close-cancel').click()`);
+    await until(`!document.getElementById('close-document-dialog')`, 'Cancel failed');
+    if (!await evaluate(`window.InfiniteMarkdownEditor.getValue().includes('退出时必须保留的内容')`)) throw new Error('Cancel lost content');
+    await evaluate(close);
+    await until(`!!document.getElementById('close-save')`, 'Cannot reopen confirmation');
+    await evaluate(`document.getElementById('close-save').click()`);
+    await until(`document.getElementById('close-document-dialog')?.textContent.includes('不支持') && !document.getElementById('close-save').disabled`, 'Failed save dismissed confirmation');
+    if (!await evaluate(`window.InfiniteMarkdownEditor.getValue().includes('退出时必须保留的内容')`)) throw new Error('Failed save lost content');
+    await evaluate(`document.getElementById('close-cancel').click()`);
+    await until(`!document.getElementById('close-document-dialog')`, 'Cannot cancel after save failure');
+    await evaluate(`[...document.querySelectorAll('.tabs-row button')].find(button => button.textContent === '文件').click()`);
+    await until(`!!document.getElementById('file-new')`, 'File tab did not mount');
+    await evaluate(close);
+    await until(`!!document.getElementById('close-document-dialog')`, 'File tab close missed unsaved document');
+    if (await evaluate(`!!document.querySelector('#close-document-dialog .new-document-feedback')`)) throw new Error('Previous error leaked into new confirmation');
+    await evaluate(`document.getElementById('close-discard').click()`);
+    await until(`!document.getElementById('close-document-dialog')`, 'Discard did not approve exit');
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify({ ok: true, checks: ['clean close', 'immediate rich-text close', 'repeated close', 'cancel preserves content', 'save failure preserves content', 'File tab close', 'explicit discard'] }));
+  } else {
   await until(`!!document.getElementById('title-auto-save')`, 'AutoSave did not mount');
   const toggle = `document.getElementById('title-auto-save')`;
   if (await evaluate(`${toggle}.disabled`)) throw new Error('AutoSave is disabled for an empty untitled document');
@@ -143,6 +179,7 @@ try {
   }
   if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
   console.log(JSON.stringify({ ok: true, checks: ['untitled AutoSave toggle', 'blank New', 'cancel New', 'save failure preserves content', 'discard resets history', 'responsive title bar'], output }));
+  }
 } finally {
   browser.kill();
   server.close();
