@@ -74,7 +74,62 @@ try {
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
   await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
-  if (process.argv.includes('--close')) {
+  if (process.argv.includes('--note-settings')) {
+    const tab = name => `[...document.querySelectorAll('.tabs-row button')].find(button => button.textContent === '${name}').click()`;
+    const change = async (id, value) => {
+      await evaluate(`(() => { const input = document.getElementById('${id}'); input.value = '${value}'; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    };
+    const layout = async () => {
+      await evaluate(tab('布局'));
+      await until(`!!document.getElementById('document-default-note-kind') && !!document.querySelector('.ProseMirror')`, 'Layout did not mount');
+    };
+    const settings = async () => {
+      await evaluate(tab('文件'));
+      await until(`!!document.getElementById('file-new')`, 'File tab did not mount');
+      await evaluate(`document.getElementById('file-settings').click()`);
+      await until(`!!document.getElementById('global-default-note-kind')`, 'Global note setting is missing');
+    };
+    const globalDefault = async value => {
+      await settings();
+      await change('global-default-note-kind', value);
+      await until(`localStorage.getItem('infinite-editor.default-note-kind') === '${value}'`, 'Global note preference was not persisted');
+    };
+    const effective = kind => `getComputedStyle(document.querySelector('.infinite-pm-surface')).getPropertyValue('--document-note-default').trim() === '${kind}'`;
+    await layout();
+    if (!await evaluate(`document.getElementById('document-default-note-kind').value === 'inherit'`)) throw new Error('New document does not inherit');
+    await globalDefault('footnote');
+    if (await evaluate(`!!document.querySelector('.title-dirty.is-dirty')`)) throw new Error('Global preference marked the document dirty');
+    await layout();
+    await until(effective('footnote'), 'Document did not inherit global footnote default');
+    await change('document-default-note-kind', 'endnote');
+    await until(effective('endnote'), 'Document endnote override did not apply');
+    await globalDefault('endnote');
+    await layout();
+    await change('document-default-note-kind', 'footnote');
+    await until(effective('footnote'), 'Document footnote override did not apply');
+    await change('document-default-note-kind', 'inherit');
+    await until(effective('endnote'), 'Resetting document inheritance did not apply global default');
+    if (await evaluate(`!!document.querySelector('.title-dirty.is-dirty')`)) throw new Error('Returning to inheritance changed the blank document');
+    await globalDefault('footnote');
+    await send('Page.reload', {}, sessionId);
+    await until(`!!document.querySelector('.ProseMirror') && ${effective('footnote')}`, 'Global default did not survive reload');
+    if (await evaluate(`!!document.querySelector('.title-dirty.is-dirty')`)) throw new Error('Loading a global preference marked the document dirty');
+    await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown')).click()`);
+    await until(`!!document.querySelector('.cm-editor')`, 'Source editor did not mount');
+    const markdown = '普通注释[^1]，显式尾注[^e1]，显式脚注[^f1]。\n\n[^1]: 跟随默认。\n\n[^e1]: 保持原位。\n\n[^f1]: 页底脚注。';
+    await evaluate(`window.InfiniteMarkdownEditor.replaceAll(${JSON.stringify(markdown)}, 'source')`);
+    await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(markdown)}`, 'Source update did not apply');
+    await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent === '所见即所得').click()`);
+    await until(`!!document.querySelector('[data-footnote-definition="1"][data-note-kind="footnote"]') && document.querySelector('.infinite-pm-page')?.dataset.paginationState === 'idle'`, 'Inherited note was not laid out as a footnote');
+    if (await evaluate(`!!document.querySelector('[data-footnote-definition="e1"][data-note-kind="footnote"]')`)) throw new Error('Global default overrode explicit endnote identifier');
+    await globalDefault('endnote');
+    await layout();
+    await until(`document.querySelector('.infinite-pm-page')?.dataset.paginationState === 'idle' && !document.querySelector('[data-footnote-definition="1"][data-note-kind="footnote"]')`, 'Global endnote default did not restore original placement');
+    if (!await evaluate(`!!document.querySelector('[data-footnote-definition="f1"][data-note-kind="footnote"]')`)) throw new Error('Global default overrode explicit footnote identifier');
+    if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(markdown)}`)) throw new Error('Changing note defaults rewrote Markdown');
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify({ ok: true, checks: ['global preference persistence', 'clean document stays clean', 'document overrides', 'reset inheritance', 'reload', 'effective footnote layout', 'explicit identifiers', 'Markdown preserved'] }));
+  } else if (process.argv.includes('--close')) {
     // Exercise the production close callback in the web build. The desktop
     // close action is a no-op here, allowing assertions after an approved exit.
     const close = `document.querySelector('.window-btn.close').click()`;

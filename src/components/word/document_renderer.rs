@@ -25,7 +25,7 @@ pub(crate) fn escape_css_string(value: &str) -> String {
 
 pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, String> {
     let parser = ParserGateway::markdown_rs();
-    let reference_definitions = reference_definition_source(source)?;
+    let (reference_definitions, note_definitions) = definition_sources(source)?;
     let mut output = String::new();
     let mut section_start = 0usize;
 
@@ -37,7 +37,8 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
         if section.trim().is_empty() {
             output.push_str("<p><br></p>");
         } else {
-            let tree = markdown::to_mdast(section, &math_parse_options())
+            let parse_source = format!("{section}\n\n{note_definitions}");
+            let tree = markdown::to_mdast(&parse_source, &math_parse_options())
                 .map_err(|error| error.to_string())?;
             let Node::Root(root) = tree else {
                 return Err("Markdown 根节点无效".to_string());
@@ -46,18 +47,38 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
                 let Some(position) = child.position() else {
                     continue;
                 };
-                let block_source = &section[position.start.offset..position.end.offset];
-                let render_source =
-                    if reference_definitions.is_empty() || matches!(child, Node::Definition(_)) {
-                        block_source.to_string()
-                    } else {
-                        format!("{block_source}\n\n{reference_definitions}")
-                    };
-                let html = parser
-                    .render_html(&render_source)
-                    .map_err(|error| error.message)?;
+                if position.start.offset >= section.len() {
+                    continue;
+                }
+                let html = if let Node::FootnoteDefinition(note) = &child {
+                    let mut content = String::new();
+                    for child in &note.children {
+                        content.push_str(&render_note_aware_block(
+                            &parser,
+                            section,
+                            child,
+                            &reference_definitions,
+                            true,
+                        )?);
+                    }
+                    let id = escape_html(&note.identifier);
+                    format!(
+                        "<section data-footnote-definition=\"{id}\" class=\"footnote-definition\"><span class=\"footnote-label\">[{id}]</span><div data-footnote-content=\"true\" class=\"footnote-content\">{content}</div></section>"
+                    )
+                } else {
+                    render_note_aware_block(
+                        &parser,
+                        section,
+                        &child,
+                        &reference_definitions,
+                        false,
+                    )?
+                };
                 let from = byte_offset_to_utf16(source, section_start + position.start.offset);
-                let to = byte_offset_to_utf16(source, section_start + position.end.offset);
+                let to = byte_offset_to_utf16(
+                    source,
+                    section_start + position.end.offset.min(section.len()),
+                );
                 output.push_str(&annotate_source_position(&html, from, to));
             }
         }
@@ -76,21 +97,118 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
     Ok(output)
 }
 
-fn reference_definition_source(source: &str) -> Result<String, String> {
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+// Replace only parsed references, so examples in code and escaped Markdown
+// remain literal. The ordinary compiler still owns escaping and formatting.
+fn render_note_aware_block(
+    parser: &ParserGateway,
+    source: &str,
+    node: &Node,
+    definitions: &str,
+    in_note: bool,
+) -> Result<String, String> {
+    let Some(position) = node.position() else {
+        return Ok(String::new());
+    };
+    let mut block =
+        source[position.start.offset..position.end.offset.min(source.len())].to_string();
+    let mut prefix = "INFINITENOTEREFERENCE".to_string();
+    fn references<'a>(node: &'a Node, output: &mut Vec<&'a markdown::mdast::FootnoteReference>) {
+        if let Node::FootnoteReference(reference) = node {
+            output.push(reference);
+        }
+        if let Some(children) = node.children() {
+            for child in children {
+                references(child, output);
+            }
+        }
+    }
+    let mut refs = Vec::new();
+    references(node, &mut refs);
+    if !refs.is_empty() {
+        while source.contains(&prefix) {
+            prefix.push('X');
+        }
+    }
+    let mut replacements = Vec::new();
+    for (index, reference) in refs.iter().enumerate().rev() {
+        let Some(range) = &reference.position else {
+            continue;
+        };
+        if range.end.offset > source.len() {
+            continue;
+        }
+        // Keep the original punctuation boundaries so replacing a reference
+        // cannot change the surrounding Markdown emphasis delimiter rules.
+        let token = format!("[^{prefix}{index}TOKEN]");
+        block.replace_range(
+            range.start.offset - position.start.offset..range.end.offset - position.start.offset,
+            &token,
+        );
+        let id = escape_html(&reference.identifier);
+        replacements.push((
+            token,
+            format!(
+                "<sup data-footnote-reference=\"{id}\" class=\"footnote-reference\">[{id}]</sup>"
+            ),
+        ));
+    }
+    if in_note {
+        block = block
+            .split('\n')
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 0 {
+                    line
+                } else {
+                    line.strip_prefix("    ")
+                        .or_else(|| line.strip_prefix('\t'))
+                        .unwrap_or(line)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if !definitions.is_empty() && !matches!(node, Node::Definition(_)) {
+        block.push_str("\n\n");
+        block.push_str(definitions);
+    }
+    let mut html = parser.render_html(&block).map_err(|error| error.message)?;
+    for (token, reference) in replacements {
+        html = html.replace(&token, &reference);
+    }
+    Ok(html)
+}
+
+fn definition_sources(source: &str) -> Result<(String, String), String> {
     let tree =
         markdown::to_mdast(source, &math_parse_options()).map_err(|error| error.to_string())?;
     let Node::Root(root) = tree else {
         return Err("Markdown 根节点无效".to_string());
     };
 
-    Ok(root
-        .children
-        .iter()
-        .filter(|node| matches!(node, Node::Definition(_)))
-        .filter_map(Node::position)
-        .map(|position| &source[position.start.offset..position.end.offset])
-        .collect::<Vec<_>>()
-        .join("\n"))
+    let mut links = Vec::new();
+    let mut notes = Vec::new();
+    for node in &root.children {
+        let Some(position) = node.position() else {
+            continue;
+        };
+        let block = &source[position.start.offset..position.end.offset];
+        match node {
+            Node::Definition(_) => links.push(block),
+            Node::FootnoteDefinition(_) => notes.push(block),
+            _ => {}
+        }
+    }
+    Ok((links.join("\n"), notes.join("\n\n")))
 }
 
 fn byte_offset_to_utf16(source: &str, offset: usize) -> usize {
@@ -109,7 +227,9 @@ fn annotate_source_position(html: &str, from: usize, to: usize) -> String {
     };
     let mut annotated = String::with_capacity(html.len() + 64);
     annotated.push_str(&html[..tag_end]);
-    annotated.push_str(&format!(r#" data-markdown-from="{from}" data-markdown-to="{to}""#));
+    annotated.push_str(&format!(
+        r#" data-markdown-from="{from}" data-markdown-to="{to}""#
+    ));
     annotated.push_str(&html[tag_end..]);
     annotated
 }
@@ -151,6 +271,39 @@ pub(crate) fn embedded_font_css(layout: &LayoutDocument, resources: &ResourceBun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_keep_their_source_order_and_cross_page_references() {
+        let html = render_html_with_page_breaks(
+            "引用[^f1]与普通注释[^plain]。\n\n[^plain]: 原位尾注。\n\n<!-- infinite-editor:page-break -->\n\n后续正文。\n\n[^f1]: 脚注 **加粗**。\n\n    第二段。",
+        ).unwrap();
+        assert!(html.contains("data-footnote-reference=\"f1\""), "{html}");
+        assert!(html.contains("data-footnote-reference=\"plain\""), "{html}");
+        assert!(
+            html.find("data-footnote-definition=\"plain\"").unwrap()
+                < html.find("后续正文").unwrap(),
+            "{html}"
+        );
+        assert!(html.contains("脚注 <strong>加粗</strong>。"), "{html}");
+        assert!(html.contains("<p>第二段。</p>"), "{html}");
+        assert_eq!(
+            html.matches("data-footnote-definition=\"f1\"").count(),
+            1,
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn note_rendering_escapes_html_and_leaves_code_examples_literal() {
+        let html = render_html_with_page_breaks(
+            "引用[^f1]，代码 `[^f1]`。\n\n[^f1]: <script>alert(1)</script>",
+        )
+        .unwrap();
+        assert!(html.contains("<code>[^f1]</code>"), "{html}");
+        assert_eq!(html.matches("data-footnote-reference").count(), 1, "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(html.contains("&lt;script&gt;"), "{html}");
+    }
 
     #[test]
     fn explicit_page_break_is_inserted_between_rendered_sections() {

@@ -176,6 +176,26 @@
     line-height: var(--document-line-height, 1.8);
 }
 
+.markdown-rendered-html .footnote-definition {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.65em;
+    margin: 0 0 10px;
+    padding-top: 6px;
+    border-top: 1px solid #e2e8f0;
+    overflow-wrap: anywhere;
+}
+.markdown-rendered-html .footnote-label,
+.markdown-rendered-html .footnote-reference {
+    color: #5b4b76;
+    font-size: 0.8em;
+    font-weight: 600;
+}
+.markdown-rendered-html .footnote-content { min-width: 0; }
+.markdown-rendered-html .footnote-content > :last-child { margin-bottom: 0; }
+.document-footnotes { background: #fff; }
+.document-footnotes [data-note-continuation] { padding-top: 0; border-top: 0; }
+
 .document-renderer .markdown-rendered-html p {
     margin-bottom: var(--document-paragraph-spacing, 8pt);
 }

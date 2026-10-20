@@ -18,8 +18,22 @@ than overwritten. Saving preserves unknown fields, but reformats TOML and
 does not preserve comments. Web builds continue using localStorage.
 
 Document layout files and `Dioxus.toml` remain separate from user preferences.
+**文件 → 设置 → 全局默认注释类型** selects `endnote` or `footnote` for
+documents that follow the editor default. Desktop stores it as
+`[notes].default_kind` in the user `settings.toml`; web builds use the
+`infinite-editor.default-note-kind` localStorage key. The built-in default is
+`endnote`. Changing it applies to inheriting documents without marking their
+content or layout as modified.
 
 ## Document formats
+
+For an editable feature walkthrough, open
+[`examples/test-document.infdoc`](examples/test-document.infdoc) or its matching
+[`document.md`](examples/test-document/document.md). The
+[demo checklist](examples/test-document/README.md) covers document content,
+footnotes/endnotes, inherited defaults, page furniture, editing interactions,
+settings, saving, and export. Extreme pagination cases remain in the
+[long-paragraph fixture](examples/long-paragraph-test/README.md).
 
 Infinite Editor keeps Markdown as the source of truth and stores presentation
 settings in a human-readable TOML sidecar:
@@ -117,6 +131,37 @@ The source editor, Rust parser, WYSIWYG renderer, and serializer all use the
 same GFM dialect, including strikethrough and tables.
 Footnote references appear inline, and footnote definitions wrap as editable
 paragraphs in the WYSIWYG view.
+
+### Footnotes and endnotes
+
+Unmarked notes such as `[^1]` or `[^source]` default to **endnotes**, retaining
+their existing editable position in the document. Endnotes are never moved to
+the end automatically. Identifiers of the form `[^f1]`, `[^f2]`, etc. explicitly
+select **footnotes**; `[^e1]`, `[^e2]`, etc. explicitly select **endnotes**.
+Other identifiers use **布局 → 默认注释类型**, which offers **跟随全局**, **脚注**,
+and **尾注**. New documents and layouts without a note setting inherit the editor
+default. An explicit document override is saved in its layout file and `.infdoc`
+package:
+
+```toml
+[notes]
+default_kind = "endnote" # or "footnote"
+```
+
+Choosing **跟随全局** omits this field when saving. Existing explicit values
+continue to override the editor preference. Precedence is: explicit `f`/`e`
+identifier, document override, editor preference, built-in `endnote` default.
+Export freezes the effective default in its snapshot without changing the saved
+document's inheritance setting.
+
+In paged WYSIWYG, PDF, and paged image output, referenced footnotes reserve space
+at the bottom of the page containing their first reference. Short footnotes stay
+together when space permits; long text continues on subsequent pages. Repeated references share one
+definition. Footnotes remain directly editable and use the existing Markdown
+history and identifiers. In Seamless mode and the unpaged Markdown preview,
+all definitions remain at their source positions. Unreferenced definitions stay
+visible at their source positions in every mode. Indivisible note content too
+large for a page reports a layout error rather than being silently clipped.
 
 ### Explicit page breaks
 

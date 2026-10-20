@@ -3,3 +3,7 @@
 [appearance]
 # a = 编辑器原生; b = 桌面办公
 dialog_style = "a"
+
+[notes]
+# 全局默认；文档单独设置与显式 f/e 标识优先。
+default_kind = "endnote" # or "footnote"

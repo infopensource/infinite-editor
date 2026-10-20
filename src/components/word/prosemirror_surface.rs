@@ -1,4 +1,4 @@
-use crate::document::{ProjectDocument, ResourceBundle};
+use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
 use crate::engine::ParserGateway;
 use dioxus::prelude::*;
 
@@ -148,6 +148,7 @@ pub(super) fn ProseMirrorSurface(
     editor_revision: ReadSignal<u64>,
     page_style: String,
     seamless: bool,
+    default_note_kind: NoteKind,
     loading: Signal<bool>,
 ) -> Element {
     let error = use_signal(|| None::<String>);
@@ -155,10 +156,11 @@ pub(super) fn ProseMirrorSurface(
     let current = document.read();
     let markdown = current.markdown.clone();
     let typography = current.layout.typography.clone();
+    let default_note_kind = default_note_kind.as_str();
     let font_css = embedded_font_css(&current.layout, &resources.read());
     drop(current);
     let surface_style = format!(
-        "{page_style} --document-font-family: \"{}\"; --document-font-size: {:.3}pt; --document-line-height: {:.3}; --document-paragraph-spacing: {:.3}pt;",
+        "{page_style} --document-note-default: {default_note_kind}; --document-font-family: \"{}\"; --document-font-size: {:.3}pt; --document-line-height: {:.3}; --document-paragraph-spacing: {:.3}pt;",
         escape_css_string(&typography.body_font),
         typography.body_font_size_pt,
         typography.line_height,

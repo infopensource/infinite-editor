@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 use super::{PaperMode, RibbonTab};
+use crate::document::NoteKind;
 use crate::config::{parse_custom_paper_mm, MAX_CUSTOM_PAPER_MM, MIN_CUSTOM_PAPER_MM};
 
 #[component]
@@ -10,6 +11,9 @@ pub fn RibbonPanel(
     custom_width_mm: u16,
     custom_height_mm: u16,
     show_ruler: bool,
+    default_note_kind: Option<NoteKind>,
+    global_note_kind: NoteKind,
+    on_default_note_kind_change: EventHandler<Option<NoteKind>>,
     on_paper_mode_change: EventHandler<PaperMode>,
     on_custom_width_change: EventHandler<u16>,
     on_custom_height_change: EventHandler<u16>,
@@ -164,6 +168,22 @@ pub fn RibbonPanel(
                             }
                         }
                         div { class: "group-title", "纸张与分页" }
+                    }
+                    div { class: "ribbon-group",
+                        label {
+                            class: "note-default-control",
+                            "默认注释类型"
+                            select {
+                                id: "document-default-note-kind",
+                                aria_label: "默认注释类型",
+                                value: default_note_kind.map(NoteKind::as_str).unwrap_or("inherit"),
+                                onchange: move |evt| on_default_note_kind_change.call(NoteKind::parse(&evt.value())),
+                                option { value: "inherit", "跟随全局（{global_note_kind.label()}）" }
+                                option { value: "endnote", "尾注（保持原位）" }
+                                option { value: "footnote", "脚注（分页时放在页底）" }
+                            }
+                        }
+                        div { class: "group-title", "注释" }
                     }
                 },
                 _ => rsx! {

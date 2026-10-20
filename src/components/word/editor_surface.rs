@@ -2,7 +2,9 @@ use crate::components::ui::loading_dialog::LoadingDialog;
 use crate::config::{
     MIN_PAGE_CONTENT_WIDTH_MM, RULER_MAJOR_STEP_MM, RULER_MID_STEP_MM, RULER_MINOR_STEP_MM,
 };
-use crate::document::{Orientation, PageMargins, PaperMode, ProjectDocument, ResourceBundle};
+use crate::document::{
+    NoteKind, Orientation, PageMargins, PaperMode, ProjectDocument, ResourceBundle,
+};
 use crate::engine::EditorMode;
 use dioxus::prelude::*;
 
@@ -214,6 +216,7 @@ pub fn EditorSurface(
     orientation: Orientation,
     margins: PageMargins,
     show_ruler: bool,
+    default_note_kind: NoteKind,
     on_left_margin_change: EventHandler<f32>,
     on_right_margin_change: EventHandler<f32>,
 ) -> Element {
@@ -481,6 +484,7 @@ pub fn EditorSurface(
             }
 
             ProseMirrorSurface {
+                default_note_kind,
                 document,
                 resources,
                 document_revision,

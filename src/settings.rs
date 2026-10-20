@@ -1,4 +1,5 @@
 //! Device preferences, independent of document layout and build configuration.
+use crate::document::NoteKind;
 use crate::theme::{ThemeMode, ThemePreset, ThemeSettings};
 use std::path::{Path, PathBuf};
 
@@ -88,6 +89,47 @@ pub fn save_theme(settings: &ThemeSettings) -> Result<(), String> {
     save_theme_to(&path()?, settings)
 }
 
+fn note_default(table: &toml::Table) -> Result<NoteKind, String> {
+    let Some(notes) = table.get("notes") else {
+        return Ok(NoteKind::default());
+    };
+    let notes = notes.as_table().ok_or("notes 必须是配置表")?;
+    match notes.get("default_kind") {
+        None => Ok(NoteKind::default()),
+        Some(value) => value
+            .as_str()
+            .and_then(NoteKind::parse)
+            .ok_or_else(|| "notes.default_kind 必须为 footnote 或 endnote".into()),
+    }
+}
+
+pub fn load_note_default() -> Result<NoteKind, String> {
+    read(&path()?)?
+        .as_ref()
+        .map(note_default)
+        .transpose()
+        .map(|kind| kind.unwrap_or_default())
+}
+
+pub fn save_note_default(kind: NoteKind) -> Result<(), String> {
+    save_note_default_to(&path()?, kind)
+}
+
+fn save_note_default_to(path: &Path, kind: NoteKind) -> Result<(), String> {
+    let mut table = read(path)?.unwrap_or_default();
+    note_default(&table)?;
+    table
+        .entry("notes")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or("notes 必须是配置表")?
+        .insert(
+            "default_kind".into(),
+            toml::Value::String(kind.as_str().into()),
+        );
+    write(path, &table)
+}
+
 fn save_to(path: &Path, style_b: bool) -> Result<(), String> {
     let mut table = read(path)?.unwrap_or_default();
     // Do not silently overwrite malformed settings; retain unknown fields.
@@ -144,6 +186,51 @@ fn write(path: &Path, table: &toml::Table) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_preferences_round_trip_and_preserve_other_settings() {
+        let directory =
+            std::env::temp_dir().join(format!("infinite-note-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("settings.toml");
+        assert_eq!(
+            note_default(&toml::Table::new()).unwrap(),
+            NoteKind::Endnote
+        );
+        std::fs::write(
+            &path,
+            "custom = 42\n[appearance]\ndialog_style = 'b'\n[notes]\nfuture_option = true\n",
+        )
+        .unwrap();
+        save_note_default_to(&path, NoteKind::Footnote).unwrap();
+        let table = read(&path).unwrap().unwrap();
+        assert_eq!(note_default(&table).unwrap(), NoteKind::Footnote);
+        assert_eq!(table["custom"].as_integer(), Some(42));
+        assert_eq!(table["notes"]["future_option"].as_bool(), Some(true));
+        assert!(style(&table).unwrap());
+        save_theme_to(&path, &ThemeSettings::default()).unwrap();
+        save_to(&path, false).unwrap();
+        assert_eq!(
+            note_default(&read(&path).unwrap().unwrap()).unwrap(),
+            NoteKind::Footnote
+        );
+        save_note_default_to(&path, NoteKind::Endnote).unwrap();
+        assert_eq!(
+            note_default(&read(&path).unwrap().unwrap()).unwrap(),
+            NoteKind::Endnote
+        );
+        for invalid in [
+            "broken = [",
+            "notes = false",
+            "[notes]\ndefault_kind = 'invalid'",
+            "[notes]\ndefault_kind = 42",
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(save_note_default_to(&path, NoteKind::Footnote).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn preferences_round_trip_and_preserve_unknown_fields() {

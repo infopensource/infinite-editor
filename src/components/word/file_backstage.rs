@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_primitives::dialog::{DialogContent, DialogRoot, DialogTitle};
 use crate::theme::{ThemeMode, ThemePreset, ThemeSettings};
+use crate::document::NoteKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ExportTarget {
@@ -73,6 +74,8 @@ pub fn FileBackstage(
     has_location: bool,
     dialog_style_b: bool,
     theme: ThemeSettings,
+    default_note_kind: NoteKind,
+    on_default_note_kind_change: EventHandler<NoteKind>,
     on_dialog_style_change: EventHandler<bool>,
     on_theme_change: EventHandler<ThemeSettings>,
     on_back: EventHandler<()>,
@@ -277,7 +280,28 @@ pub fn FileBackstage(
                     BackstageSection::Settings => rsx! {
                         header { class: "file-page-header",
                             h1 { "编辑器设置" }
-                            p { "设置此设备上的界面偏好。" }
+                            p { "设置此设备上的编辑与界面偏好。" }
+                        }
+                        section { class: "file-settings-group",
+                            h2 { "注释" }
+                            p { "用于跟随全局设置的文档。文档单独设置和显式脚注、尾注标识优先。" }
+                            label {
+                                class: "note-default-control",
+                                r#for: "global-default-note-kind",
+                                "全局默认注释类型"
+                                select {
+                                    id: "global-default-note-kind",
+                                    aria_label: "全局默认注释类型",
+                                    value: default_note_kind.as_str(),
+                                    onchange: move |evt| {
+                                        if let Some(kind) = NoteKind::parse(&evt.value()) {
+                                            on_default_note_kind_change.call(kind);
+                                        }
+                                    },
+                                    option { value: "endnote", "尾注（保持原位）" }
+                                    option { value: "footnote", "脚注（分页时放在页底）" }
+                                }
+                            }
                         }
                         ThemeSettingsPanel { theme: theme.clone(), on_change: on_theme_change }
                         section { class: "file-settings-group",

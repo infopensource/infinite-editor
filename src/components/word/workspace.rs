@@ -10,7 +10,7 @@ use super::{
     document_renderer, prosemirror_surface, ribbon_groups, EditorSurface, RibbonTab, StatusBar,
     TabsRow, TitleBar,
 };
-use crate::document::{ProjectDocument, ResourceBundle};
+use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
 use crate::engine::{EditorMode, ParserGateway};
 use crate::storage::DocumentLocation;
 use crate::theme::ThemeSettings;
@@ -100,8 +100,28 @@ pub fn WordWorkspace() -> Element {
     let mut open_auto_detect_encoding = use_signal(|| true);
     let mut dialog_style_b = use_signal(|| false);
     let mut theme = use_signal(ThemeSettings::default);
+    let mut global_note_kind = use_signal(NoteKind::default);
     #[cfg(feature = "desktop")]
     let mut startup_request = use_signal(|| Some(crate::import::startup_document()));
+    use_effect(move || {
+        #[cfg(feature = "desktop")]
+        match crate::settings::load_note_default() {
+            Ok(kind) => global_note_kind.set(kind),
+            Err(error) => status_hint.set(format!("读取注释设置失败：{error}")),
+        }
+        #[cfg(not(feature = "desktop"))]
+        spawn(async move {
+            let stored = document::eval("return localStorage.getItem('infinite-editor.default-note-kind') || 'endnote';")
+                .join::<String>().await;
+            match stored {
+                Ok(value) => match NoteKind::parse(&value) {
+                    Some(kind) => global_note_kind.set(kind),
+                    None => status_hint.set("全局默认注释类型无效，已使用尾注".into()),
+                },
+                Err(error) => status_hint.set(format!("读取注释设置失败：{error}")),
+            }
+        });
+    });
     use_effect(move || {
         spawn(async move {
             let script = "try { return localStorage.getItem('infinite-editor.dialog-style') === 'b'; } catch (_) { return false; }";
@@ -547,6 +567,9 @@ pub fn WordWorkspace() -> Element {
                     custom_width_mm: paper.width_mm.round() as u16,
                     custom_height_mm: paper.height_mm.round() as u16,
                     show_ruler: show_ruler(),
+                    default_note_kind: document.read().layout.notes.default_kind,
+                    global_note_kind: global_note_kind(),
+                    on_default_note_kind_change: move |kind| document.write().layout.notes.default_kind = kind,
                     on_paper_mode_change: move |mode| document.write().layout.paper.mode = mode,
                     on_custom_width_change: move |width| { document.write().layout.paper.width_mm = width as f32 },
                     on_custom_height_change: move |height| { document.write().layout.paper.height_mm = height as f32 },
@@ -587,6 +610,26 @@ pub fn WordWorkspace() -> Element {
                     has_location: current_location().is_some(),
                     dialog_style_b: dialog_style_b(),
                     theme: theme_settings.clone(),
+                    default_note_kind: global_note_kind(),
+                    on_default_note_kind_change: move |kind: NoteKind| {
+                        #[cfg(feature = "desktop")]
+                        {
+                            if let Err(error) = crate::settings::save_note_default(kind) {
+                                status_hint.set(format!("保存注释设置失败：{error}"));
+                                return;
+                            }
+                            global_note_kind.set(kind);
+                        }
+                        #[cfg(not(feature = "desktop"))]
+                        spawn(async move {
+                            let value = kind.as_str();
+                            let script = format!("localStorage.setItem('infinite-editor.default-note-kind', '{value}'); return true;");
+                            match document::eval(&script).join::<bool>().await {
+                                Ok(true) => global_note_kind.set(kind),
+                                _ => status_hint.set("保存注释设置失败，请检查浏览器存储权限".into()),
+                            }
+                        });
+                    },
                     on_dialog_style_change: move |style_b| {
                         #[cfg(feature = "desktop")]
                         if let Err(error) = crate::settings::save(style_b) {
@@ -721,7 +764,7 @@ pub fn WordWorkspace() -> Element {
                         );
                     },
                     on_export: move |target| {
-                        handle_export_document(target, document, resources, status_hint, export_pending);
+                        handle_export_document(target, document, global_note_kind(), resources, status_hint, export_pending);
                     },
                 }
             } else {
@@ -743,6 +786,7 @@ pub fn WordWorkspace() -> Element {
                     },
                 }
                 EditorSurface {
+                    default_note_kind: current_document.layout.notes.resolve(global_note_kind()),
                     editor_mode: editor_mode(),
                     markdown_preview_open: markdown_preview_open(),
                     document,

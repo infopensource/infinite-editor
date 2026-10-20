@@ -458,6 +458,7 @@ pub(super) fn handle_save_as_document(
 pub(super) fn handle_export_document(
     target: ExportTarget,
     document: Signal<ProjectDocument>,
+    global_note_kind: crate::document::NoteKind,
     resources: Signal<ResourceBundle>,
     mut status_hint: Signal<String>,
     #[allow(unused_mut)] mut export_pending: Signal<bool>,
@@ -468,7 +469,7 @@ pub(super) fn handle_export_document(
             return;
         }
         export_pending.set(true);
-        let current_document = document.read().clone();
+        let current_document = document.read().export_snapshot(global_note_kind);
         let current_resources = resources.read().clone();
         status_hint.set("请选择导出位置".to_string());
         spawn(async move {
@@ -555,6 +556,7 @@ pub(super) fn handle_export_document(
     #[cfg(not(feature = "desktop"))]
     {
         let _ = target;
+        let _ = global_note_kind;
         let _ = document;
         let _ = resources;
         let _ = export_pending;

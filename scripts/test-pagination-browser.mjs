@@ -25,14 +25,14 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const output = mkdtempSync(join(tmpdir(), 'infinite-pagination-'));
 const scenarios = process.argv.length > 2 ? process.argv.slice(2) : ['nested', 'table', 'table-long-cell', 'table-long-header', 'mixed', 'math-input', 'page-furniture'];
 const bundle = await build({
-  entryPoints: [resolve(root, scenarios.includes('list-editing') ? 'web/wysiwyg/list_editing_browser.js' : scenarios.includes('links') ? 'web/wysiwyg/links_browser.js' : scenarios.includes('alignment') ? 'web/wysiwyg/alignment_browser.js' : scenarios.includes('zoom') ? 'web/zoom_browser.js' : scenarios.includes('tables-rendering') ? 'web/document_renderer/tables_browser.js' : scenarios.includes('lists') ? 'web/document_renderer/lists_browser.js' : scenarios.includes('selection') ? 'web/wysiwyg/selection_browser.js' : scenarios.includes('performance') ? 'web/wysiwyg/performance_browser.js' : 'web/wysiwyg/pagination_browser.js')],
+  entryPoints: [resolve(root, scenarios.includes('notes') ? 'web/wysiwyg/notes_browser.js' : scenarios.includes('list-editing') ? 'web/wysiwyg/list_editing_browser.js' : scenarios.includes('links') ? 'web/wysiwyg/links_browser.js' : scenarios.includes('alignment') ? 'web/wysiwyg/alignment_browser.js' : scenarios.includes('zoom') ? 'web/zoom_browser.js' : scenarios.includes('tables-rendering') ? 'web/document_renderer/tables_browser.js' : scenarios.includes('lists') ? 'web/document_renderer/lists_browser.js' : scenarios.includes('selection') ? 'web/wysiwyg/selection_browser.js' : scenarios.includes('performance') ? 'web/wysiwyg/performance_browser.js' : 'web/wysiwyg/pagination_browser.js')],
   loader: { '.md': 'text', '.png': 'dataurl' }, bundle: true, write: false, format: 'iife',
 });
 const wordStyleFiles = [...readFileSync(resolve(root, 'src/styling.rs'), 'utf8')
   .matchAll(/include_str!\("\.\.\/assets\/styling\/word\/([^"/]+\.css)"\)/g)]
   .map(([, file]) => file);
 if (wordStyleFiles.length === 0) throw new Error('No word styles found in src/styling.rs');
-const zoomCss = scenarios.includes('links') || scenarios.includes('zoom') || scenarios.includes('tables-rendering') || scenarios.includes('lists') || scenarios.includes('selection') || scenarios.includes('page-furniture')
+const zoomCss = scenarios.includes('notes') || scenarios.includes('links') || scenarios.includes('zoom') || scenarios.includes('tables-rendering') || scenarios.includes('lists') || scenarios.includes('selection') || scenarios.includes('page-furniture')
   ? wordStyleFiles.map(file => readFileSync(resolve(root, 'assets/styling/word', file), 'utf8')).join('')
   : '';
 const css = readFileSync(resolve(root, 'assets/styling/wysiwyg_core.css'), 'utf8')

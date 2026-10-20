@@ -50,6 +50,13 @@ pub(super) fn build_print_html(
         typography.line_height,
         typography.paragraph_spacing_pt,
     );
+    style.push_str(&format!(
+        "--document-note-default:{};",
+        layout
+            .notes
+            .resolve(crate::document::NoteKind::default())
+            .as_str()
+    ));
 
     if seamless {
         style.push_str("--page-width:1120px;--page-height:auto;--page-padding-left:88px;--page-padding-right:88px;--page-padding-top:72px;--page-padding-bottom:72px;");
@@ -166,6 +173,23 @@ mod tests {
         let json = json_for_inline_script(&value).expect("应编码 JSON");
         assert!(!json.contains("</script>"));
         assert!(json.contains("\\u003c"));
+    }
+
+    #[test]
+    fn print_html_preserves_note_definitions_and_the_configured_default() {
+        let mut document = ProjectDocument::new(
+            "正文[^f1]与普通注释[^source]。\n\n[^source]: 保持原位。\n\n后续正文。\n\n[^f1]: 页底脚注。".into(),
+        );
+        document.layout.notes.default_kind = Some(crate::document::NoteKind::Footnote);
+        let html =
+            build_print_html(&document, &ResourceBundle::default(), 210.0, 297.0, false).unwrap();
+        assert!(html.contains("--document-note-default:footnote;"));
+        assert!(html.contains("data-footnote-reference=\"f1\""));
+        assert!(html.contains("data-footnote-definition=\"f1\""));
+        assert!(
+            html.find("data-footnote-definition=\"source\"").unwrap()
+                < html.find("后续正文").unwrap()
+        );
     }
 
     #[test]

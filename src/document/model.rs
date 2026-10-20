@@ -21,6 +21,15 @@ impl ProjectDocument {
             layout: LayoutDocument::default(),
         }
     }
+
+    /// Freeze inherited presentation preferences for an asynchronous export.
+    /// Saving the document itself keeps its inheritance setting intact.
+    #[cfg(any(feature = "desktop", test))]
+    pub fn export_snapshot(&self, global_note_kind: NoteKind) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.layout.notes.default_kind = Some(self.layout.notes.resolve(global_note_kind));
+        snapshot
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,6 +41,7 @@ pub struct LayoutDocument {
     pub paper: PaperSettings,
     pub margins: PageMargins,
     pub pagination: PaginationSettings,
+    pub notes: NoteSettings,
     pub page_furniture: PageFurnitureSettings,
     pub typography: TypographySettings,
     pub resources: ResourceSettings,
@@ -47,11 +57,59 @@ impl Default for LayoutDocument {
             paper: PaperSettings::default(),
             margins: PageMargins::default(),
             pagination: PaginationSettings::default(),
+            notes: NoteSettings::default(),
             page_furniture: PageFurnitureSettings::default(),
             typography: TypographySettings::default(),
             resources: ResourceSettings::default(),
             export: ExportSettings::default(),
         }
+    }
+}
+
+/// Explicit f<number>/e<number> identifiers override this document default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Footnote,
+    #[default]
+    Endnote,
+}
+
+impl NoteKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "footnote" => Some(Self::Footnote),
+            "endnote" => Some(Self::Endnote),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Footnote => "脚注",
+            Self::Endnote => "尾注",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Footnote => "footnote",
+            Self::Endnote => "endnote",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteSettings {
+    /// None inherits the editor preference; Some is a portable document override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_kind: Option<NoteKind>,
+}
+
+impl NoteSettings {
+    pub fn resolve(&self, global_default: NoteKind) -> NoteKind {
+        self.default_kind.unwrap_or(global_default)
     }
 }
 
@@ -533,6 +591,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn note_default_is_backward_compatible_and_customizable() {
+        let mut layout: LayoutDocument = toml::from_str("version = 1").unwrap();
+        assert_eq!(layout.notes.default_kind, None);
+        assert_eq!(layout.notes.resolve(NoteKind::Endnote), NoteKind::Endnote);
+        assert_eq!(layout.notes.resolve(NoteKind::Footnote), NoteKind::Footnote);
+        layout.notes.default_kind = Some(NoteKind::Footnote);
+        let saved = toml::to_string_pretty(&layout).unwrap();
+        assert!(saved.contains("[notes]\ndefault_kind = \"footnote\""));
+        let restored: LayoutDocument = toml::from_str(&saved).unwrap();
+        assert_eq!(restored.notes.default_kind, Some(NoteKind::Footnote));
+        assert_eq!(
+            restored.notes.resolve(NoteKind::Endnote),
+            NoteKind::Footnote
+        );
+        let explicit: LayoutDocument = toml::from_str("[notes]\ndefault_kind = 'endnote'").unwrap();
+        assert_eq!(
+            explicit.notes.resolve(NoteKind::Footnote),
+            NoteKind::Endnote
+        );
+        layout.notes.default_kind = None;
+        let saved = toml::to_string_pretty(&layout).unwrap();
+        assert!(!saved.contains("default_kind"));
+        assert_eq!(
+            toml::from_str::<LayoutDocument>(&saved)
+                .unwrap()
+                .notes
+                .default_kind,
+            None
+        );
+    }
+
+    #[test]
+    fn export_resolves_global_notes_without_changing_the_document() {
+        let mut document = ProjectDocument::new("正文[^1]\n\n[^1]: 注释".into());
+        let snapshot = document.export_snapshot(NoteKind::Footnote);
+        assert_eq!(snapshot.layout.notes.default_kind, Some(NoteKind::Footnote));
+        assert_eq!(document.layout.notes.default_kind, None);
+        document.layout.notes.default_kind = Some(NoteKind::Endnote);
+        assert_eq!(
+            document
+                .export_snapshot(NoteKind::Footnote)
+                .layout
+                .notes
+                .default_kind,
+            Some(NoteKind::Endnote)
+        );
+    }
+
+    #[test]
     fn layout_round_trips_through_toml() {
         let layout = LayoutDocument::default();
         let encoded = toml::to_string_pretty(&layout).expect("布局应可编码");
@@ -596,7 +703,10 @@ mod tests {
         layout.page_furniture.header.style.margin_right_mm = Some(0.0);
         let decoded: LayoutDocument = toml::from_str(&toml::to_string(&layout).unwrap()).unwrap();
         assert_eq!(decoded, layout);
-        assert_eq!(decoded.page_furniture.header.style.margin_left_mm, Some(0.0));
+        assert_eq!(
+            decoded.page_furniture.header.style.margin_left_mm,
+            Some(0.0)
+        );
         assert_eq!(decoded.page_furniture.footer.style.margin_left_mm, None);
         layout.validate_and_normalize().unwrap();
     }

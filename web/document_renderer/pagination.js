@@ -1,4 +1,5 @@
 import { normalizeBlockWhitespace } from "./whitespace.js";
+import { paginateNotes } from "./notes.js";
 import { pageMetrics, pageGeometry, readPageFurniture, renderPageFurniture } from "../page_furniture.js";
 function createPage(pages, seamless) {
   const page = document.createElement("article");
@@ -141,28 +142,42 @@ export function paginate(root, seamless) {
     return { ok: true, pages: 1, oversized: 0 };
   }
 
-  let current = createPage(pages, false);
-  let oversized = 0;
-  const queue = [...nodes];
-  while (queue.length > 0) {
-    const node = queue.shift();
-    if (node.dataset.explicitPageBreak === "true") {
-      if (current.content.childElementCount) current = createPage(pages, false);
-      delete node.dataset.explicitPageBreak;
-    }
-    current.content.appendChild(node);
-    if (!isOverflowing(current.content)) continue;
+  const noteLayout = paginateNotes(nodes, pages, createPage, root);
+  let oversized = noteLayout?.oversized ?? 0;
+  if (!noteLayout) {
+    let current = createPage(pages, false);
+    const queue = [...nodes];
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (node.dataset.explicitPageBreak === "true") {
+        if (current.content.childElementCount) current = createPage(pages, false);
+        delete node.dataset.explicitPageBreak;
+      }
+      current.content.appendChild(node);
+      if (!isOverflowing(current.content)) continue;
 
-    node.remove();
-    if (current.content.childElementCount > 0) {
-      const previous = current.content.lastElementChild;
-      if (previous?.matches("h1, h2, h3, h4, h5, h6") && previous.previousElementSibling) {
-        previous.remove();
+      node.remove();
+      if (current.content.childElementCount > 0) {
+        const previous = current.content.lastElementChild;
+        if (previous?.matches("h1, h2, h3, h4, h5, h6") && previous.previousElementSibling) {
+          previous.remove();
+          current = createPage(pages, false);
+          queue.unshift(node);
+          queue.unshift(previous);
+          continue;
+        }
+        const split = splitToFit(node, current.content);
+        if (split?.head && split?.tail) {
+          current.content.appendChild(split.head);
+          current = createPage(pages, false);
+          queue.unshift(split.tail);
+          continue;
+        }
         current = createPage(pages, false);
         queue.unshift(node);
-        queue.unshift(previous);
         continue;
       }
+
       const split = splitToFit(node, current.content);
       if (split?.head && split?.tail) {
         current.content.appendChild(split.head);
@@ -170,21 +185,10 @@ export function paginate(root, seamless) {
         queue.unshift(split.tail);
         continue;
       }
-      current = createPage(pages, false);
-      queue.unshift(node);
-      continue;
+      current.content.appendChild(node);
+      current.page.classList.add("contains-oversized-block");
+      oversized += 1;
     }
-
-    const split = splitToFit(node, current.content);
-    if (split?.head && split?.tail) {
-      current.content.appendChild(split.head);
-      current = createPage(pages, false);
-      queue.unshift(split.tail);
-      continue;
-    }
-    current.content.appendChild(node);
-    current.page.classList.add("contains-oversized-block");
-    oversized += 1;
   }
 
   [...pages.children].forEach((page, index) => {

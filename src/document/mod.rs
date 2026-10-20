@@ -2,7 +2,8 @@ mod model;
 mod resources;
 
 pub use model::{
-    LayoutDocument, Orientation, PageFurnitureSettings, PageMargins, PaperMode, ProjectDocument,
+    LayoutDocument, NoteKind, Orientation, PageFurnitureSettings, PageMargins, PaperMode,
+    ProjectDocument,
 };
 #[cfg(feature = "desktop")]
 pub use model::{PageField, PageRegion, PageTextMark};

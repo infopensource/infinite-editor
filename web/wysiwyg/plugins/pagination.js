@@ -4,6 +4,7 @@ import { workBudget, checkCancelled, yieldToInput, cancellable } from "../work_s
 import { mathRenderingSettled } from "../math_render_queue.js";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { defaultNoteKind, noteKind, planNotePages } from "../../notes.js";
 
 export const paginationKey = new PluginKey("infinite-pagination");
 
@@ -32,6 +33,8 @@ function normalizedBoundary(boundary) {
       placement: boundary.placement ?? "block",
       columns: boundary.columns ?? null,
       peers: boundary.peers ?? [],
+      noteReserve: boundary.noteReserve ?? false,
+      pageIndex: boundary.pageIndex ?? null,
     };
 }
 
@@ -40,6 +43,8 @@ function sameBoundary(left, right) {
     && left.kind === right.kind
     && left.placement === right.placement
     && left.columns === right.columns
+    && left.noteReserve === right.noteReserve
+    && left.pageIndex === right.pageIndex
     && JSON.stringify(left.peers) === JSON.stringify(right.peers)
     && (
       left.height === right.height
@@ -57,6 +62,7 @@ function pageGap(boundary) {
   gap.dataset.position = String(boundary.position);
   if (boundary.secondary) gap.dataset.secondary = "true";
   gap.dataset.paginationKind = boundary.kind;
+  if (boundary.noteReserve) gap.dataset.noteReserve = "true";
   if (Number.isFinite(boundary.height)) gap.style.height = `${boundary.height}px`;
   if (boundary.placement === "row") {
     gap.classList.add("infinite-pm-table-gap");
@@ -71,26 +77,43 @@ function pageGap(boundary) {
   return gap;
 }
 
-function decorationSet(documentNode, boundaries) {
-  return DecorationSet.create(documentNode, boundaries.flatMap((boundary) => [boundary, ...(boundary.peers ?? []).map(peer => ({ ...boundary, ...peer, peers: [], secondary: true }))]).map((boundary) => (
+function decorationSet(documentNode, boundaries, notes = []) {
+  const decorations = boundaries.flatMap((boundary) => [boundary, ...(boundary.peers ?? []).map(peer => ({ ...boundary, ...peer, peers: [], secondary: true }))]).map((boundary) => (
     Decoration.widget(boundary.position, () => pageGap(boundary), {
-      key: `page-gap-${boundary.kind}-${boundary.position}-${boundary.height ?? "auto"}-${boundary.placement}-${boundary.columns}`,
+      key: `page-gap-${boundary.kind}-${boundary.position}-${boundary.height ?? "auto"}-${boundary.placement}-${boundary.columns}-${boundary.noteReserve}-${boundary.pageIndex}`,
       side: -1,
     })
-  )));
+  ));
+  for (const note of notes) {
+    decorations.push(Decoration.node(note.position, note.endPosition, {
+      "data-note-kind": "footnote",
+      style: `position:absolute;left:0;top:${note.top}px;width:100%;margin:0;`,
+    }));
+    for (const gap of note.gaps) {
+      decorations.push(Decoration.widget(gap.position, () => {
+        const element = document.createElement("span");
+        element.className = "infinite-note-continuation-gap";
+        element.contentEditable = "false";
+        element.style.cssText = `display:block;height:${gap.height}px;pointer-events:none;`;
+        return element;
+      }, { key: `note-gap-${note.position}-${gap.position}-${gap.height}`, side: -1 }));
+    }
+  }
+  return DecorationSet.create(documentNode, decorations);
 }
 
-export function setPaginationBoundaries(view, boundaries) {
+export function setPaginationBoundaries(view, boundaries, notes = []) {
   const normalized = boundaries.map(normalizedBoundary);
   const current = paginationKey.getState(view.state)?.positions ?? [];
   if (
     current.length === normalized.length
     && current.every((value, index) => sameBoundary(value, normalized[index]))
+    && JSON.stringify(paginationKey.getState(view.state)?.notes ?? []) === JSON.stringify(notes)
   ) {
     return false;
   }
   view.dispatch(view.state.tr
-    .setMeta(paginationKey, normalized)
+    .setMeta(paginationKey, { boundaries: normalized, notes })
     .setMeta("addToHistory", false));
   return true;
 }
@@ -243,10 +266,35 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
   const checkpoint = workBudget(signal, 6, 128, elapsed => { metrics.maxMeasureSliceMs = Math.max(metrics.maxMeasureSliceMs, elapsed); });
   const blocks = [];
   try {
+    const defaultKind = defaultNoteKind(liveView.dom);
+    const definitions = new Map();
+    const referenced = new Set();
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name === "footnote_definition") {
+        if (noteKind(node.attrs.identifier, defaultKind) === "footnote") {
+          definitions.set(node.attrs.identifier, { id: node.attrs.identifier, position, endPosition: position + node.nodeSize, node, dom: view.nodeDOM(position) });
+        }
+        return false;
+      }
+      if (node.type.name === "footnote_reference") referenced.add(node.attrs.identifier);
+    });
+    // Keep unreferenced definitions visible/editable in their original position.
+    for (const [id, note] of definitions) {
+      if (!referenced.has(id)) { definitions.delete(id); continue; }
+      Object.assign(note.dom.style, { position: "absolute", top: "0", left: "0", width: "100%", margin: "0" });
+    }
+    // A reused measurement view may have changed default or lost a reference.
+    view.state.doc.descendants((node, position) => {
+      if (node.type.name !== "footnote_definition") return;
+      if (!definitions.has(node.attrs.identifier)) view.nodeDOM(position).removeAttribute("style");
+      return false;
+    });
     const viewTop = view.dom.getBoundingClientRect().top;
+    let measuringNote = null;
     const visit = async (node, offset) => {
       await checkpoint();
       if (node.type.name === "link_definition") return;
+      if (node.type.name === "footnote_definition" && definitions.has(node.attrs.identifier) && measuringNote !== node) return;
       const dom = view.nodeDOM(offset);
       if (!(dom instanceof HTMLElement)) return;
       const bounds = dom.getBoundingClientRect();
@@ -342,11 +390,67 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     let offset = 0;
     for (let index = 0; index < view.state.doc.childCount; index++) {
       const node = view.state.doc.child(index);
-      await visit(node, offset);
+      if (!(node.type.name === "footnote_definition" && definitions.has(node.attrs.identifier))) await visit(node, offset);
       offset += node.nodeSize;
     }
     checkCancelled(signal);
-    return calculatePaginationLayout(blocks, contentHeight, paddingBottom + PAGE_GAP_PX + paddingTop);
+    const chrome = paddingBottom + PAGE_GAP_PX + paddingTop;
+    if (!definitions.size) return calculatePaginationLayout(blocks, contentHeight, chrome);
+    // Assign a reference by its actual rendered line, including references in
+    // table cells. Source-order positions alone do not describe table bands.
+    for (const element of view.dom.querySelectorAll("[data-footnote-reference]")) {
+      if (element.closest("[data-footnote-definition]")) continue;
+      const id = element.dataset.footnoteReference;
+      if (!definitions.has(id)) continue;
+      const bounds = element.getBoundingClientRect();
+      const center = (bounds.top + bounds.bottom) / 2 - viewTop;
+      const block = blocks.find(block => center >= block.top - 1 && center <= block.bottom + 1);
+      if (block) (block.notes ??= []).push(id);
+    }
+    for (const note of definitions.values()) {
+      const start = blocks.length;
+      measuringNote = note.node;
+      await visit(note.node, note.position);
+      measuringNote = null;
+      const lines = blocks.splice(start);
+      const top = note.dom.getBoundingClientRect().top - viewTop;
+      const bottom = note.dom.getBoundingClientRect().bottom - viewTop;
+      let previous = top;
+      note.units = lines.map((line, index) => {
+        const end = index === lines.length - 1 ? Math.max(line.bottom, bottom) : line.bottom;
+        const unit = { ...line, height: Math.max(0, end - previous) };
+        previous = end;
+        return unit;
+      });
+      if (!note.units.length) note.units = [{ position: note.position + 1, height: bottom - top }];
+    }
+    const pages = planNotePages(blocks, definitions, contentHeight);
+    const boundaries = [];
+    const notes = new Map();
+    for (let index = 0; index < pages.length; index++) {
+      const page = pages[index];
+      for (const segment of page.segments) {
+        const note = segment.note;
+        const y = index * (contentHeight + chrome) + segment.top;
+        const placement = notes.get(note.id);
+        if (!placement) notes.set(note.id, { position: note.position, endPosition: note.endPosition, top: y, page: index + 1, gaps: [], end: y + segment.height });
+        else {
+          const unit = note.units[segment.from];
+          placement.gaps.push({ position: unit.resolvePosition ? unit.resolvePosition() : unit.position, height: Math.max(0, y - placement.end), page: index + 1 });
+          placement.end = y + segment.height;
+        }
+      }
+      if (index === pages.length - 1) continue;
+      const next = blocks[page.end];
+      const previous = blocks[page.end - 1];
+      const position = page.explicit ? previous.endPosition : next ? (next.resolvePosition ? next.resolvePosition() : next.position) : view.state.doc.content.size;
+      const height = Math.max(0, contentHeight - page.bodyHeight) + chrome;
+      boundaries.push({ position, height, kind: page.explicit ? "explicit" : "automatic", noteReserve: true, pageIndex: index,
+        ...(next?.placement ? { placement: next.placement, columns: next.columns } : {}),
+        ...(next?.resolvePeers ? { peers: next.resolvePeers(height) } : {}),
+      });
+    }
+    return { boundaries, notes: [...notes.values()].map(({ end, ...note }) => note), tailHeight: Math.max(0, contentHeight - pages.at(-1).bodyHeight) };
   } finally {
     checkpoint.finish();
     view.destroy();
@@ -403,7 +507,9 @@ function paintPageGaps(view, layer) {
     if (rect.bottom < -viewport || rect.top > viewport * 2) return null;
     const paint = layer.children[chromeIndex++] ?? document.createElement("div");
 
-    const topValue = `${(rect.top - bounds.top) / scale - page.clientTop}px`;
+    const chromeHeight = paddingTop + millimetersToPixels(style.getPropertyValue("--page-padding-bottom")) + PAGE_GAP_PX;
+    const paintTop = gap.dataset.noteReserve ? Math.max(rect.top, rect.bottom - chromeHeight * scale) : rect.top;
+    const topValue = `${(paintTop - bounds.top) / scale - page.clientTop}px`;
     let bottom = rect.bottom;
     const position = Number(gap.dataset.position);
     if (gap.tagName !== "TR") {
@@ -412,7 +518,7 @@ function paintPageGaps(view, layer) {
       const nextTop = followingLineTop(view, position, glyphCache);
       if (nextTop > rect.top) bottom = Math.min(bottom, nextTop);
     }
-    const heightValue = `${Math.max(0, (bottom - rect.top) / scale - (gap.tagName === "TR" ? 1 : 0))}px`;
+    const heightValue = `${Math.max(0, (bottom - paintTop) / scale - (gap.tagName === "TR" ? 1 : 0))}px`;
     return { paint, topValue, heightValue };
   });
   // Finish all geometry reads before modifying the live chrome.
@@ -441,6 +547,7 @@ function layoutSignature(view, page) {
     ...["--page-height", "--page-padding-top", "--page-padding-bottom",
       "--page-padding-left", "--page-padding-right"].map(name => style.getPropertyValue(name)),
     textStyle.fontFamily, textStyle.fontSize, textStyle.lineHeight,
+    defaultNoteKind(view.dom),
   ].join("|");
 }
 
@@ -448,13 +555,15 @@ export function paginationPlugin(options = {}) {
   return new Plugin({
     key: paginationKey,
     state: {
-      init: (_, state) => ({ positions: [], decorations: DecorationSet.empty, document: state.doc }),
+      init: (_, state) => ({ positions: [], notes: [], decorations: DecorationSet.empty, document: state.doc }),
       apply(transaction, previous) {
-        const boundaries = transaction.getMeta(paginationKey);
-        if (Array.isArray(boundaries)) {
+        const meta = transaction.getMeta(paginationKey);
+        const boundaries = Array.isArray(meta) ? meta : meta?.boundaries;
+        if (boundaries) {
           return {
             positions: boundaries,
-            decorations: decorationSet(transaction.doc, boundaries),
+            notes: meta.notes ?? [],
+            decorations: decorationSet(transaction.doc, boundaries, meta.notes),
             document: transaction.doc,
           };
         }
@@ -466,6 +575,7 @@ export function paginationPlugin(options = {}) {
               peers: (boundary.peers ?? []).map(peer => ({ ...peer, position: transaction.mapping.map(peer.position) })),
             })),
             decorations: previous.decorations.map(transaction.mapping, transaction.doc),
+            notes: (previous.notes ?? []).map(note => ({ ...note, position: transaction.mapping.map(note.position), endPosition: transaction.mapping.map(note.endPosition), gaps: note.gaps.map(gap => ({ ...gap, position: transaction.mapping.map(gap.position) })) })),
             document: transaction.doc,
           };
         }
@@ -498,6 +608,8 @@ export function paginationPlugin(options = {}) {
         if (!options.onPageChange) return;
         const boundaries = paginationKey.getState(view.state)?.positions ?? [];
         const next = pageStatusAtPosition(boundaries, view.state.selection.head);
+        const note = paginationKey.getState(view.state)?.notes?.find(note => view.state.selection.head > note.position && view.state.selection.head < note.endPosition);
+        if (note) next.current = note.gaps.filter(gap => gap.position <= view.state.selection.head).at(-1)?.page ?? note.page;
         if (lastPageStatus?.current === next.current && lastPageStatus.total === next.total) return;
         lastPageStatus = next;
         options.onPageChange(next);
@@ -613,7 +725,7 @@ export function paginationPlugin(options = {}) {
             lastSignature = signature;
             const commitStart = performance.now();
             setFinalPageTail(view, layout.tailHeight);
-            setPaginationBoundaries(view, layout.boundaries);
+            setPaginationBoundaries(view, layout.boundaries, layout.notes);
             reportPageStatus();
             metrics.maxCommitMs = Math.max(metrics.maxCommitMs, performance.now() - commitStart);
             metrics.committed++;

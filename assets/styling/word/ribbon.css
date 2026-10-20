@@ -207,6 +207,23 @@
     border-color: #e2e8f0;
 }
 
+.note-default-control {
+    display: grid;
+    align-content: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ie-chrome-text, #263442);
+}
+.note-default-control select {
+    min-width: 190px;
+    padding: 5px 8px;
+    border: 1px solid var(--ie-panel-border, #d5dde5);
+    border-radius: 6px;
+    color: inherit;
+    background: var(--ie-control-background, #fff);
+    font: inherit;
+}
+
 .group-title {
     align-self: end;
     text-align: center;
