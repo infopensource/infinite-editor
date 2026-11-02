@@ -377,3 +377,45 @@ test('a shared rich commit cannot overwrite rich selection status with a delayed
     assert.equal(status.markdown, undefined);
   } finally { session.destroy(); }
 });
+
+test('rich pending input is flushed before plugin edits, and AI undo/redo restores the rich document', () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const session = new WysiwygBridgeSession({ host: document.getElementById('wysiwyg'),
+    bridge: document.getElementById('bridge'), markdown: 'alpha\n\nbeta', ast: remarkReferenceBackend.parse('alpha\n\nbeta'),
+    documentRevision: 16, documentSession, changeDebounceMs: 1000 });
+  try {
+    const old = documentSession.getSnapshot();
+    session.editor.view.dispatch(session.editor.state.tr.insertText('manual '));
+    assert.equal(documentSession.applyPluginEdits(old, [{ from: 0, to: 5, insert: 'stale' }]).ok, false);
+    const before = documentSession.getSnapshot();
+    const from = before.markdown.indexOf('alpha'), end = before.markdown.indexOf('beta');
+    assert.equal(documentSession.applyPluginEdits(before, [{ from, to: from + 5, insert: 'ALPHA' }, { from: end, to: end + 4, insert: 'BETA' }]).ok, true);
+    applyRustProjection(session);
+    assert.equal(session.editor.state.doc.textContent, 'manual ALPHABETA');
+    assert.equal(session.command('undo').changed, true); applyRustProjection(session);
+    assert.equal(documentSession.getValue(), before.markdown);
+    assert.equal(session.editor.state.doc.textContent, 'manual alphabeta');
+    assert.equal(session.command('redo').changed, true); applyRustProjection(session);
+    assert.equal(session.editor.state.doc.textContent, 'manual ALPHABETA');
+  } finally { session.destroy(); }
+});
+
+test('typing immediately after an AI commit cannot restore the old rich document', () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const session = new WysiwygBridgeSession({ host: document.getElementById('wysiwyg'),
+    bridge: document.getElementById('bridge'), markdown: 'original', ast: remarkReferenceBackend.parse('original'),
+    documentRevision: 17, documentSession, changeDebounceMs: 1000 });
+  try {
+    const expected = documentSession.getSnapshot();
+    assert.equal(documentSession.applyPluginEdits(expected, [{ from: 0, to: 8, insert: 'AI revised' }]).ok, true);
+    // No Rust acknowledgement has run between the AI transaction and typing.
+    assert.equal(session.editor.state.doc.textContent, 'AI revised');
+    session.editor.view.dispatch(session.editor.state.tr.insertText('typed '));
+    session.flushChange();
+    assert.equal(documentSession.getValue(), 'typed AI revised');
+    session.command('undo');
+    assert.equal(documentSession.getValue(), 'AI revised');
+    session.command('undo');
+    assert.equal(documentSession.getValue(), 'original');
+  } finally { session.destroy(); }
+});

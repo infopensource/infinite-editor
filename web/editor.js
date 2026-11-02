@@ -1,3 +1,6 @@
+import { documentChanges } from './changes/store.js';
+import { installChangeSurface } from './changes/surface.js';
+import { sourceChanges } from './changes/codemirror.js';
 import { findTextMatches, searchIndex } from "./text_search.js";
 import { readPageFurniture, publishPageFurniture } from "./page_furniture.js";
 import { openPageFurnitureDialog } from "./page_furniture_dialog.js";
@@ -322,6 +325,7 @@ function extensions() {
     highlightActiveLineGutter(),
     history(),
     richSnapshotField,
+    sourceChanges(typeof window === 'undefined' ? globalThis : window),
     pageFurnitureField,
     invertedEffects.of(transaction => transaction.effects.some(effect => effect.is(pageFurnitureEffect))
       ? [pageFurnitureEffect.of(transaction.startState.field(pageFurnitureField))] : []),
@@ -427,6 +431,11 @@ function applyTransactions(transactions, origin = "transaction", sourceView = nu
   controller.state = expected;
   if (changed) {
     controller.editRevision += 1;
+    const changes = documentChanges(typeof window === 'undefined' ? globalThis : window);
+    if (changes.records.size) {
+      let mapping = transactions[0].changes; for (const transaction of transactions.slice(1)) mapping = mapping.compose(transaction.changes);
+      changes.sync({ documentRevision: controller.documentRevision, editRevision: controller.editRevision, markdown: expected.doc.toString() }, mapping);
+    }
     controller.lastOrigin = origin;
     documentScheduler().commitEdit(controller.editRevision, !origin.startsWith('wysiwyg'));
   }
@@ -463,6 +472,7 @@ function initialize(value, documentRevision, bridgeId, editRevision = 0) {
       scrollAnchor: null,
       lastOrigin: "initialize"
     };
+    documentChanges(typeof window === 'undefined' ? globalThis : window).sync({ documentRevision, editRevision, markdown: value });
     return { ok: true, reset: true, revision: editRevision };
   }
 
@@ -790,6 +800,32 @@ function transactionSpec(changes, userEvent, isolate) {
 }
 
 window.InfiniteMarkdownEditor = {
+  // A plugin batch is validated against the live document and committed as one
+  // isolated history event. Never reset the document to apply AI output.
+  applyPluginEdits(expected, edits) {
+    if (!controller || documentScheduler().transition) return { ok: false, error: "编辑器正在切换" };
+    const prepared = documentScheduler().scope?.hooks.prepare?.();
+    if (!prepared?.ok) return { ok: false, error: "请完成输入并等待编辑器就绪" };
+    if (expected.documentRevision !== controller.documentRevision || expected.editRevision !== controller.editRevision
+      || expected.markdown !== controller.state.doc.toString()) return { ok: false, error: "文档已改变，请重新生成修改" };
+    if (!Array.isArray(edits) || !edits.length || edits.length > 32) return { ok: false, error: "无效修改" };
+    let end = -1;
+    for (const edit of edits) {
+      if (!Number.isInteger(edit.from) || !Number.isInteger(edit.to) || edit.from < 0
+        || edit.to < edit.from || edit.to > controller.state.doc.length || edit.from <= end
+        || typeof edit.insert !== 'string' || edit.insert.length > 100000) return { ok: false, error: "无效修改范围" };
+      end = edit.to;
+    }
+    const transaction = controller.state.update({ changes: edits,
+      annotations: [isolateHistory.of("full"), Transaction.userEvent.of("input.plugin")],
+    });
+    let project;
+    try { project = documentScheduler().scope?.hooks.preparePlugin?.(transaction.state.doc.toString()); }
+    catch { return { ok: false, error: "无法解析修改后的文档，未应用修改" }; }
+    const result = applyTransactions([transaction], "plugin");
+    if (result.changed) project?.(this.getSnapshot());
+    return { ok: true, ...result };
+  },
   historyStatus() { return { undo: controller ? undoDepth(controller.state) > 0 : false, redo: controller ? redoDepth(controller.state) > 0 : false }; },
   replaceMatches(query, replacement, requested = 0, all = false) {
     if (!controller || [...views.values()].some(entry => entry.view.composing)) return { count: 0, deferred: true };
@@ -1142,3 +1178,10 @@ window.InfiniteMarkdownEditor = {
 };
 
 window.dispatchEvent(new CustomEvent("infinite-markdown-editor-ready"));
+
+if (typeof window !== 'undefined') {
+  const changes = documentChanges(window);
+  changes.onSnapshot = () => window.InfiniteMarkdownEditor.getSnapshot();
+  changes.onApply = (snapshot, edits) => window.InfiniteMarkdownEditor.applyPluginEdits(snapshot, edits);
+  installChangeSurface(window, changes);
+}

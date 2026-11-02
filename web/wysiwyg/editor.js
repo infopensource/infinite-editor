@@ -1,3 +1,4 @@
+import { changesPlugin } from './plugins/changes.js';
 import { alignmentKeyBindings, alignmentToolbarPlugin } from "./commands/toolbar.js";
 import { MarkdownProjection } from "./markdown/projection.js";
 import { baseKeymap, chainCommands } from "prosemirror-commands";
@@ -29,6 +30,7 @@ function editorPlugins(options = {}) {
   return [
     ...(sharedHistory ? [] : [history()]),
     alignmentToolbarPlugin(),
+    changesPlugin({ editor: options.changeEditor }),
     linkEditorPlugin({ onEdit: options.onLinkEdit }),
     markdownInputRules(wysiwygSchema),
     paginationPlugin({ onPageChange: options.onPageChange, schedulerScope: options.schedulerScope }),
@@ -80,7 +82,7 @@ export class MinimalWysiwygEditor {
     }
 
     this.host = host;
-    this.options = options;
+    this.options = { ...options, changeEditor: () => this };
     this.compositionActive = false;
     const mountStarted = performance.now();
     const parsed = parseMarkdownWithMapping(markdown, options.backend);
@@ -92,7 +94,7 @@ export class MinimalWysiwygEditor {
       state: EditorState.create({
         schema: wysiwygSchema,
         doc: parsed.document,
-        plugins: editorPlugins(options),
+        plugins: editorPlugins(this.options),
       }),
       clipboardTextSerializer: (slice) => serializeMarkdownSlice(slice),
       nodeViews: createNodeViews(() => this.options.resources?.() ?? {}),

@@ -951,7 +951,7 @@ pub fn WordWorkspace() -> Element {
                             }
                         }
                         let should_refresh_wysiwyg = document.read().markdown != change.markdown && editor_mode() == EditorMode::Wysiwyg
-                            && matches!(change.origin.as_deref(), Some("undo" | "redo"));
+                            && matches!(change.origin.as_deref(), Some("undo" | "redo" | "plugin"));
                         let markdown = change.markdown;
                         document.write().markdown = markdown.clone();
                         editor_revision.set(change.edit_revision);

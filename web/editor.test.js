@@ -503,3 +503,20 @@ test("source syntax lifecycle retains shared edits and undo across detach/remoun
   assert.equal(api.redo(), true);
   assert.equal(api.getValue(), "原文加粗");
 });
+
+test('plugin batches share one isolated undo event and reject stale or malformed ranges', () => {
+  api.mount('host', 'bridge', 'alpha\n\nbeta', 1);
+  api.insertText('host', 'manual ');
+  const before = api.getSnapshot();
+  const from = before.markdown.indexOf('alpha'), to = before.markdown.indexOf('beta');
+  const result = api.applyPluginEdits(before, [{ from, to: from + 5, insert: 'ALPHA' }, { from: to, to: to + 4, insert: 'BETA' }]);
+  assert.equal(result.changed, true);
+  assert.equal(api.getValue(), 'manual ALPHA\n\nBETA');
+  assert.equal(api.getSnapshot().origin, 'plugin');
+  assert.equal(api.applyPluginEdits(before, [{ from: 0, to: 0, insert: 'stale' }]).ok, false);
+  assert.equal(api.undo(), true); assert.equal(api.getValue(), before.markdown);
+  assert.equal(api.undo(), true); assert.equal(api.getValue(), 'alpha\n\nbeta');
+  assert.equal(api.redo(), true); assert.equal(api.getValue(), before.markdown);
+  assert.equal(api.redo(), true); assert.equal(api.getValue(), 'manual ALPHA\n\nBETA');
+  assert.equal(api.applyPluginEdits(api.getSnapshot(), [{ from: -1, to: 0, insert: 'bad' }]).ok, false);
+});
