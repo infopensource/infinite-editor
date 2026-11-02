@@ -74,47 +74,11 @@ fn render_markdown_preview(resources: ResourceBundle, document_revision: u64, ed
         let resources = serde_json::to_string(resources.entries()).unwrap_or_else(|_| "{}".into());
         let script = format!(
             r#"
-                // Scrolling belongs to the two panes' lifecycle, not to math
-                // rendering. Register it even while renderer scripts load.
-                await new Promise(requestAnimationFrame);
-                window.InfiniteMarkdownEditor?.syncPreview(
-                    '{MARKDOWN_EDITOR_HOST_ID}', '{MARKDOWN_PREVIEW_PANE_ID}'
-                );
-                const render = async () => {{
-                    // Dioxus may run the effect before the preview host from the
-                    // same render pass is committed. The live host itself stays
-                    // stable; only the already-rendered staging tree is swapped.
-                    await new Promise(requestAnimationFrame);
-                    const root = document.getElementById('{MARKDOWN_PREVIEW_ID}');
-                    const staging = document.getElementById('{MARKDOWN_PREVIEW_STAGING_ID}');
-                    if (!root || !staging) return {{ ok: false, error: '找不到 Markdown 预览节点' }};
-                    const result = window.InfiniteDocumentRenderer.updatePreview(
-                        root,
-                        staging.innerHTML,
-                        {resources},
-                        {{ documentRevision: {document_revision}, editRevision: {edit_revision} }}
-                    );
-                    if (result?.ok) root.closest('.markdown-preview-pane')?.classList.add('preview-ready');
-                    window.InfiniteMarkdownEditor?.syncPreview(
-                        '{MARKDOWN_EDITOR_HOST_ID}',
-                        '{MARKDOWN_PREVIEW_PANE_ID}'
-                    );
-                    return result;
-                }};
-                if (window.InfiniteMathRenderer && window.InfiniteDocumentRenderer?.updatePreview) {{
-                    return JSON.stringify(await render());
-                }}
-                return await new Promise((resolve) => {{
-                    const ready = async () => {{
-                        if (!window.InfiniteMathRenderer || !window.InfiniteDocumentRenderer?.updatePreview) return;
-                        window.removeEventListener('infinite-math-renderer-ready', ready);
-                        window.removeEventListener('infinite-document-renderer-ready', ready);
-                        resolve(JSON.stringify(await render()));
-                    }};
-                    window.addEventListener('infinite-math-renderer-ready', ready);
-                    window.addEventListener('infinite-document-renderer-ready', ready);
-                    ready();
-                }});
+                return JSON.stringify(await window.InfiniteMarkdownEditor?.renderPreview({{
+                    hostId: '{MARKDOWN_EDITOR_HOST_ID}', previewId: '{MARKDOWN_PREVIEW_PANE_ID}',
+                    rootId: '{MARKDOWN_PREVIEW_ID}', stagingId: '{MARKDOWN_PREVIEW_STAGING_ID}',
+                    resources: {resources}, documentRevision: {document_revision}, editRevision: {edit_revision}
+                }}));
             "#
         );
         let _ = document::eval(&script).join::<String>().await;
@@ -125,7 +89,7 @@ fn report_editor_result(
     operation: &str,
     result: Result<String, dioxus::document::EvalError>,
     mut editor_error: Signal<Option<String>>,
-) {
+) -> bool {
     let parsed = result.map_err(|error| error.to_string()).and_then(|json| {
         serde_json::from_str::<serde_json::Value>(&json).map_err(|error| error.to_string())
     });
@@ -133,6 +97,7 @@ fn report_editor_result(
     match parsed {
         Ok(value) if value.get("ok").and_then(|ok| ok.as_bool()) == Some(true) => {
             editor_error.set(None);
+            true
         }
         Ok(value) => {
             let message = value
@@ -142,10 +107,12 @@ fn report_editor_result(
                 .to_string();
             eprintln!("CodeMirror {operation}失败: {message}");
             editor_error.set(Some(message));
+            false
         }
         Err(message) => {
             eprintln!("CodeMirror {operation}通信失败: {message}");
             editor_error.set(Some(message));
+            false
         }
     }
 }
@@ -155,6 +122,7 @@ fn mount_markdown_editor(
     document_revision: u64,
     editor_error: Signal<Option<String>>,
     mut loading: Signal<bool>,
+    on_mount_result: EventHandler<(EditorMode, u64, bool)>,
 ) {
     loading.set(true);
     spawn(async move {
@@ -194,7 +162,8 @@ fn mount_markdown_editor(
 
         let result = document::eval(&script).join::<String>().await;
         loading.set(false);
-        report_editor_result("初始化", result, editor_error);
+        let ok = report_editor_result("初始化", result, editor_error);
+        on_mount_result.call((EditorMode::MarkdownSource, document_revision, ok));
     });
 }
 
@@ -206,6 +175,7 @@ pub fn EditorSurface(
     resources: ReadSignal<ResourceBundle>,
     document_revision: ReadSignal<u64>,
     editor_revision: ReadSignal<u64>,
+    on_mount_result: EventHandler<(EditorMode, u64, bool)>,
     on_markdown_change: EventHandler<String>,
     on_clipboard_paste: EventHandler<String>,
     on_page_status_change: EventHandler<String>,
@@ -227,35 +197,39 @@ pub fn EditorSurface(
     let preview_source = use_memo(move || document.read().markdown.clone());
     let preview_html = use_resource(use_reactive!(|(editor_mode, markdown_preview_open)| {
         let source = preview_source();
+        let revision = document_revision();
+        let edit = editor_revision();
         async move {
-            if editor_mode != EditorMode::MarkdownSource || !markdown_preview_open {
-                return String::new();
-            }
-            if source.trim().is_empty() {
-                return r#"<p class="markdown-preview-placeholder">预览区</p>"#.to_string();
-            }
-            super::background::run(move || render_html_with_page_breaks(&source))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_else(|| "<p>渲染失败</p>".to_string())
+            let html = if editor_mode != EditorMode::MarkdownSource || !markdown_preview_open {
+                String::new()
+            } else if source.trim().is_empty() {
+                r#"<p class="markdown-preview-placeholder">预览区</p>"#.to_string()
+            } else {
+                super::background::run(move || render_html_with_page_breaks(&source))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_else(|| "<p>渲染失败</p>".to_string())
+            };
+            (html, revision, edit)
         }
     }));
-    let rendered_html = preview_html.read().as_ref().cloned().unwrap_or_default();
+    let rendered_html = preview_html
+        .read()
+        .as_ref()
+        .map(|value| value.0.clone())
+        .unwrap_or_default();
 
     let paper_size =
         resolved_paper_size(paper_mode, custom_width_mm, custom_height_mm, orientation);
 
     use_effect(use_reactive!(|(editor_mode, markdown_preview_open)| {
-        if editor_mode == EditorMode::MarkdownSource
-            && markdown_preview_open
-            && preview_html().is_some()
-        {
-            render_markdown_preview(
-                resources.read().clone(),
-                document_revision(),
-                editor_revision(),
-            );
+        if editor_mode == EditorMode::MarkdownSource && markdown_preview_open {
+            if let Some((_, revision, edit)) = preview_html() {
+                if revision == document_revision() && edit == editor_revision() {
+                    render_markdown_preview(resources.read().clone(), revision, edit);
+                }
+            }
         }
     }));
 
@@ -309,6 +283,7 @@ pub fn EditorSurface(
                                         document_revision(),
                                         editor_error,
                                         source_loading,
+                                        on_mount_result,
                                     )
                                 },
                             }
@@ -492,6 +467,7 @@ pub fn EditorSurface(
                 page_style,
                 seamless,
                 loading: rich_loading,
+                on_mount_result,
             }
         }
     }

@@ -6,6 +6,9 @@ import { tableDimensions, tableMarkdown } from "./table_insert.js";
 import { handleLocalFileDrop } from "./local_file_drop.js";
 import { openLinkDialog } from "./link_dialog.js";
 import { markdownLink, sourceLinkContext } from "./markdown_links.js";
+import { readScrollProgress, restoreScrollProgress, sourceScrollAnchor, sourceAnchorScrollTop } from "./scroll_progress.js";
+import { documentScheduler } from "./document_scheduler.js";
+import { renderScheduledPreview } from "./preview_scheduler.js";
 import { Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   EditorView,
@@ -87,6 +90,15 @@ function emitSelectionStatus() {
 
 function scheduleSelectionStatus() {
   if (selectionStatusTimer) clearTimeout(selectionStatusTimer);
+  selectionStatusTimer = null;
+  const scope = documentScheduler().scope;
+  // Rich selections use their own model and character count. A delayed source
+  // projection must not overwrite that status after a view handoff.
+  if (scope) {
+    if (scope.mode === 'source') scope.schedule('selection-status', emitSelectionStatus,
+      { delay: 80, content: false, keep: true });
+    return;
+  }
   selectionStatusTimer = setTimeout(emitSelectionStatus, 80);
 }
 
@@ -416,6 +428,7 @@ function applyTransactions(transactions, origin = "transaction", sourceView = nu
   if (changed) {
     controller.editRevision += 1;
     controller.lastOrigin = origin;
+    documentScheduler().commitEdit(controller.editRevision, !origin.startsWith('wysiwyg'));
   }
   updateAttachedViews(transactions, sourceView);
   if (transactions.some((transaction) => transaction.selection || transaction.docChanged)) {
@@ -432,16 +445,22 @@ function initialize(value, documentRevision, bridgeId, editRevision = 0) {
   }
 
   if (!controller || controller.documentRevision < documentRevision) {
+    documentScheduler().reset(documentRevision, editRevision);
     sourceLinkDialog?.close(false);
     sourceLinkDialog = null;
     for (const hostId of scrollSyncs.keys()) disconnectScrollSync(hostId);
-    for (const entry of views.values()) entry.view.destroy();
+    for (const entry of views.values()) {
+      entry.cancelScrollRestore?.();
+      entry.view.destroy();
+    }
     views.clear();
     controller = {
       state: createState(value),
       documentRevision,
       editRevision,
       bridgeId: bridgeId ?? null,
+      scrollProgress: null,
+      scrollAnchor: null,
       lastOrigin: "initialize"
     };
     return { ok: true, reset: true, revision: editRevision };
@@ -825,8 +844,7 @@ window.InfiniteMarkdownEditor = {
         return { ok: true };
       }
       if (existing) {
-        existing.view.destroy();
-        views.delete(hostId);
+        this.detach(hostId);
       }
 
       const languageStarted = performance.now();
@@ -837,16 +855,29 @@ window.InfiniteMarkdownEditor = {
       }
       const languageMs = performance.now() - languageStarted;
       const viewStarted = performance.now();
+      const scope = documentScheduler().attach('source', host, {
+        prepare: () => window.InfiniteMarkdownEditor.prepareModeSwitch(hostId),
+        detach: () => window.InfiniteMarkdownEditor.detach(hostId),
+      });
       const view = new EditorView({
         state: controller.state,
         parent: host,
-        scrollTo: EditorView.scrollIntoView(controller.state.selection.main.head, { y: "nearest" }),
+        ...(controller.scrollProgress === null ? {
+          scrollTo: EditorView.scrollIntoView(controller.state.selection.main.head, { y: "nearest" }),
+        } : {}),
         dispatchTransactions(transactions, sourceView) {
           applyTransactions(transactions, "source", sourceView);
           sourceView.update(transactions);
         }
       });
-      views.set(hostId, { view });
+      const scrollAnchor = controller.scrollAnchor;
+      views.set(hostId, {
+        view,
+        scope,
+        cancelScrollRestore: restoreScrollProgress(view.scrollDOM, controller.scrollProgress,
+          () => true, () => sourceAnchorScrollTop(view, scrollAnchor), scope),
+      });
+      documentScheduler().completeMount(scope);
       scheduleSelectionStatus();
       const viewMs = performance.now() - viewStarted;
       const pendingPreviewId = pendingScrollSyncs.get(hostId);
@@ -1003,6 +1034,44 @@ window.InfiniteMarkdownEditor = {
     return connectScrollSync(hostId, previewId);
   },
 
+  setScrollProgress(documentRevision, progress, anchor = null) {
+    if (!controller || controller.documentRevision !== documentRevision || !Number.isFinite(progress)) return false;
+    controller.scrollProgress = clamp(progress, 0, 1);
+    controller.scrollAnchor = anchor;
+    return true;
+  },
+
+  getScheduler() { return documentScheduler(); },
+  renderPreview(config) { return renderScheduledPreview(this, config); },
+
+  beginModeSwitch(target) {
+    if (!['source', 'wysiwyg'].includes(target)) return { ok: false, error: '未知编辑模式' };
+    return documentScheduler().beginTransition(target);
+  },
+
+  requestModeSwitch(target) {
+    const prepared = this.beginModeSwitch(target);
+    return prepared?.ok && !prepared.unchanged ? this.commitModeSwitch(prepared.switch_id) : prepared;
+  },
+
+  commitModeSwitch(id) { return documentScheduler().commitTransition(id); },
+  cancelModeSwitch(id) { return documentScheduler().cancelTransition(id); },
+  schedulerStatus() { return documentScheduler().diagnostics(); },
+
+  prepareModeSwitch(hostId) {
+    const view = views.get(hostId)?.view;
+    if (!view?.dom.isConnected) return { ok: false, error: "Markdown 编辑器尚未挂载" };
+    if (view.composing) return { ok: false, deferred: true, reason: "composition" };
+    views.get(hostId).cancelScrollRestore?.();
+    this.setScrollProgress(controller.documentRevision, readScrollProgress(view.scrollDOM), sourceScrollAnchor(view));
+    return {
+      ok: true,
+      document_revision: controller.documentRevision,
+      edit_revision: controller.editRevision,
+      markdown: controller.state.doc.toString(),
+    };
+  },
+
   openPageFurniture() {
     return openPageFurnitureDialog(this);
   },
@@ -1042,6 +1111,8 @@ window.InfiniteMarkdownEditor = {
       markdown: controller.state.doc.toString(),
       selection: { anchor: selection.anchor, head: selection.head },
       richSnapshot: controller.state.field(richSnapshotField),
+      scrollProgress: controller.scrollProgress,
+      scrollAnchor: controller.scrollAnchor,
     };
   },
 
@@ -1050,8 +1121,10 @@ window.InfiniteMarkdownEditor = {
     sourceLinkDialog = null;
     disconnectScrollSync(hostId);
     const entry = views.get(hostId);
-    if (entry) entry.view.destroy();
     views.delete(hostId);
+    entry?.scope?.dispose();
+    entry?.cancelScrollRestore?.();
+    if (entry) entry.view.destroy();
     pendingScrollSyncs.delete(hostId);
     if (controller && views.size === 0) {
       applyTransactions([controller.state.update({ effects: sourceLanguage.reconfigure([]) })], "source-language");

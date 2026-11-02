@@ -1,11 +1,13 @@
 use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
-use crate::engine::ParserGateway;
+use crate::engine::{EditorMode, ParserGateway};
 use dioxus::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::document_renderer::{embedded_font_css, escape_css_string};
 use super::{MARKDOWN_DOCUMENT_BRIDGE_ID, PAGE_STATUS_BRIDGE_ID, SELECTION_STATUS_BRIDGE_ID};
 
 pub(super) const PROSEMIRROR_HOST_ID: &str = "infinite-prosemirror-host";
+static NEXT_MOUNT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn run_command(command: String) {
     let command = serde_json::to_string(&command).unwrap_or_else(|_| "\"\"".to_string());
@@ -21,6 +23,12 @@ pub(super) fn set_document(
     selection: Option<(usize, usize)>,
 ) {
     spawn(async move {
+        let view_epoch = document::eval(&format!(
+            "return window.InfiniteWysiwygEditor?.viewEpoch('{PROSEMIRROR_HOST_ID}') ?? null;"
+        ))
+        .join::<Option<u64>>()
+        .await
+        .unwrap_or(None);
         let update = super::background::run(move || {
             let ast = ParserGateway::markdown_rs()
                 .parse_infinite_ast(&markdown)
@@ -30,6 +38,7 @@ pub(super) fn set_document(
             serde_json::to_string(&serde_json::json!({
                 "ast": ast, "markdown": markdown, "documentRevision": document_revision,
                 "editRevision": edit_revision, "selection": selection,
+                "viewEpoch": view_epoch,
             }))
             .map_err(|error| error.to_string())
         })
@@ -49,6 +58,8 @@ fn mount_editor(
     edit_revision: u64,
     mut error: Signal<Option<String>>,
     mut loading: Signal<bool>,
+    on_mount_result: EventHandler<(EditorMode, u64, bool)>,
+    mount_id: u64,
 ) {
     spawn(async move {
         loading.set(true);
@@ -62,6 +73,7 @@ fn mount_editor(
                 "selection_status_bridge_id": SELECTION_STATUS_BRIDGE_ID,
                 "ast": ast, "markdown": markdown, "resources": resources.entries(),
                 "document_revision": document_revision, "edit_revision": edit_revision,
+                "mount_id": mount_id,
             }))
             .map_err(|error| error.to_string())
         })
@@ -72,6 +84,7 @@ fn mount_editor(
             Err(message) => {
                 loading.set(false);
                 error.set(Some(message));
+                on_mount_result.call((EditorMode::Wysiwyg, document_revision, false));
                 return;
             }
         };
@@ -82,19 +95,7 @@ fn mount_editor(
                 const mount = async () => {{
                     const result = window.InfiniteWysiwygEditor.mount({config});
                     if (!result?.ok) return result;
-                    const page = document.getElementById('{PROSEMIRROR_HOST_ID}')?.closest('.infinite-pm-page');
-                    if (!page) return {{ ok: false, error: '找不到编辑页面，无法确认排版结果' }};
-                    return await new Promise(resolve => {{
-                        const finish = () => {{
-                            const state = page.dataset.paginationState;
-                            if (state !== 'idle' && state !== 'error') return;
-                            observer.disconnect();
-                            resolve(state === 'idle' ? result : {{ ok: false, error: '页面排版失败，请检查文档内容或页面设置' }});
-                        }};
-                        const observer = new MutationObserver(finish);
-                        observer.observe(page, {{ attributes: true, attributeFilter: ['data-pagination-state'] }});
-                        finish();
-                    }});
+                    return await window.InfiniteWysiwygEditor.whenReady('{PROSEMIRROR_HOST_ID}', {mount_id});
                 }};
                 const isReady = () => window.InfiniteWysiwygEditor && window.InfiniteMarkdownEditor;
                 if (isReady()) return JSON.stringify(await mount());
@@ -120,6 +121,7 @@ fn mount_editor(
         );
         let result = document::eval(&script).join::<String>().await;
         loading.set(false);
+        let mut ok = false;
         match result
             .map_err(|eval_error| eval_error.to_string())
             .and_then(|json| {
@@ -127,6 +129,12 @@ fn mount_editor(
             }) {
             Ok(value) if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) => {
                 error.set(None);
+                ok = true;
+            }
+            Ok(value)
+                if value.get("cancelled").and_then(serde_json::Value::as_bool) == Some(true) =>
+            {
+                return
             }
             Ok(value) => error.set(Some(
                 value
@@ -137,6 +145,7 @@ fn mount_editor(
             )),
             Err(message) => error.set(Some(format!("WYSIWYG 通信失败：{message}"))),
         }
+        on_mount_result.call((EditorMode::Wysiwyg, document_revision, ok));
     });
 }
 
@@ -150,7 +159,9 @@ pub(super) fn ProseMirrorSurface(
     seamless: bool,
     default_note_kind: NoteKind,
     loading: Signal<bool>,
+    on_mount_result: EventHandler<(EditorMode, u64, bool)>,
 ) -> Element {
+    let mount_id = use_hook(|| NEXT_MOUNT_ID.fetch_add(1, Ordering::Relaxed));
     let error = use_signal(|| None::<String>);
     let mut synchronized_document = use_signal(|| Some(document_revision()));
     let current = document.read();
@@ -190,9 +201,9 @@ pub(super) fn ProseMirrorSurface(
         let _ = document::eval(&script);
     });
 
-    use_drop(|| {
+    use_drop(move || {
         let _ = document::eval(&format!(
-            "window.InfiniteWysiwygEditor?.destroy('{PROSEMIRROR_HOST_ID}');"
+            "window.InfiniteWysiwygEditor?.destroy('{PROSEMIRROR_HOST_ID}', {mount_id});"
         ));
     });
 
@@ -215,6 +226,8 @@ pub(super) fn ProseMirrorSurface(
                         editor_revision(),
                         error,
                         loading,
+                        on_mount_result,
+                        mount_id,
                     ),
                 }
                 if let Some(message) = error() {

@@ -284,3 +284,96 @@ test("header and footer styles undo independently between body edits and survive
   returned.header.style.font_size_pt = 36;
   assert.equal(documentSession.getPageFurniture().header.style.font_size_pt, 9);
 });
+
+test("an immediate source switch mounts the latest text even when the Rust snapshot is delayed", () => {
+  document.body.innerHTML = '<div id="source"></div><textarea id="bridge"></textarea>';
+  documentSession.mount('source', 'bridge', '旧内容', 11);
+  documentSession.setSelection('source', 0, 3);
+  documentSession.insertText('source', '源码中刚修改的内容');
+  const prepared = documentSession.prepareModeSwitch('source');
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.markdown, '源码中刚修改的内容');
+  assert.equal(prepared.edit_revision, documentSession.getRevision());
+
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const session = new WysiwygBridgeSession({
+    host: document.getElementById('wysiwyg'), bridge: document.getElementById('bridge'),
+    ast: remarkReferenceBackend.parse('旧内容'), markdown: '旧内容',
+    documentRevision: 11, editRevision: 0, documentSession,
+  });
+  assert.equal(session.editor.state.doc.textContent, '源码中刚修改的内容');
+  session.editor.view.dispatch(session.editor.state.tr.insertText('继续编辑'));
+  session.prepareModeSwitch();
+  const latest = documentSession.getValue();
+  assert.ok(latest.includes('源码中刚修改的内容'));
+  assert.ok(latest.includes('继续编辑'));
+  session.destroy();
+  document.body.innerHTML = '<div id="source"></div><textarea id="bridge"></textarea>';
+  documentSession.mount('source', 'bridge', '旧内容', 11);
+  assert.equal(documentSession.getValue(), latest);
+  assert.equal(document.querySelector('.cm-content').textContent, latest);
+  documentSession.detach('source');
+});
+
+test("switching without rich edits preserves the exact source spelling in the switch snapshot", () => {
+  const markdown = '- 源码中的列表\n\n原始段落';
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const session = new WysiwygBridgeSession({
+    host: document.getElementById('wysiwyg'), bridge: document.getElementById('bridge'),
+    ast: remarkReferenceBackend.parse(markdown), markdown,
+    documentRevision: 12, documentSession,
+  });
+  const prepared = session.prepareModeSwitch();
+  assert.equal(prepared.markdown, markdown);
+  assert.equal(prepared.markdown, documentSession.getValue());
+  session.destroy();
+});
+
+test('a delayed AST projection from a previous view cannot update a remounted rich editor', () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const config = { host: document.getElementById('wysiwyg'), bridge: document.getElementById('bridge'),
+    ast: remarkReferenceBackend.parse('当前正文'), markdown: '当前正文', documentRevision: 13, documentSession };
+  const old = new WysiwygBridgeSession(config);
+  const oldEpoch = old.scope.epoch;
+  old.destroy();
+  const current = new WysiwygBridgeSession(config);
+  const result = current.setDocument({ ast: remarkReferenceBackend.parse('过期正文'), markdown: '过期正文',
+    documentRevision: 13, editRevision: 100, viewEpoch: oldEpoch });
+  assert.equal(result.stale, true);
+  assert.equal(current.editor.state.doc.textContent, '当前正文');
+  current.destroy();
+});
+
+test('final rich input made after switch preparation survives a detached DOM and late destruction', () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const session = new WysiwygBridgeSession({ host: document.getElementById('wysiwyg'),
+    bridge: document.getElementById('bridge'), markdown: '原文', ast: remarkReferenceBackend.parse('原文'),
+    documentRevision: 14, documentSession, changeDebounceMs: 1000 });
+  const snapshot = session.prepareModeSwitch();
+  session.editor.view.dispatch(session.editor.state.tr.insertText('准备之后的输入'));
+  document.body.innerHTML = '<div id="source"></div><textarea id="bridge"></textarea>';
+  assert.equal(documentSession.mount('source', 'bridge', snapshot.markdown, 14).ok, true);
+  assert.ok(documentSession.getValue().includes('准备之后的输入'));
+  assert.ok(document.querySelector('.cm-content').textContent.includes('准备之后的输入'));
+  session.destroy();
+  assert.equal(documentSession.getScheduler().scope.mode, 'source');
+  documentSession.detach('source');
+});
+
+test('a shared rich commit cannot overwrite rich selection status with a delayed source projection', async () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea><textarea id="selection-status-bridge"></textarea>';
+  const session = new WysiwygBridgeSession({ host: document.getElementById('wysiwyg'),
+    bridge: document.getElementById('bridge'), markdown: '原文', ast: remarkReferenceBackend.parse('原文'),
+    onSelectionChange: status => { document.getElementById('selection-status-bridge').value = JSON.stringify(status); },
+    documentRevision: 15, documentSession });
+  try {
+    session.editor.view.dispatch(session.editor.state.tr.insertText('新'));
+    session.editor.view.dispatch(session.editor.state.tr.setSelection(TextSelection.create(session.editor.state.doc, 1, 3)));
+    session.flushChange();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    const status = JSON.parse(document.getElementById('selection-status-bridge').value);
+    assert.equal(status.selected, true);
+    assert.equal(typeof status.character_count, 'number');
+    assert.equal(status.markdown, undefined);
+  } finally { session.destroy(); }
+});

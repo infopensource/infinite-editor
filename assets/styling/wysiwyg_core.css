@@ -113,6 +113,17 @@
     min-width: 0;
 }
 
+/* Continuation gaps make floating note blocks span intervening body pages.
+   Only the note's real inline fragments and atoms should receive pointer hits. */
+.infinite-pm-host .footnote-definition[data-note-kind="footnote"] {
+    z-index: 1;
+    pointer-events: none;
+}
+
+.infinite-pm-host .footnote-definition[data-note-kind="footnote"] .infinite-footnote-hit-target {
+    pointer-events: auto;
+}
+
 .infinite-pm-host .footnote-content > :last-child {
     margin-bottom: 0;
 }

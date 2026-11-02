@@ -25,14 +25,14 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const output = mkdtempSync(join(tmpdir(), 'infinite-pagination-'));
 const scenarios = process.argv.length > 2 ? process.argv.slice(2) : ['nested', 'table', 'table-long-cell', 'table-long-header', 'mixed', 'math-input', 'page-furniture'];
 const bundle = await build({
-  entryPoints: [resolve(root, scenarios.includes('notes') ? 'web/wysiwyg/notes_browser.js' : scenarios.includes('list-editing') ? 'web/wysiwyg/list_editing_browser.js' : scenarios.includes('links') ? 'web/wysiwyg/links_browser.js' : scenarios.includes('alignment') ? 'web/wysiwyg/alignment_browser.js' : scenarios.includes('zoom') ? 'web/zoom_browser.js' : scenarios.includes('tables-rendering') ? 'web/document_renderer/tables_browser.js' : scenarios.includes('lists') ? 'web/document_renderer/lists_browser.js' : scenarios.includes('selection') ? 'web/wysiwyg/selection_browser.js' : scenarios.includes('performance') ? 'web/wysiwyg/performance_browser.js' : 'web/wysiwyg/pagination_browser.js')],
+  entryPoints: [resolve(root, scenarios.includes('focus') ? 'web/wysiwyg/focus_browser.js' : scenarios.includes('scroll-progress') ? 'web/scroll_progress_browser.js' : scenarios.includes('notes') ? 'web/wysiwyg/notes_browser.js' : scenarios.includes('list-editing') ? 'web/wysiwyg/list_editing_browser.js' : scenarios.includes('links') ? 'web/wysiwyg/links_browser.js' : scenarios.includes('alignment') ? 'web/wysiwyg/alignment_browser.js' : scenarios.includes('zoom') ? 'web/zoom_browser.js' : scenarios.includes('tables-rendering') ? 'web/document_renderer/tables_browser.js' : scenarios.includes('lists') ? 'web/document_renderer/lists_browser.js' : scenarios.includes('selection') ? 'web/wysiwyg/selection_browser.js' : scenarios.includes('performance') ? 'web/wysiwyg/performance_browser.js' : 'web/wysiwyg/pagination_browser.js')],
   loader: { '.md': 'text', '.png': 'dataurl' }, bundle: true, write: false, format: 'iife',
 });
 const wordStyleFiles = [...readFileSync(resolve(root, 'src/styling.rs'), 'utf8')
   .matchAll(/include_str!\("\.\.\/assets\/styling\/word\/([^"/]+\.css)"\)/g)]
   .map(([, file]) => file);
 if (wordStyleFiles.length === 0) throw new Error('No word styles found in src/styling.rs');
-const zoomCss = scenarios.includes('notes') || scenarios.includes('links') || scenarios.includes('zoom') || scenarios.includes('tables-rendering') || scenarios.includes('lists') || scenarios.includes('selection') || scenarios.includes('page-furniture')
+const zoomCss = scenarios.includes('focus') || scenarios.includes('scroll-progress') || scenarios.includes('notes') || scenarios.includes('links') || scenarios.includes('zoom') || scenarios.includes('tables-rendering') || scenarios.includes('lists') || scenarios.includes('selection') || scenarios.includes('page-furniture')
   ? wordStyleFiles.map(file => readFileSync(resolve(root, 'assets/styling/word', file), 'utf8')).join('')
   : '';
 const css = readFileSync(resolve(root, 'assets/styling/wysiwyg_core.css'), 'utf8')
@@ -46,6 +46,10 @@ ${zoomCss}
 ${css}</style>${scenarios.includes('selection') ? '<div class="word-shell" style="grid-template-rows:minmax(0,1fr)"><main class="editor-surface">' : ''}<div class="infinite-pm-surface paged"><article class="document-page infinite-pm-page" style="--page-width:210mm;--page-height:120mm;--page-padding-top:15mm;--page-padding-bottom:15mm;--page-padding-left:22mm;--page-padding-right:22mm"><div id="host" class="infinite-pm-host"></div></article></div>${scenarios.includes('selection') ? '</main></div>' : ''}<pre id="result"></pre><script>${math}</script><script>${bundle.outputFiles[0].text}</script>`;
 const path = join(output, 'test.html');
 writeFileSync(path, html);
+if (process.argv.includes('--build-only')) {
+  console.log(path);
+  process.exit(0);
+}
 
 // Real time and native animation frames. CDP pipes avoid a network listener,
 // virtual-clock distortions and timing-dependent --dump-dom snapshots.
@@ -146,6 +150,65 @@ try {
       if (evaluated.result?.value) report = JSON.parse(evaluated.result.value);
     }
     if (!report) throw new Error(`No result from ${scenario}`);
+    if (scenario === 'focus' && report.ok) {
+      const evaluate = async expression => {
+        const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+        if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'Focus evaluation failed');
+        return result.result.value;
+      };
+      const before = await evaluate('window.focusSnapshot()');
+      let clicks = 0;
+      for (const zoom of [0.5, 1, 1.5, 2]) {
+        await evaluate(`document.querySelector('.editor-surface').style.setProperty('--editor-zoom', ${zoom}); window.dispatchEvent(new Event('infinite-editor-zoom'))`);
+        for (const [fn, count, inNote] of [['focusPoint', 9, false], ['focusNotePoint', 20, true]]) {
+          for (let index = 0; index < count; index++) {
+            const point = await evaluate(`window.${fn}(${index})`);
+            if (point.blocked) throw new Error(`Hit target blocked at zoom ${zoom}: ${JSON.stringify(point)}`);
+            for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', {
+              type, x: point.x, y: point.y, button: 'left', clickCount: 1,
+            }, sessionId);
+            await new Promise(resolve => setTimeout(resolve, 40));
+            const snapshot = await evaluate('window.focusSnapshot()');
+            if (!snapshot.focused || Math.abs(snapshot.selection - point.expected) > 1 || snapshot.inNote !== inNote) {
+              throw new Error(`Native click selected wrong text at zoom ${zoom}: ${JSON.stringify({ point, snapshot: { ...snapshot, markdown: undefined } })}`);
+            }
+            clicks++;
+          }
+        }
+      }
+      const after = await evaluate('window.focusSnapshot()');
+      if (before.metrics.started !== after.metrics.started || before.metrics.committed !== after.metrics.committed) throw new Error('Clicking/scaling/scrolling restarted pagination');
+      if (before.markdown !== after.markdown) throw new Error('Clicking changed document content');
+      await evaluate(`document.querySelector('.editor-surface').style.setProperty('--editor-zoom', 1)`);
+      for (const [fn, marker] of [['focusPoint', 'BODY_EDIT'], ['focusNotePoint', 'NOTE_EDIT']]) {
+        const point = await evaluate(`window.${fn}(0)`);
+        for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', {
+          type, x: point.x, y: point.y, button: 'left', clickCount: 1,
+        }, sessionId);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        await evaluate(`void (window.focusBeforeEdit = window.focusSession.editor.state.doc)`);
+        await send('Input.insertText', { text: marker }, sessionId);
+        const edit = await evaluate(`(() => {
+          const session = window.focusSession;
+          session.flushChange();
+          const note = session.editor.view.dom.querySelector('[data-footnote-definition="f2"]').textContent;
+          const correctTarget = ${fn === 'focusNotePoint'} === note.includes('${marker}');
+          const synchronized = window.InfiniteMarkdownEditor.getValue().includes('${marker}');
+          session.command('undo');
+          return { correctTarget, synchronized, restored: session.editor.state.doc.eq(window.focusBeforeEdit) };
+        })()`);
+        if (!edit.correctTarget || !edit.synchronized || !edit.restored) throw new Error(`Native editing/undo failed: ${JSON.stringify({ fn, edit })}`);
+        await evaluate(`new Promise((resolve, reject) => {
+          const deadline = performance.now() + 10000;
+          const poll = () => {
+            if (document.querySelector('.infinite-pm-page').dataset.paginationState === 'idle') resolve();
+            else if (performance.now() > deadline) reject(new Error('Edit pagination did not settle'));
+            else setTimeout(poll, 40);
+          }; setTimeout(poll, 100);
+        })`);
+      }
+      console.log('Native focus checks', { clicks, paginationJobs: after.metrics.started });
+    }
     if (scenario === 'list-editing' && report.ok) {
       await send('Runtime.evaluate', { expression: 'window.prepareNativeListEditing()' }, sessionId);
       for (const [key, modifiers, expected] of [

@@ -58,12 +58,87 @@ struct ClipboardPasteRequest {
     request_id: u64,
 }
 
+// JS owns transition tickets; Rust only commits the accepted snapshot to UI
+// signals. The previous view stays usable if preparation or communication fails.
+fn request_editor_mode(
+    target: EditorMode,
+    mut editor_mode: Signal<EditorMode>,
+    mut pending: Signal<Option<(EditorMode, EditorMode, u64)>>,
+    mut document: Signal<ProjectDocument>,
+    document_revision: Signal<u64>,
+    mut editor_revision: Signal<u64>,
+    mut status_hint: Signal<String>,
+) {
+    if editor_mode() == target || pending().is_some() {
+        return;
+    }
+    let expected_revision = document_revision();
+    let source = editor_mode();
+    let name = if target == EditorMode::MarkdownSource {
+        "source"
+    } else {
+        "wysiwyg"
+    };
+    spawn(async move {
+        let result = document::eval(&format!(
+            "return JSON.stringify(window.InfiniteMarkdownEditor?.requestModeSwitch('{name}') ?? {{ ok: false, error: '编辑调度器尚未就绪' }});"
+        )).join::<String>().await
+            .map_err(|error| error.to_string())
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|error| error.to_string()));
+        match result {
+            Ok(value)
+                if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                    && value
+                        .get("document_revision")
+                        .and_then(serde_json::Value::as_u64)
+                        == Some(expected_revision)
+                    && document_revision() == expected_revision
+                    && editor_mode() == source =>
+            {
+                if let Some(revision) = value
+                    .get("edit_revision")
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    // A bridge event may have delivered a newer edit while the
+                    // mode-switch response was in flight. Never roll it back.
+                    if revision >= editor_revision() {
+                        if let Some(markdown) =
+                            value.get("markdown").and_then(serde_json::Value::as_str)
+                        {
+                            document.write().markdown = markdown.to_string();
+                        }
+                        editor_revision.set(revision);
+                    }
+                }
+                pending.set(Some((source, target, expected_revision)));
+                editor_mode.set(target);
+            }
+            Ok(value) => {
+                if let Some(id) = value.get("switch_id").and_then(serde_json::Value::as_u64) {
+                    let _ = document::eval(&format!(
+                        "window.InfiniteMarkdownEditor?.cancelModeSwitch({id});"
+                    ));
+                }
+                status_hint.set(
+                    value
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("编辑器正在切换或输入尚未完成，请稍后重试")
+                        .to_string(),
+                );
+            }
+            Err(error) => status_hint.set(format!("切换编辑模式失败：{error}")),
+        }
+    });
+}
+
 #[component]
 pub fn WordWorkspace() -> Element {
     let explorer = super::file_explorer::use_explorer();
     let mut active_tab = use_signal(|| RibbonTab::Home);
     let mut zoom = use_signal(|| 100u16);
     let mut editor_mode = use_signal(|| EditorMode::Wysiwyg);
+    let mut mode_switch_pending = use_signal(|| None::<(EditorMode, EditorMode, u64)>);
     let mut markdown_preview_open = use_signal(|| true);
     let mut document = use_signal(|| ProjectDocument::new(String::new()));
     let mut saved_document = use_signal(|| ProjectDocument::new(String::new()));
@@ -101,6 +176,15 @@ pub fn WordWorkspace() -> Element {
     let mut dialog_style_b = use_signal(|| false);
     let mut theme = use_signal(ThemeSettings::default);
     let mut global_note_kind = use_signal(NoteKind::default);
+    use_effect(move || {
+        let revision = document_revision();
+        let pending = *mode_switch_pending.peek();
+        if let Some((_, _, expected)) = pending {
+            if expected != revision {
+                mode_switch_pending.set(None);
+            }
+        }
+    });
     #[cfg(feature = "desktop")]
     let mut startup_request = use_signal(|| Some(crate::import::startup_document()));
     use_effect(move || {
@@ -111,8 +195,11 @@ pub fn WordWorkspace() -> Element {
         }
         #[cfg(not(feature = "desktop"))]
         spawn(async move {
-            let stored = document::eval("return localStorage.getItem('infinite-editor.default-note-kind') || 'endnote';")
-                .join::<String>().await;
+            let stored = document::eval(
+                "return localStorage.getItem('infinite-editor.default-note-kind') || 'endnote';",
+            )
+            .join::<String>()
+            .await;
             match stored {
                 Ok(value) => match NoteKind::parse(&value) {
                     Some(kind) => global_note_kind.set(kind),
@@ -129,10 +216,7 @@ pub fn WordWorkspace() -> Element {
             let loaded_style = match crate::settings::load() {
                 Ok(Some(style)) => Ok(style),
                 Ok(None) => {
-                    let style = document::eval(script)
-                        .join::<bool>()
-                        .await
-                        .unwrap_or(false);
+                    let style = document::eval(script).join::<bool>().await.unwrap_or(false);
                     crate::settings::save(style).map(|_| style)
                 }
                 Err(error) => Err(error),
@@ -176,7 +260,9 @@ pub fn WordWorkspace() -> Element {
                     else { serde_json::from_str::<ThemeSettings>(&stored).map_err(|error| error.to_string()) }
                 });
             match loaded {
-                Ok(settings) if ThemeSettings::valid_color(&settings.custom_color) => theme.set(settings),
+                Ok(settings) if ThemeSettings::valid_color(&settings.custom_color) => {
+                    theme.set(settings)
+                }
                 Ok(_) => status_hint.set("主题颜色配置无效，已使用默认主题".into()),
                 Err(error) => status_hint.set(format!("读取主题设置失败：{error}")),
             }
@@ -195,27 +281,37 @@ pub fn WordWorkspace() -> Element {
                 return;
             }
             let period = std::time::Duration::from_secs(30);
-            let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            let mut interval =
+                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 if !*auto_save_enabled.peek() {
                     return;
                 }
-                if *open_pending.peek() || *import_pending.peek() || *new_dialog_visible.peek() || !*document_dirty.peek() {
+                if *open_pending.peek()
+                    || *import_pending.peek()
+                    || *new_dialog_visible.peek()
+                    || !*document_dirty.peek()
+                {
                     continue;
                 }
-                let Some(location) = current_location.peek().clone() else { continue };
+                let Some(location) = current_location.peek().clone() else {
+                    continue;
+                };
                 let snapshot = document.peek().clone();
                 match crate::storage::save_document(&location, &snapshot, &resources.peek()) {
                     Ok(()) => {
                         saved_document.set(snapshot);
                         auto_save_error.set(None);
-                        status_hint.set(format!("已保存 {}", file_name_or(location.path(), "文档")));
+                        status_hint
+                            .set(format!("已保存 {}", file_name_or(location.path(), "文档")));
                     }
                     Err(error) => {
                         status_hint.set(format!("自动保存失败：{error}"));
-                        auto_save_error.set(Some(format!("自动保存失败：{error}。请检查后重新开启，或手动保存。")));
+                        auto_save_error.set(Some(format!(
+                            "自动保存失败：{error}。请检查后重新开启，或手动保存。"
+                        )));
                         auto_save_enabled.set(false);
                         return;
                     }
@@ -225,10 +321,12 @@ pub fn WordWorkspace() -> Element {
     });
     let title_name = if !document.read().layout.document.title.is_empty() {
         document.read().layout.document.title.clone()
-    } else { current_location()
-        .as_ref()
-        .map(|location| file_name_or(location.path(), "未命名文档"))
-        .unwrap_or_else(|| "未命名文档".to_string()) };
+    } else {
+        current_location()
+            .as_ref()
+            .map(|location| file_name_or(location.path(), "未命名文档"))
+            .unwrap_or_else(|| "未命名文档".to_string())
+    };
     let current_document = document();
     let count_source = use_memo(move || document.read().markdown.clone());
     let mut character_count = use_signal(|| 0usize);
@@ -287,7 +385,10 @@ pub fn WordWorkspace() -> Element {
         selection_active.set(false);
         selected_source.set(None);
         selected_character_count.set(None);
-        page_status.set(PageStatus { current: 1, total: 1 });
+        page_status.set(PageStatus {
+            current: 1,
+            total: 1,
+        });
         auto_save_error.set(None);
         auto_save_enabled.set(false);
         new_dialog_visible.set(false);
@@ -296,7 +397,9 @@ pub fn WordWorkspace() -> Element {
     };
 
     let mut finish_import = move || {
-        let Some(imported) = pending_import.write().take() else { return; };
+        let Some(imported) = pending_import.write().take() else {
+            return;
+        };
         open_generation.with_mut(|value| *value = value.wrapping_add(1));
         document.set(imported);
         saved_document.set(ProjectDocument::new(String::new()));
@@ -307,7 +410,10 @@ pub fn WordWorkspace() -> Element {
         selection_active.set(false);
         selected_source.set(None);
         selected_character_count.set(None);
-        page_status.set(PageStatus { current: 1, total: 1 });
+        page_status.set(PageStatus {
+            current: 1,
+            total: 1,
+        });
         auto_save_error.set(None);
         auto_save_enabled.set(false);
         new_dialog_visible.set(false);
@@ -316,67 +422,70 @@ pub fn WordWorkspace() -> Element {
     };
 
     #[cfg(feature = "desktop")]
-    let mut open_external = move |request: crate::import::StartupDocument| {
-        match request {
-            crate::import::StartupDocument::Open(path) => {
-                handle_open_document_from_path(
-                    path.to_string_lossy().into_owned(),
-                    false,
-                    true,
-                    OpenDocumentState {
-                        active_tab,
-                        document,
-                        saved_document,
-                        resources,
-                        document_revision,
-                        editor_revision,
-                        current_location,
-                        status_hint,
-                        open_dialog_visible,
-                        open_pending,
-                        open_generation,
-                        warning_alert,
-                    },
-                );
-            }
-            crate::import::StartupDocument::Import(path) => {
-                import_pending.set(true);
-                status_hint.set("正在导入文档…".into());
-                let revision = document_revision();
-                spawn(async move {
-                    let converted =
-                        super::background::run(move || crate::import::import_document(&path))
-                            .await
-                            .and_then(|result| result);
-                    match converted {
-                        Ok(imported) => {
-                            let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-                            let snapshot = super::javascript::eval_reply::<Option<String>>(&script).await;
-                            import_pending.set(false);
-                            if document_revision() != revision { return; }
-                            match snapshot {
-                                Ok(Some(markdown)) => document.write().markdown = markdown,
-                                Ok(None) => {}
-                                Err(error) => {
-                                    status_hint.set(format!("同步文档失败：{error}"));
-                                    return;
-                                }
-                            }
-                            pending_import.set(Some(imported));
-                            if *document.peek() != *saved_document.peek() {
-                                new_save_feedback.set(String::new());
-                                new_dialog_visible.set(true);
-                            } else {
-                                finish_import();
+    let mut open_external = move |request: crate::import::StartupDocument| match request {
+        crate::import::StartupDocument::Open(path) => {
+            handle_open_document_from_path(
+                path.to_string_lossy().into_owned(),
+                false,
+                true,
+                OpenDocumentState {
+                    active_tab,
+                    document,
+                    saved_document,
+                    resources,
+                    document_revision,
+                    editor_revision,
+                    current_location,
+                    status_hint,
+                    open_dialog_visible,
+                    open_pending,
+                    open_generation,
+                    warning_alert,
+                },
+            );
+        }
+        crate::import::StartupDocument::Import(path) => {
+            import_pending.set(true);
+            status_hint.set("正在导入文档…".into());
+            let revision = document_revision();
+            spawn(async move {
+                let converted =
+                    super::background::run(move || crate::import::import_document(&path))
+                        .await
+                        .and_then(|result| result);
+                match converted {
+                    Ok(imported) => {
+                        let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
+                        let snapshot =
+                            super::javascript::eval_reply::<Option<String>>(&script).await;
+                        import_pending.set(false);
+                        if document_revision() != revision {
+                            return;
+                        }
+                        match snapshot {
+                            Ok(Some(markdown)) => document.write().markdown = markdown,
+                            Ok(None) => {}
+                            Err(error) => {
+                                status_hint.set(format!("同步文档失败：{error}"));
+                                return;
                             }
                         }
-                        Err(error) => {
-                            import_pending.set(false);
-                            if document_revision() == revision { status_hint.set(error); }
+                        pending_import.set(Some(imported));
+                        if *document.peek() != *saved_document.peek() {
+                            new_save_feedback.set(String::new());
+                            new_dialog_visible.set(true);
+                        } else {
+                            finish_import();
                         }
                     }
-                });
-            }
+                    Err(error) => {
+                        import_pending.set(false);
+                        if document_revision() == revision {
+                            status_hint.set(error);
+                        }
+                    }
+                }
+            });
         }
     };
 
@@ -398,14 +507,23 @@ pub fn WordWorkspace() -> Element {
             status_hint.set("请一次只拖入一个文件".into());
             return;
         }
-        if drop_pending() || open_pending() || import_pending() || new_request_pending()
-            || new_saving() || new_dialog_visible() {
+        if drop_pending()
+            || open_pending()
+            || import_pending()
+            || new_request_pending()
+            || new_saving()
+            || new_dialog_visible()
+        {
             status_hint.set("请先完成当前文件操作".into());
             return;
         }
-        let request = match crate::import::classify_startup_path(paths.into_iter().next().unwrap()) {
+        let request = match crate::import::classify_startup_path(paths.into_iter().next().unwrap())
+        {
             Ok(request) => request,
-            Err(error) => { status_hint.set(error); return; }
+            Err(error) => {
+                status_hint.set(error);
+                return;
+            }
         };
         drop_pending.set(true);
         let revision = document_revision();
@@ -413,7 +531,9 @@ pub fn WordWorkspace() -> Element {
             let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
             let snapshot = super::javascript::eval_reply::<Option<String>>(&script).await;
             drop_pending.set(false);
-            if document_revision() != revision { return; }
+            if document_revision() != revision {
+                return;
+            }
             match snapshot {
                 Ok(Some(markdown)) => document.write().markdown = markdown,
                 Ok(None) if active_tab() != RibbonTab::File => {
@@ -438,12 +558,22 @@ pub fn WordWorkspace() -> Element {
 
     let theme_settings = theme();
     let mut shell_class = format!("word-shell {}", theme_settings.class());
-    if active_tab() == RibbonTab::File { shell_class.push_str(" file-mode"); }
-    if dialog_style_b() { shell_class.push_str(" dialog-style-b"); }
+    if active_tab() == RibbonTab::File {
+        shell_class.push_str(" file-mode");
+    }
+    if dialog_style_b() {
+        shell_class.push_str(" dialog-style-b");
+    }
     #[cfg(feature = "desktop")]
-    let drop_is_import = matches!(pending_drop(), Some(crate::import::StartupDocument::Import(_)));
+    let drop_is_import = matches!(
+        pending_drop(),
+        Some(crate::import::StartupDocument::Import(_))
+    );
     #[cfg(feature = "desktop")]
-    let drop_is_open = matches!(pending_drop(), Some(crate::import::StartupDocument::Open(_)));
+    let drop_is_open = matches!(
+        pending_drop(),
+        Some(crate::import::StartupDocument::Open(_))
+    );
     #[cfg(not(feature = "desktop"))]
     let (drop_is_import, drop_is_open) = (false, false);
     #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -793,6 +923,19 @@ pub fn WordWorkspace() -> Element {
                     resources,
                     document_revision,
                     editor_revision,
+                    on_mount_result: move |(mode, revision, ok): (EditorMode, u64, bool)| {
+                        if revision != document_revision() || mode != editor_mode() { return; }
+                        if let Some((source, target, expected)) = mode_switch_pending() {
+                            if target == mode && expected == revision {
+                                mode_switch_pending.set(None);
+                                if !ok {
+                                    let _ = document::eval("window.InfiniteMarkdownEditor?.cancelModeSwitch();");
+                                    editor_mode.set(source);
+                                    status_hint.set("目标编辑器加载失败，已恢复原编辑模式，正文已保留".to_string());
+                                }
+                            }
+                        }
+                    },
                     on_markdown_change: move |payload: String| {
                         let Ok(change) = serde_json::from_str::<MarkdownChangeEnvelope>(&payload) else {
                             return;
@@ -1023,59 +1166,15 @@ pub fn WordWorkspace() -> Element {
                     if editor_mode() == EditorMode::MarkdownSource {
                         markdown_preview_open.set(!markdown_preview_open());
                     } else {
-                        let expected_document_revision = document_revision();
-                        spawn(async move {
-                            let script = format!(
-                                "return JSON.stringify(window.InfiniteWysiwygEditor?.prepareModeSwitch('{}') ?? {{ ok: false, error: 'WYSIWYG 会话不存在' }});",
-                                prosemirror_surface::PROSEMIRROR_HOST_ID,
-                            );
-                            let result = document::eval(&script)
-                                .join::<String>()
-                                .await
-                                .map_err(|error| error.to_string())
-                                .and_then(|json| {
-                                    serde_json::from_str::<serde_json::Value>(&json)
-                                        .map_err(|error| error.to_string())
-                                });
-                            match result {
-                                Ok(value)
-                                    if value.get("ok").and_then(serde_json::Value::as_bool)
-                                        == Some(true)
-                                        && value
-                                            .get("document_revision")
-                                            .and_then(serde_json::Value::as_u64)
-                                            == Some(expected_document_revision) =>
-                                {
-                                    if let Some(markdown) = value
-                                        .get("markdown")
-                                        .and_then(serde_json::Value::as_str)
-                                    {
-                                        document.write().markdown = markdown.to_string();
-                                    }
-                                    if let Some(revision) = value
-                                        .get("edit_revision")
-                                        .and_then(serde_json::Value::as_u64)
-                                    {
-                                        editor_revision.set(revision);
-                                    }
-                                    markdown_preview_open.set(true);
-                                    editor_mode.set(EditorMode::MarkdownSource);
-                                }
-                                Ok(value) => status_hint.set(
-                                    value
-                                        .get("error")
-                                        .and_then(serde_json::Value::as_str)
-                                        .unwrap_or("输入法组合期间暂不能切换到源码模式")
-                                        .to_string(),
-                                ),
-                                Err(error) => {
-                                    status_hint.set(format!("切换源码模式失败：{error}"));
-                                }
-                            }
-                        });
+                        markdown_preview_open.set(true);
+                        request_editor_mode(EditorMode::MarkdownSource, editor_mode, mode_switch_pending,
+                            document, document_revision, editor_revision, status_hint);
                     }
                 },
-                on_wysiwyg_click: move |_| editor_mode.set(EditorMode::Wysiwyg),
+                on_wysiwyg_click: move |_| {
+                    request_editor_mode(EditorMode::Wysiwyg, editor_mode, mode_switch_pending,
+                        document, document_revision, editor_revision, status_hint);
+                },
             }
         }
     }

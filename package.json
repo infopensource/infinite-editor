@@ -20,7 +20,11 @@
     "test:page-furniture-entry-browser": "dx build --web --no-default-features --features web --offline && node scripts/test-pagination-browser.mjs page-furniture-entry",
     "test:page-furniture-browser": "npm run build:page-furniture-harness && node scripts/test-pagination-browser.mjs page-furniture",
     "test:pagination-performance": "node scripts/test-pagination-browser.mjs performance",
-    "test:loading-dialog-browser": "dx build --web --example loading_dialog_harness --no-default-features --features web --offline && node scripts/test-pagination-browser.mjs dialog"
+    "test:loading-dialog-browser": "dx build --web --example loading_dialog_harness --no-default-features --features web --offline && node scripts/test-pagination-browser.mjs dialog",
+    "test:scroll-progress-browser": "node scripts/test-pagination-browser.mjs scroll-progress",
+    "test:focus-browser": "node scripts/test-pagination-browser.mjs focus",
+    "test:editor-modes-browser": "npm run build:editor && npm run build:wysiwyg && dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --editor-modes",
+    "test:scheduler-browser": "node scripts/test-file-actions-browser.mjs --scheduler"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.1",

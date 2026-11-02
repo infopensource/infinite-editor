@@ -3,6 +3,7 @@ import { MeasurementWorkspace } from "../measurement_snapshot.js";
 import { workBudget, checkCancelled, yieldToInput, cancellable } from "../work_scheduler.js";
 import { mathRenderingSettled } from "../math_render_queue.js";
 import { Plugin, PluginKey } from "prosemirror-state";
+import { DocumentScheduler } from "../../document_scheduler.js";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { defaultNoteKind, noteKind, planNotePages } from "../../notes.js";
 
@@ -89,6 +90,19 @@ function decorationSet(documentNode, boundaries, notes = []) {
       "data-note-kind": "footnote",
       style: `position:absolute;left:0;top:${note.top}px;width:100%;margin:0;`,
     }));
+    // A continued note's block boxes span the blank space between pages.
+    // Let those boxes pass clicks through to body text, while inline fragments
+    // and actual atoms remain editable at their physical locations.
+    documentNode.nodeAt(note.position)?.descendants((node, offset) => {
+      const position = note.position + 1 + offset;
+      const attributes = { class: "infinite-footnote-hit-target" };
+      if (node.isText) {
+        decorations.push(Decoration.inline(position, position + node.nodeSize, attributes));
+      } else if (node.isAtom || (node.isTextblock && node.content.size === 0)) {
+        decorations.push(Decoration.node(position, position + node.nodeSize, attributes));
+        return false;
+      }
+    });
     for (const gap of note.gaps) {
       decorations.push(Decoration.widget(gap.position, () => {
         const element = document.createElement("span");
@@ -590,12 +604,14 @@ export function paginationPlugin(options = {}) {
     view(view) {
       const metrics = { started: 0, committed: 0, cancelled: 0, maxMeasureSliceMs: 0, maxCommitMs: 0, maxPaintMs: 0 };
       metricsByView.set(view, metrics);
-      let paintFrame = 0;
-      let frame = 0;
-      let compositionTimer = 0;
-      let editTimer = 0;
-      let editBatchStarted = null;
-      let editDeadline = 0;
+      const ownsScope = !options.schedulerScope;
+      const scope = options.schedulerScope ?? new DocumentScheduler().attach('wysiwyg', view.dom);
+      scope.setLayoutState('pending');
+      const setLayoutState = state => {
+        if (!scope.current()) return;
+        scope.setLayoutState(state);
+        if (page) page.dataset.paginationState = state;
+      };
       let editPending = false;
       let activeJob = null;
       let destroyed = false;
@@ -672,31 +688,30 @@ export function paginationPlugin(options = {}) {
         metrics.maxPaintMs = Math.max(metrics.maxPaintMs, performance.now() - start);
       };
       const schedulePaint = () => {
-        if (destroyed || paintFrame) return;
-        paintFrame = requestAnimationFrame(() => { paintFrame = 0; paint(); });
+        if (destroyed || !scope.current()) return;
+        scope.schedule('page-paint', paint, { frame: true, content: false, keep: true });
       };
       const schedule = () => {
-        if (destroyed || frame) return;
-        // Coalesce successive edits before updating the measurement DOM. A
-        // bounded deadline also makes progress during uninterrupted typing.
-        const remaining = editDeadline - performance.now();
-        if (remaining > 0) {
-          clearTimeout(editTimer);
-          editTimer = setTimeout(() => { editTimer = 0; schedule(); }, remaining);
-          return;
-        }
-        frame = requestAnimationFrame(async () => {
-          frame = 0;
-          if (destroyed || view.composing) return;
+        if (destroyed || !scope.current() || (activeJob && !activeJob.signal.aborted)) return;
+        scope.schedule('pagination', async job => {
+          if (activeJob) await cancellable(activeJob.drained, job.signal);
+          if (!job.current() || destroyed || view.composing) return;
           const signature = layoutSignature(view, page);
-          if (lastDocument === view.state.doc && lastSignature === signature) return;
-          if (activeJob) return;
-          if (performance.now() < editDeadline) { schedule(); return; }
-          editBatchStarted = null;
-          editDeadline = 0;
+          if (lastDocument === view.state.doc && lastSignature === signature) {
+            // A job can be cancelled after committing geometry but before its
+            // final paint. Its replacement still owns completing readiness.
+            if (scope.layoutState !== 'idle' && scope.layoutState !== 'error') {
+              paint();
+              setLayoutState('idle');
+              page?.removeAttribute('aria-busy');
+              status.hidden = true;
+              status.setAttribute('aria-hidden', 'true');
+            }
+            return;
+          }
           if (signature !== lastSignature) measurementCache = new WeakMap();
-          const controller = new AbortController();
-          activeJob = controller;
+          const controller = job;
+          activeJob = job;
           metrics.started++;
           const quietForTyping = editPending;
           editPending = false;
@@ -707,7 +722,7 @@ export function paginationPlugin(options = {}) {
           status.hidden = false;
           const documentNode = view.state.doc;
           if (page) {
-            page.dataset.paginationState = "working";
+            setLayoutState('working');
             page.setAttribute("aria-busy", "true");
           }
           try {
@@ -720,7 +735,7 @@ export function paginationPlugin(options = {}) {
             checkCancelled(controller.signal);
             const layout = await measuredLayout(view, measurementCache, controller.signal, workspace, metrics);
             checkCancelled(controller.signal);
-            if (destroyed || view.state.doc !== documentNode || layoutSignature(view, page) !== signature) return;
+            if (!job.current() || destroyed || view.state.doc !== documentNode || layoutSignature(view, page) !== signature) return;
             lastDocument = documentNode;
             lastSignature = signature;
             const commitStart = performance.now();
@@ -732,7 +747,7 @@ export function paginationPlugin(options = {}) {
             await yieldToInput(controller.signal);
             if (page) {
               paint();
-              page.dataset.paginationState = "idle";
+              setLayoutState('idle');
               page.removeAttribute("aria-busy");
             }
           } catch (error) {
@@ -740,7 +755,7 @@ export function paginationPlugin(options = {}) {
             if (error.name !== "AbortError") {
               lastDocument = documentNode;
               lastSignature = signature;
-              if (page) page.dataset.paginationState = "error";
+              setLayoutState('error');
               page?.removeAttribute("aria-busy");
               status.textContent = "页面排版失败，请调整页面设置后重试";
               status.classList.remove("editor-layout-status-delayed");
@@ -749,19 +764,20 @@ export function paginationPlugin(options = {}) {
               console.error("Pagination failed", error);
             }
           } finally {
-            if (page?.dataset.paginationState !== "error") {
+            if (job.current() && page?.dataset.paginationState !== "error") {
               status.hidden = true;
               status.setAttribute("aria-hidden", "true");
             }
-            activeJob = null;
-            if (!destroyed && (lastDocument !== view.state.doc || lastSignature !== layoutSignature(view, page))) schedule();
+            if (activeJob === job) activeJob = null;
+            if (!destroyed && scope.current() && (!scope.tasks.has('pagination') || scope.tasks.get('pagination') === job)
+              && (lastDocument !== view.state.doc || lastSignature !== layoutSignature(view, page))) schedule();
           }
-        });
+        }, { frame: true, delay: editPending ? 80 : 0, maxWait: 250 });
       };
-      const invalidate = () => { lastSignature = null; activeJob?.abort(); schedule(); };
+      const invalidate = () => { lastSignature = null; scope.cancel('pagination'); schedule(); };
+      scope.resumeLayout = schedule;
       const compositionEnd = () => {
-        clearTimeout(compositionTimer);
-        compositionTimer = setTimeout(schedule, 50);
+        scope.schedule('composition-layout', schedule, { delay: 50, content: false });
       };
       const observer = typeof ResizeObserver === "undefined"
         ? { observe() {}, disconnect() {} }
@@ -788,23 +804,18 @@ export function paginationPlugin(options = {}) {
           // Selection moves and our own decoration transactions do not change
           // content. Neither should launch another full-document layout pass.
           if (nextView.state.doc !== previousState.doc) {
-            activeJob?.abort();
+            if (ownsScope) scope.scheduler.contentChanged();
+            scope.cancel('pagination');
             editPending = true;
-            const now = performance.now();
-            editBatchStarted ??= now;
-            editDeadline = Math.min(now + 80, editBatchStarted + 250);
-            if (page) page.dataset.paginationState = 'pending';
+            setLayoutState('pending');
             schedule();
           }
           reportPageStatus();
         },
         destroy() {
           destroyed = true;
-          activeJob?.abort();
-          if (frame) cancelAnimationFrame(frame);
-          if (paintFrame) cancelAnimationFrame(paintFrame);
-          clearTimeout(compositionTimer);
-          clearTimeout(editTimer);
+          for (const lane of ['pagination', 'page-paint', 'composition-layout']) scope.cancel(lane);
+          if (ownsScope) scope.dispose();
           page?.removeAttribute("aria-busy");
           status.remove();
           setFinalPageTail(view, 0);

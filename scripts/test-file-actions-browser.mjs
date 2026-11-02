@@ -74,7 +74,76 @@ try {
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
   await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
-  if (process.argv.includes('--note-settings')) {
+  if (process.argv.includes('--editor-modes') || process.argv.includes('--scheduler')) {
+    const sourceClick = `[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown')).click()`;
+    const richClick = `[...document.querySelectorAll('.status-right button')].find(button => button.textContent === '所见即所得').click()`;
+    const sourceReady = `!!document.querySelector('.cm-editor') && !document.querySelector('[data-slot="dialog-content"]')`;
+    const richReady = `!!document.querySelector('.ProseMirror') && document.querySelector('.infinite-pm-page')?.dataset.paginationState === 'idle' && !document.querySelector('[data-slot="dialog-content"]')`;
+    const checks = [];
+    for (let index = 0; index < 3; index++) {
+      const richText = `所见即所得第${index}次输入`;
+      await evaluate(`document.querySelector('.ProseMirror').focus()`);
+      await send('Input.insertText', { text: richText }, sessionId);
+      // Switch through the production callback before the 120 ms rich debounce.
+      await evaluate(sourceClick);
+      await until(sourceReady, 'Source editor did not mount');
+      await until(`window.InfiniteMarkdownEditor.getValue().includes('${richText}') && document.querySelector('#markdown-math-preview')?.textContent.includes('${richText}')`, 'Rich edit did not reach source and preview');
+
+      // Delay the normal Rust bridge update. Switching must carry the latest
+      // source snapshot itself rather than rely on that event arriving first.
+      await evaluate(`document.getElementById('markdown-document-bridge').addEventListener('input', event => event.stopPropagation())`);
+      await evaluate(`document.querySelector('.cm-content').focus()`);
+      const sourceText = `源码第${index}次输入`;
+      await send('Input.insertText', { text: sourceText }, sessionId);
+      await evaluate(richClick);
+      await until(richReady, 'Rich editor did not mount');
+      await until(`document.querySelector('.ProseMirror').textContent.includes('${sourceText}') && document.querySelector('.ProseMirror').textContent.includes('${richText}')`, 'Source edit did not reach rich mode');
+      checks.push(`immediate bidirectional edits ${index + 1}`);
+    }
+    await evaluate(sourceClick);
+    await until(sourceReady, 'Final source view did not mount');
+    const finalText = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
+    for (let index = 0; index < 3; index++) {
+      if (!finalText.includes(`源码第${index}次输入`) || !finalText.includes(`所见即所得第${index}次输入`)) throw new Error('Repeated switches lost an edit');
+    }
+    if (process.argv.includes('--scheduler')) {
+      await evaluate(`void (window.schedulerPrepared = window.InfiniteMarkdownEditor.beginModeSwitch('wysiwyg'))`);
+      if (!await evaluate(`window.schedulerPrepared.ok && !!document.querySelector('.cm-content[contenteditable="true"]')`)) throw new Error('Preparation destroyed the live source editor');
+      await evaluate(`document.querySelector('.cm-content').focus()`);
+      await send('Input.insertText', { text: '准备之后的新输入' }, sessionId);
+      if (!await evaluate(`window.InfiniteMarkdownEditor.commitModeSwitch(window.schedulerPrepared.switch_id).stale === true`)) throw new Error('An obsolete switch snapshot was accepted');
+      if (!await evaluate(`!!document.querySelector('.cm-content') && window.InfiniteMarkdownEditor.getValue().includes('准备之后的新输入')`)) throw new Error('Rejecting a switch lost input');
+      checks.push('stale switch rejected without destroying source');
+
+      await evaluate(`${richClick}; ${richClick}`);
+      await until(richReady, 'Repeated switch did not settle');
+      await until(`window.InfiniteMarkdownEditor.schedulerStatus().transition === null`, 'Transition did not finish');
+      const epoch = await evaluate(`window.InfiniteMarkdownEditor.schedulerStatus().viewEpoch`);
+      await evaluate(sourceClick);
+      await until(sourceReady, 'Cannot switch back to source');
+
+      await evaluate(`(() => { window.schedulerRichApi = window.InfiniteWysiwygEditor; window.InfiniteWysiwygEditor = {
+        ...window.schedulerRichApi, mount: () => ({ ok: false, error: 'injected rich mount failure' })
+      }; })()`);
+      await evaluate(richClick);
+      await until(`${sourceReady} && document.querySelector('.status-state').textContent.includes('已恢复')`, 'Failed rich mount did not roll back');
+      await evaluate(`void (window.InfiniteWysiwygEditor = window.schedulerRichApi)`);
+      await evaluate(richClick);
+      await until(richReady, 'Retry after rich mount failure did not recover');
+      checks.push('rich mount failure rolls back and retries');
+
+      await evaluate(`(() => { window.schedulerSourceMount = window.InfiniteMarkdownEditor.mount;
+        window.InfiniteMarkdownEditor.mount = () => ({ ok: false, error: 'injected source mount failure' }); })()`);
+      await evaluate(sourceClick);
+      await until(`${richReady} && document.querySelector('.status-state').textContent.includes('已恢复')`, 'Failed source mount did not roll back');
+      await evaluate(`void (window.InfiniteMarkdownEditor.mount = window.schedulerSourceMount)`);
+      await until(`window.InfiniteMarkdownEditor.schedulerStatus().transition === null`, 'Failed transition left a scheduler lock');
+      if (!await evaluate(`window.InfiniteMarkdownEditor.getValue().includes('准备之后的新输入') && window.InfiniteMarkdownEditor.schedulerStatus().viewEpoch > ${epoch}`)) throw new Error('Recovery lost text or reused a view epoch');
+      checks.push('source mount failure rolls back', 'view epochs advance', 'no transition lock or lost edits');
+    }
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify({ ok: true, checks: [...checks, 'source preview', 'delayed Rust bridge', 'all edits retained'] }));
+  } else if (process.argv.includes('--note-settings')) {
     const tab = name => `[...document.querySelectorAll('.tabs-row button')].find(button => button.textContent === '${name}').click()`;
     const change = async (id, value) => {
       await evaluate(`(() => { const input = document.getElementById('${id}'); input.value = '${value}'; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);

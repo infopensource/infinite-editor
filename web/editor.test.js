@@ -127,6 +127,24 @@ test("sends user edits through the Dioxus bridge", () => {
   assert.equal(api.getValue("host"), " worldhello");
 });
 
+test("mode switches capture source scroll independently of the caret and reset for new documents", () => {
+  api.mount("host", "bridge", "one\ntwo\nthree", 1);
+  const source = document.querySelector(".cm-scroller");
+  Object.defineProperties(source, {
+    scrollHeight: { value: 2100 },
+    clientHeight: { value: 100 },
+  });
+  source.scrollTop = 1300;
+  assert.equal(api.prepareModeSwitch("host").ok, true);
+  assert.ok(document.querySelector('#host .cm-content[contenteditable="true"]'), 'preparation must keep the source view alive');
+  assert.equal(api.getSnapshot().scrollProgress, 0.65);
+  assert.deepEqual(api.getSnapshot().selection, { anchor: 0, head: 0 });
+  assert.equal(api.setScrollProgress(0, 0.2), false);
+  assert.equal(api.getSnapshot().scrollProgress, 0.65);
+  api.initialize("new document", 2, "bridge");
+  assert.equal(api.getSnapshot().scrollProgress, null);
+});
+
 test("requests a system clipboard image through the Dioxus bridge", () => {
   document.body.insertAdjacentHTML(
     "beforeend",

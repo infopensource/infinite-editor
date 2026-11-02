@@ -21,6 +21,10 @@ export function installWysiwygBridge(target = window) {
       const pageStatusBridge = document.getElementById(config.page_status_bridge_id);
       const selectionStatusBridge = document.getElementById(config.selection_status_bridge_id);
       if (!host || !bridge) return { ok: false, error: "找不到 WYSIWYG 挂载点或消息桥" };
+      const existing = sessions.get(config.host_id);
+      if (config.mount_id !== undefined && existing?.mountId != null && config.mount_id < existing.mountId) {
+        return { ok: false, cancelled: true, stale: true };
+      }
       sessions.get(config.host_id)?.destroy();
       try {
         sessions.set(config.host_id, new WysiwygBridgeSession({
@@ -43,6 +47,7 @@ export function installWysiwygBridge(target = window) {
           documentRevision: config.document_revision,
           editRevision: config.edit_revision,
           resources: config.resources,
+          mountId: config.mount_id,
         }));
         return { ok: true, bridge_version: WYSIWYG_BRIDGE_VERSION };
       } catch (error) {
@@ -52,6 +57,12 @@ export function installWysiwygBridge(target = window) {
     setDocument(hostId, update) {
       return sessions.get(hostId)?.setDocument(update)
         ?? { ok: false, error: "WYSIWYG 会话不存在" };
+    },
+    viewEpoch(hostId) { return sessions.get(hostId)?.scope?.epoch ?? null; },
+    whenReady(hostId, mountId = null) {
+      const session = sessions.get(hostId);
+      if (mountId !== null && session?.mountId !== mountId) return Promise.resolve({ ok: false, cancelled: true });
+      return session?.whenReady() ?? Promise.resolve({ ok: false, error: 'WYSIWYG 会话不存在' });
     },
     navigateHeading(hostId, index) {
       const editor = sessions.get(hostId)?.editor;
@@ -135,9 +146,10 @@ export function installWysiwygBridge(target = window) {
       return sessions.get(hostId)?.prepareModeSwitch()
         ?? { ok: false, error: "WYSIWYG 会话不存在" };
     },
-    destroy(hostId) {
+    destroy(hostId, mountId = null) {
       const session = sessions.get(hostId);
       if (!session) return { ok: true, destroyed: false };
+      if (mountId !== null && session.mountId !== mountId) return { ok: true, destroyed: false, stale: true };
       sessions.delete(hostId);
       return session.destroy();
     },

@@ -7,6 +7,7 @@ import { assertInfiniteAst } from "../markdown/infinite_ast.js";
 import { resolveResource } from "../../resource_path.js";
 import { TextSelection } from "prosemirror-state";
 import { selectedCharacterCount } from "../../selection_character_count.js";
+import { readScrollProgress, restoreScrollProgress, isScrollBoundary, anchorScrollTop } from "../../scroll_progress.js";
 
 export const WYSIWYG_BRIDGE_VERSION = 1;
 
@@ -24,7 +25,9 @@ export class WysiwygBridgeSession {
     changeDebounceMs = 120,
     resources = {},
     documentSession = window.InfiniteMarkdownEditor,
+    mountId = null,
   }) {
+    this.mountId = mountId;
     this.ast = assertInfiniteAst(ast);
     this.documentRevision = documentRevision;
     this.editRevision = editRevision;
@@ -52,9 +55,24 @@ export class WysiwygBridgeSession {
       throw new Error("WYSIWYG 收到了早于当前文档会话的快照");
     }
     this.usesSharedHistory = initialized?.ok === true;
+    this.scheduler = this.documentSession?.getScheduler?.() ?? null;
+    this.scope = this.scheduler?.attach('wysiwyg', host, {
+      prepare: () => this.prepareModeSwitch(), flush: () => this.flushChange('wysiwyg-handoff'),
+    }) ?? null;
+    const snapshot = this.documentSession?.getSnapshot?.();
+    if (this.usesSharedHistory && snapshot?.markdown !== undefined) {
+      // Rust parsing and bridge events are asynchronous. A mount prepared from
+      // an older snapshot must display the live source session's latest text.
+      if (snapshot.markdown !== markdown) {
+        markdown = snapshot.markdown;
+        this.ast = remarkReferenceBackend.parse(markdown);
+      }
+      this.editRevision = snapshot.editRevision;
+    }
     this.commands = toolbarCommands(wysiwygSchema);
     const backend = { parse: () => this.ast };
     this.editor = new MinimalWysiwygEditor(host, markdown, {
+      schedulerScope: this.scope,
       backend,
       resources: () => this.resources,
       sharedHistory: this.usesSharedHistory ? {
@@ -77,13 +95,15 @@ export class WysiwygBridgeSession {
         else this.scheduleChange();
       },
       onCompositionChange: (active) => {
-        if (!active) this.schedulePendingDocument();
+        if (!active) {
+          this.schedulePendingDocument();
+          if (this.dirty) this.scheduleChange();
+        }
       },
       onBlur: () => this.flushChange("wysiwyg-blur"),
       onLinkEdit: phase => this.flushChange(`wysiwyg-link-${phase}`, "input", true),
       onPageChange,
     });
-    const snapshot = this.documentSession?.getSnapshot?.();
     if (this.usesSharedHistory && snapshot?.selection) {
       const mapper = this.editor.positionMapper;
       const anchor = mapper.sourceToProseMirror(snapshot.selection.anchor);
@@ -95,20 +115,43 @@ export class WysiwygBridgeSession {
         this.editor.view.dispatch(this.editor.state.tr.setSelection(selection));
       }
     }
+    this.cancelScrollRestore = restoreScrollProgress(
+      this.scrollContainer(), snapshot?.scrollProgress,
+      () => {
+        if (this.scope) return this.scope.layoutState === 'idle';
+        const state = this.host.closest(".infinite-pm-page")?.dataset.paginationState;
+        return !state || state === "idle" || state === "error";
+      },
+      () => {
+        if (!snapshot?.scrollAnchor) return null;
+        const { source, offset } = snapshot.scrollAnchor;
+        const position = this.editor.positionMapper.sourceToProseMirror(source);
+        const scroll = this.scrollContainer();
+        return anchorScrollTop(scroll, this.editor.view.coordsAtPos(position).top, offset);
+      },
+      this.scope,
+    );
     this.scheduleSelectionChange();
   }
 
   scheduleSelectionChange() {
+    if (this.scope) {
+      this.scope.schedule('selection-status', () => this.publishSelectionChange(), { delay: 80, content: false, keep: true });
+      return;
+    }
     if (this.selectionTimer || this.destroyed) return;
     this.selectionTimer = setTimeout(() => {
       this.selectionTimer = null;
-      const count = selectedCharacterCount(this.editor.state);
-      if (count === this.lastSelectionCount) return;
-      this.lastSelectionCount = count;
-      this.onSelectionChange?.(count === null
-        ? { selected: false }
-        : { selected: true, character_count: count });
+      this.publishSelectionChange();
     }, 80);
+  }
+
+  publishSelectionChange() {
+    if (this.destroyed) return;
+    const count = selectedCharacterCount(this.editor.state);
+    if (count === this.lastSelectionCount) return;
+    this.lastSelectionCount = count;
+    this.onSelectionChange?.(count === null ? { selected: false } : { selected: true, character_count: count });
   }
 
   handlePaste(view, event) {
@@ -137,6 +180,12 @@ export class WysiwygBridgeSession {
   }
 
   scheduleChange() {
+    if (this.scope) {
+      this.scope.schedule('content-commit', () => this.flushChange('wysiwyg-input'), {
+        delay: this.changeDebounceMs, content: false, keep: true,
+      });
+      return;
+    }
     if (this.changeTimer || this.destroyed) return;
     this.changeTimer = setTimeout(() => {
       this.changeTimer = null;
@@ -191,11 +240,17 @@ export class WysiwygBridgeSession {
   }
 
   flushChange(origin = "wysiwyg-snapshot", userEvent = "input.type", isolate = false) {
+    if (this.scope?.tasks.get('content-commit')?.state === 'queued') this.scope.cancel('content-commit');
     if (!this.dirty) return null;
+    if (this.scheduler && (!this.scope.active || this.scheduler.scope !== this.scope
+      || this.scheduler.documentRevision !== this.documentRevision)) {
+      this.dirty = false;
+      return null;
+    }
     if (this.changeTimer) clearTimeout(this.changeTimer);
     this.changeTimer = null;
     if (this.editor.compositionActive || this.editor.view.composing) {
-      this.scheduleChange();
+      if (!this.scope) this.scheduleChange();
       return null;
     }
     const markdown = this.editor.getMarkdown();
@@ -257,6 +312,9 @@ export class WysiwygBridgeSession {
 
   setDocument(update) {
     if (this.destroyed) return { ok: false, error: "WYSIWYG 会话已销毁" };
+    if (update.viewEpoch !== undefined && update.viewEpoch !== null && update.viewEpoch !== this.scope?.epoch) {
+      return { ok: true, applied: false, stale: true };
+    }
     const current = this.documentSession?.getSnapshot?.();
     if (this.usesSharedHistory && current && (
       update.documentRevision < current.documentRevision
@@ -271,6 +329,7 @@ export class WysiwygBridgeSession {
       return { ok: true, applied: false, stale: true };
     }
     assertInfiniteAst(update.ast);
+    if (update.documentRevision !== this.documentRevision) this.cancelScrollRestore?.();
     if (this.editor.compositionActive || this.editor.view.composing) {
       const current = this.pendingDocument;
       if (
@@ -384,10 +443,9 @@ export class WysiwygBridgeSession {
   getViewSnapshot() {
     const { from, to } = this.editor.state.selection;
     const scroll = this.scrollContainer();
-    const scrollMaximum = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
     return {
       selection: { from, to },
-      scroll_ratio: scrollMaximum > 0 ? scroll.scrollTop / scrollMaximum : 0,
+      scroll_ratio: readScrollProgress(scroll),
       focused: this.editor.view.hasFocus(),
     };
   }
@@ -405,12 +463,36 @@ export class WysiwygBridgeSession {
     };
   }
 
+  getScrollAnchor(markdown) {
+    const scroll = this.scrollContainer();
+    if (isScrollBoundary(scroll)) return null;
+    const bounds = scroll.getBoundingClientRect();
+    const content = this.editor.view.dom.getBoundingClientRect();
+    const left = Math.max(bounds.left, content.left) + 8;
+    // Skip page margins/gaps to find the first visible text line. Its offset
+    // inside the viewport is carried to the other mode without moving the caret.
+    for (let top = bounds.top + 1; top < bounds.bottom; top += 16) {
+      const hit = this.editor.view.posAtCoords({ left, top });
+      if (!hit) continue;
+      const coords = this.editor.view.coordsAtPos(hit.pos);
+      if (coords.bottom < bounds.top || coords.top > bounds.bottom) continue;
+      const mapper = this.editor.projection.sourceMapper(this.editor.state.doc, markdown);
+      return { source: mapper.proseMirrorToSource(hit.pos), offset: coords.top - bounds.top };
+    }
+    return null;
+  }
+
   prepareModeSwitch() {
     if (this.editor.compositionActive || this.editor.view.composing) {
       return { ok: false, deferred: true, reason: "composition" };
     }
-    const markdown = this.editor.getMarkdown();
+    this.cancelScrollRestore?.();
     this.flushChange("wysiwyg-switch");
+    const snapshot = this.usesSharedHistory ? this.documentSession.getSnapshot() : null;
+    const markdown = snapshot?.markdown ?? this.editor.getMarkdown();
+    this.documentSession?.setScrollProgress?.(
+      this.documentRevision, readScrollProgress(this.scrollContainer()), this.getScrollAnchor(markdown),
+    );
     if (this.usesSharedHistory) {
       const selection = this.currentSourceSelection(markdown);
       this.documentSession.setDocumentSelection?.(
@@ -427,9 +509,24 @@ export class WysiwygBridgeSession {
     };
   }
 
+  async whenReady() {
+    if (!this.scope) return { ok: true };
+    const task = this.scope.schedule('mount-ready', async job => {
+      await this.scope.waitForLayout(job.signal);
+      if (!job.current() || !this.host.isConnected) throw new DOMException('Editor unmounted', 'AbortError');
+      this.scheduler.completeMount(this.scope);
+      return { ok: true, view_epoch: this.scope.epoch };
+    }, { content: false, keep: true });
+    const result = await task.promise;
+    return result.status === 'completed' ? result.value
+      : { ok: false, cancelled: result.status === 'cancelled', error: result.value?.message ?? '编辑视图已失效' };
+  }
+
   destroy() {
     if (this.destroyed) return { ok: true, destroyed: false };
+    this.cancelScrollRestore?.();
     this.flushChange("wysiwyg-destroy");
+    this.scope?.dispose();
     this.editor.destroy();
     this.destroyed = true;
     this.pendingDocument = null;

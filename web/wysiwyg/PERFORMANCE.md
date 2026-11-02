@@ -2,6 +2,51 @@
 
 大文件连续输入的新增定位、WebKit/Chromium 按键测量和桌面事件编码限制见 [INPUT_LATENCY.md](./INPUT_LATENCY.md)。当前块缓存仍保留全文拼接与同步事件传输；已有分页测试通过不能作为完整桌面输入延迟已解决的依据。
 
+## 文档调度器验收（2026-10-21）
+
+任务生命周期、版本和模式交接约定见 [DOCUMENT_SCHEDULER.md](../DOCUMENT_SCHEDULER.md)。分页现在通过视图作用域取消和合并任务；取消时立即撤销发布权限，但等待旧生产者实际退出后才复用测量工作区。富文本输入仍同步提交事务，分页输入延迟 80ms、最大排队等待 250ms；该上限不包含浏览器同步布局时间。
+
+最终独立 Chromium 压力测试：244,229 字节、297 页，初次测量读取 3,940 次，重新打开 3,871 次，空闲、选区及重新打开后的空闲额外读取均为 0。60 次输入中的最慢事务 23.3ms，最大额外定时器延迟 14.1ms；8 次分页任务中提交 4 次、取消 4 次。源码及富文本往返正文一致。
+
+同步富文本构造 24.7ms，但首屏构造阶段长任务为 142ms，源码挂载 348.4ms。多轮首屏测量有明显波动，曾出现 679–869ms；同环境基线对照一轮为 80ms、新版为 84ms，CPU 采样对照一轮为 192ms、新版为 149ms。这些结果不能支持首帧成本已经消除的结论，源码视图构造和首轮原生布局仍需单独优化。
+
+实际 Dioxus 页面验证连续三轮立即切换、延迟 Rust 桥接、切换准备后继续输入、两种视图挂载失败回退与重试，以及锁释放和正文保留。分页测试注入几何提交后、发布就绪前取消，确保接替任务完成等待。四种缩放下双向滚动定位通过；Chromium、WebKitGTK 各 116 次原生点击通过，点击和选区不新增分页任务。
+
+```sh
+npm run test:editor
+npm run build:editor && npm run build:wysiwyg && npm run build:document-renderer
+dx build --web --no-default-features --features web --offline
+npm run test:scheduler-browser
+npm run test:focus-browser
+npm run test:scroll-progress-browser
+npm run test:notes-browser
+# 性能测试单独运行，避免与构建或其他浏览器争抢 CPU：
+npm run test:pagination-performance
+```
+
+## 长脚注遮挡点击与滚动恢复回归（2026-10-20）
+
+用 `examples/test-document/document.md` 复现：第 11–12 节的九处正文点击全部命中长脚注 `f2` 的透明容器或段落。绝对定位的脚注含跨页占位，其块盒子覆盖了中间正文；只给占位元素设置 `pointer-events:none` 无法阻止祖先盒子接收点击。
+
+浮动脚注容器现在穿透鼠标命中，文本片段、原子节点和空段落通过 ProseMirror 装饰保持可编辑。脚注文字的叠放顺序也高于后续正文的定位元素，避免 WebKit 中分页标记抢走脚注点击。正文与脚注仍使用同一个文档模型和历史。
+
+滚动恢复另修正了两项风险：屏幕坐标按视口缩放换回 `scrollTop` 的逻辑坐标；等待分页时使用状态变化唤醒，不反复读取几何。布局稳定后释放回调和监听，用户输入在捕获阶段立即取消恢复；不稳定布局最多执行 120 帧，未完成的等待最多保留 30 秒。
+
+验证命令：
+
+```sh
+npm run test:editor
+npm run test:focus-browser
+npm run test:scroll-progress-browser
+npm run test:pagination-performance
+# test:focus-browser 输出目录中包含可复用的 test.html：
+/usr/bin/python3 scripts/test-focus-webkit.py /tmp/infinite-pagination-.../test.html
+```
+
+本机验证：Chromium 和 WebKitGTK 各 116 次原生鼠标点击，覆盖 50%、100%、150%、200% 缩放的正文和脚注续页，均定位到目标字符；点击/缩放/滚动不增加分页任务。Chromium 同时验证正文及脚注的原生输入、源码同步和撤销。四种缩放的双向模式滚动定位通过。
+
+独立运行 244,229 字节压力文档：297 页，空闲及选区变化的额外测量读取均为 0，最慢输入事务约 20.3 ms、额外定时器延迟约 18.2 ms，源码往返内容一致。首轮构造/布局阶段仍记录到 170 ms 长任务；通过输入门槛不能证明首帧无卡顿，也不覆盖桌面 IPC 和 Rust 文件读取成本。WebKit 的无头验证显式设置 96 DPI，避免 Broadway 无物理显示器时的异常字体尺寸干扰结果。
+
 ## 桌面端十秒卡顿：已定位的根因
 
 2026-09-06 使用同一份 244,229 字节、4,752 个映射节点的专项文档，在原生 Rust **调试构建**中测量：旧实现仅计算 UTF-16 光标映射耗时 **9.69 秒**；修改后完整 Markdown → AST（包含映射）耗时 **123.7 ms**。这是解析阶段的单次本机实测，不是端到端打开耗时。

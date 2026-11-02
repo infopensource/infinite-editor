@@ -2,6 +2,7 @@ import { normalizeBlockWhitespace } from "./whitespace.js";
 import { paginate } from "./pagination.js";
 import { normalizeResourcePath } from "../resource_path.js";
 import { installDocumentLinkNavigation } from "../link_navigation.js";
+import { documentScheduler } from "../document_scheduler.js";
 
 function hydrateResourceImages(root, resources = {}) {
   for (const image of root?.querySelectorAll("img[src]") ?? []) {
@@ -29,6 +30,12 @@ function sameResources(left = {}, right = {}) {
 
   function updatePreview(root, html, resources = {}, version = null) {
     if (!root) return { ok: false, error: "缺少 Markdown 预览根节点" };
+    const scheduler = documentScheduler();
+    if (version && scheduler.documentRevision !== null && (
+      version.documentRevision !== scheduler.documentRevision || version.editRevision !== scheduler.editRevision
+      || (version.viewEpoch !== undefined && version.viewEpoch !== scheduler.viewEpoch)
+      || scheduler.scope?.mode !== 'source'
+    )) return { ok: true, changed: false, stale: true };
     const previous = previewStates.get(root);
     const stale = previous?.version && version && (
       version.documentRevision < previous.version.documentRevision

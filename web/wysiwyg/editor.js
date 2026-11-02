@@ -31,7 +31,7 @@ function editorPlugins(options = {}) {
     alignmentToolbarPlugin(),
     linkEditorPlugin({ onEdit: options.onLinkEdit }),
     markdownInputRules(wysiwygSchema),
-    paginationPlugin({ onPageChange: options.onPageChange }),
+    paginationPlugin({ onPageChange: options.onPageChange, schedulerScope: options.schedulerScope }),
     selectionPlugin(),
     endOfDocumentPlugin(),
     keymap({ Backspace: undoInputRule }),
@@ -105,6 +105,7 @@ export class MinimalWysiwygEditor {
       ),
       dispatchTransaction: (transaction) => {
         this.options.onBeforeTransaction?.(transaction);
+        if (transaction.docChanged) this.options.schedulerScope?.scheduler.contentChanged();
         const previousState = this.view.state;
         const nextState = previousState.apply(transaction);
         this.view.updateState(nextState);

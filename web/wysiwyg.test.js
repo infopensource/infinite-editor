@@ -1874,6 +1874,24 @@ test("outline navigation distinguishes duplicate headings without changing conte
   }
 });
 
+test('late mount and destroy callbacks cannot replace or destroy a newer mounted rich editor', () => {
+  const host = document.createElement('div'); host.id = 'lease-host';
+  const bridge = document.createElement('textarea'); bridge.id = 'lease-bridge';
+  document.body.append(host, bridge);
+  const api = installWysiwygBridge({ dispatchEvent() {} });
+  const config = { host_id: host.id, bridge_id: bridge.id, markdown: '当前正文',
+    ast: remarkReferenceBackend.parse('当前正文'), document_revision: 1, mount_id: 100 };
+  try {
+    assert.equal(api.mount(config).ok, true);
+    assert.equal(api.mount({ ...config, mount_id: 101 }).ok, true);
+    assert.equal(api.destroy(host.id, 100).stale, true);
+    assert.equal(api.mount(config).cancelled, true);
+    assert.ok(host.querySelector('.ProseMirror[contenteditable="true"]'));
+    assert.equal(api.insertText(host.id, '新编辑').ok, true);
+    assert.ok(api.prepareModeSwitch(host.id).markdown.includes('新编辑'));
+  } finally { api.destroy(host.id); host.remove(); bridge.remove(); }
+});
+
 test("toolbar clipboard insertion replaces the editor selection and serializes images", () => {
   const host = document.createElement("div");
   host.id = "clipboard-toolbar-host";
