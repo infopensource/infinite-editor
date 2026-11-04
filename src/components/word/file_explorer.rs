@@ -8,6 +8,20 @@ use std::path::PathBuf;
 pub(super) enum SidebarPanel {
     Files,
     Outline,
+    Extensions,
+    Plugin,
+}
+
+impl SidebarPanel {
+    fn name(panel: Option<Self>) -> &'static str {
+        match panel {
+            Some(Self::Files) => "files",
+            Some(Self::Outline) => "outline",
+            Some(Self::Extensions) => "extensions",
+            Some(Self::Plugin) => "plugin",
+            None => "closed",
+        }
+    }
 }
 
 /// Owned by the workspace so switching to the File tab preserves navigation.
@@ -117,6 +131,7 @@ fn ExplorerIcon(kind: &'static str, #[props(default = 16)] size: u16) -> Element
     let path = match kind {
         "files" => "M8 3h9l4 4v14H8z M17 3v5h4 M4 7H3v14h1",
         "outline" => "M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01",
+        "extensions" => "M3 3h7v7H3z M3 14h7v7H3z M14 14h7v7h-7z M17 2l5 5-5 5-5-5z",
         "folder" => "M3 7V5h6l2 2h10v13H3z",
         "folder-open" => "M3 10V5h6l2 2h10v3 M3 10h19l-3 10H3z",
         "refresh" => "M20 7v5h-5 M4 17v-5h5 M6 7a7 7 0 0 1 12-1l2 3 M4 15l2 3a7 7 0 0 0 12-1",
@@ -276,7 +291,28 @@ pub(super) fn FileExplorer(
     dirty: bool,
     busy: bool,
     on_open: EventHandler<PathBuf>,
+    #[props(default = false)] hidden: bool,
 ) -> Element {
+    use_future(move || async move {
+        let mut bridge = document::eval(include_str!("../../../web/plugins/sidebar_bridge.js"));
+        while let Ok(view) = bridge.recv::<String>().await {
+            state.panel.set(match view.as_str() {
+                "extensions" => Some(SidebarPanel::Extensions),
+                "plugin" => Some(SidebarPanel::Plugin),
+                "files" => Some(SidebarPanel::Files),
+                "outline" => Some(SidebarPanel::Outline),
+                "closed" => None,
+                _ => continue,
+            });
+        }
+    });
+    use_effect(move || {
+        let name = SidebarPanel::name((state.panel)());
+        let _ = document::eval(&format!("window.InfiniteSidebar?.sync('{name}');"));
+    });
+    use_drop(|| {
+        let _ = document::eval("delete window.InfiniteSidebar;");
+    });
     let panel = (state.panel)();
     let root = (state.root)();
     let name = current_file
@@ -285,7 +321,9 @@ pub(super) fn FileExplorer(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or(title);
     rsx! {
-        aside { class: "file-sidebar", aria_label: "工作区导航",
+        aside { class: "file-sidebar", aria_label: "工作区导航", hidden,
+            "data-panel": SidebarPanel::name(panel),
+            "data-document-name": name.clone(),
             nav { class: "explorer-activity-bar", aria_label: "侧栏视图",
                 for (kind, label, icon) in [(SidebarPanel::Files, "资源管理器", "files"), (SidebarPanel::Outline, "文档大纲", "outline")] {
                     button { class: if panel == Some(kind) { "explorer-activity active" } else { "explorer-activity" },
@@ -295,8 +333,14 @@ pub(super) fn FileExplorer(
                         ExplorerIcon { kind: icon, size: 23 }
                     }
                 }
+                button { id: "open-plugins", class: if panel == Some(SidebarPanel::Extensions) { "explorer-activity active" } else { "explorer-activity" },
+                    r#type: "button", title: "插件管理", aria_label: "插件管理", aria_pressed: panel == Some(SidebarPanel::Extensions), aria_controls: "plugin-panel",
+                    onclick: move |_| state.panel.set(if (state.panel)() == Some(SidebarPanel::Extensions) { None } else { Some(SidebarPanel::Extensions) }),
+                    ExplorerIcon { kind: "extensions", size: 23 }
+                }
+                div { id: "plugin-contributions", class: "plugin-activity-contributions" }
             }
-            if let Some(panel) = panel {
+            if let Some(panel @ (SidebarPanel::Files | SidebarPanel::Outline)) = panel {
                 section { class: "explorer-panel", id: "workspace-sidebar-panel", aria_label: if panel == SidebarPanel::Files { "资源管理器" } else { "文档大纲" },
                     header { class: "explorer-header",
                         span { class: "explorer-heading", if panel == SidebarPanel::Files { "资源管理器" } else { "文档大纲" } }
@@ -351,6 +395,10 @@ pub(super) fn FileExplorer(
                         super::outline::Outline { document, editor_mode }
                     }
                 }
+            }
+            super::plugins::PluginHost { visible: matches!(panel, Some(SidebarPanel::Extensions | SidebarPanel::Plugin)) }
+            div { id: "workspace-sidebar-resize", class: "workspace-sidebar-resize", role: "separator", tabindex: "0",
+                aria_label: "调整侧栏宽度", aria_orientation: "vertical", aria_valuemin: "280", aria_valuemax: "640"
             }
         }
     }

@@ -36,6 +36,7 @@ enum Route {
 // The macro returns an `Asset` type that will display as the path to the asset in the browser or a local path in desktop bundles.
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const EDITOR_JS: Asset = asset!("/assets/editor.bundle.js");
+const PLUGINS_JS: Asset = asset!("/assets/plugins.bundle.js");
 const WYSIWYG_JS: Asset = asset!("/assets/wysiwyg.bundle.js");
 const MATH_JS: Asset = asset!("/assets/math.bundle.js");
 const MATH_CSS: Asset = asset!("/assets/math.bundle.css");
@@ -54,7 +55,10 @@ fn main() {
         128,
     )
     .expect("embedded app icon must contain 128 × 128 RGBA pixels");
+    let profile = settings::path().expect("无法确定应用配置目录").with_file_name("webview");
+    std::fs::create_dir_all(&profile).expect("无法创建应用数据目录");
     let desktop_config = dioxus::desktop::Config::default()
+        .with_data_directory(profile)
         .with_menu(None)
         // Keep native close requests alive until the workspace confirms exit.
         .with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides)
@@ -91,6 +95,7 @@ fn App() -> Element {
         dioxus::document::Link { rel: "icon", href: FAVICON }
         dioxus::document::Link { rel: "stylesheet", href: MATH_CSS }
         dioxus::document::Script { src: EDITOR_JS }
+        dioxus::document::Script { src: PLUGINS_JS }
         dioxus::document::Script { src: WYSIWYG_JS }
         dioxus::document::Script { src: MATH_JS }
         dioxus::document::Script { src: DOCUMENT_RENDERER_JS }

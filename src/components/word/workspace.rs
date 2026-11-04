@@ -732,6 +732,24 @@ pub fn WordWorkspace() -> Element {
                     },
                 }
             }
+            div { class: if active_tab() == RibbonTab::File { "document-workspace backstage-workspace" } else { "document-workspace" },
+                super::file_explorer::FileExplorer {
+                    state: explorer,
+                    hidden: active_tab() == RibbonTab::File,
+                    document,
+                    editor_mode: editor_mode(),
+                    current_file: current_location().map(|location| location.path().to_path_buf()),
+                    title: title_name.clone(),
+                    dirty: document_dirty(),
+                    busy: open_pending() || import_pending() || new_request_pending()
+                        || new_saving() || new_dialog_visible() || auto_save_start_pending(),
+                    on_open: move |path| {
+                        #[cfg(feature = "desktop")]
+                        open_dropped_paths(vec![path]);
+                        #[cfg(not(feature = "desktop"))]
+                        let _ = path;
+                    },
+                }
             if active_tab() == RibbonTab::File {
                 FileBackstage {
                     current_file: current_location().map(|location| location.path().display().to_string()),
@@ -898,23 +916,6 @@ pub fn WordWorkspace() -> Element {
                     },
                 }
             } else {
-                div { class: "document-workspace",
-                super::file_explorer::FileExplorer {
-                    state: explorer,
-                    document,
-                    editor_mode: editor_mode(),
-                    current_file: current_location().map(|location| location.path().to_path_buf()),
-                    title: title_name.clone(),
-                    dirty: document_dirty(),
-                    busy: open_pending() || import_pending() || new_request_pending()
-                        || new_saving() || new_dialog_visible() || auto_save_start_pending(),
-                    on_open: move |path| {
-                        #[cfg(feature = "desktop")]
-                        open_dropped_paths(vec![path]);
-                        #[cfg(not(feature = "desktop"))]
-                        let _ = path;
-                    },
-                }
                 EditorSurface {
                     default_note_kind: current_document.layout.notes.resolve(global_note_kind()),
                     editor_mode: editor_mode(),

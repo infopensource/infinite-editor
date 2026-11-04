@@ -5,3 +5,7 @@
 # Keep JavaScript tests tracked while excluding them from language statistics.
 /web/*.test.js linguist-detectable=false
 /scripts/test-*-browser.mjs linguist-detectable=false
+
+# The generated QuickJS worker embeds WASM bytes in JavaScript strings.
+# Preserve its bytes and avoid textual diffs or line-ending conversion.
+assets/plugin-worker.bundle.js binary

@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { decodeEventStream, redactEvents } from './plugins/stream.js';
+import { createSecretStore } from './plugins/secrets.js';
+import { ConnectionBroker } from './plugins/connections.js';
+const collect = async iterable => { const all = []; for await (const part of iterable) all.push(part); return all; };
+const chunks = async function* (parts) { yield* parts; };
+const delta = content => ({ choices: [{ index: 0, delta: { content }, finish_reason: null }] });
+test('SSE splits UTF-8, JSON, CRLF and heartbeats correctly; JSON gateways also work', async () => {
+  const raw = new TextEncoder().encode(': keepalive\r\n\r\ndata: '+JSON.stringify(delta('你好😀'))+'\r\n\r\ndata: [DONE]\r\n\r\n');
+  const parts = Array.from(raw, value => Uint8Array.of(value));
+  const parsed = await collect(decodeEventStream(chunks(parts))); assert.equal(parsed.length, 1); assert.equal(parsed[0].choices[0].delta.content, '你好😀');
+  assert.deepEqual(await collect(decodeEventStream(chunks(['{"choices":', '[]}']))), [{ choices: [] }]);
+  await assert.rejects(collect(decodeEventStream(chunks(['data: {broken}\n\n']))), /JSON/);
+});
+test('credential reflection remains redacted across token boundaries without dropping ordinary trailing characters', async () => {
+  const events = [delta('hello sk-'), delta('test-'), delta('secret and s')];
+  const safe = await collect(redactEvents(chunks(events), 'sk-test-secret'));
+  const combined = safe.map(e=>e.choices[0].delta.content).join(''); assert.equal(combined,'hello [redacted] and s'); assert.ok(!JSON.stringify(safe).includes('sk-test-secret'));
+});
+test('saved credentials survive broker recreation, permission changes do not touch them, explicit removal deletes them', async () => {
+  const records=new Map(), bridge={credentials:{get:async(p,c)=>records.get(`${p}:${c}`)||null,set:async(p,c,v)=>records.set(`${p}:${c}`,v),delete:async(p,c)=>records.delete(`${p}:${c}`)}};
+  const factory=()=>createSecretStore({native:()=>bridge}); const values=new Map(), storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};
+  const manifest={id:'example.test',settings:[{id:'model',type:'string',default:'model'}],connections:[{id:'provider',defaultBase:'https://example.com/v1',routes:[{path:'/models',method:'GET'}]}]};
+  let sent; const make=()=>new ConnectionBroker({storage,secrets:factory(),native:()=>async request=>{sent=request;return {};}});
+  const first=make(); await first.configure(manifest,{settings:{model:'chosen'},bases:{provider:'https://configured.example/v1'}},{provider:'persistent-secret'}); first.dispose();
+  const next=make(); await next.load(manifest); assert.ok(next.hasKey(manifest.id,'provider')); assert.equal(next.getConfig(manifest).settings.model,'chosen');
+  await next.request(manifest,{connection:'provider',path:'/models',method:'GET',body:null}); assert.equal(sent.key,'persistent-secret');
+  assert.ok([...values.values()].every(v=>!v.includes('persistent-secret'))); await next.clearSaved(manifest); assert.equal(records.size,0); next.dispose();
+});

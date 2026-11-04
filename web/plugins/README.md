@@ -1,0 +1,159 @@
+# Infinite Editor 插件系统 1.7
+
+这是通用的可执行插件系统。编辑器宿主负责隔离执行、权限、连接和声明式界面；插件行为由独立安装包提供。[`plugins/document-tools`](../../plugins/document-tools) 示例只通过公开 SDK 提供统计、大纲和可撤销的空白清理，无需 AI 或网络。
+
+左侧活动栏的 **插件管理** 是固定入口，与资源管理器、大纲及各个插件入口分开。管理视图按列表展示已安装插件，支持搜索；点击每项齿轮展开权限、连接、更新和卸载操作。初次启动会从可选目录安装内置包，默认禁用、无授权。启用时一次授予插件清单声明的能力，无需再逐项勾选；之后可以在详情中单独关闭权限。启用后，插件声明的侧栏图标立即出现；禁用或卸载后图标立即移除。所有包均可卸载，包括可选内置包；卸载状态跨重启保留，不会因可选内置目录而重新安装。管理面板可以重新安装目录中的包，也可以安装本地 `.infplugin.json` 文件。
+
+## 架构与边界
+
+```mermaid
+flowchart TD
+  Editor[编辑器与统一撤销历史] <--> API[宿主 API / 文档会话 / 修改审阅]
+  Manager[插件管理与贡献点] --> Registry[包验证 / 注册表 / 生命周期]
+  Registry --> Worker[每插件独立 Worker]
+  Worker --> VM[QuickJS WASM / 内存与 CPU 限制]
+  VM --> SDK[版本化 SDK / JSON RPC]
+  SDK --> API
+  SDK --> Broker[宿主连接代理 / 会话凭据]
+  VM --> Tools[独立文档工具包]
+```
+
+- `manifest.js`：插件包格式、清单、API 版本兼容、贡献点和 SHA-256 校验。
+- `registry.js`：安装、更新、卸载、启停、授权、可选内置目录的卸载标记。没有保留 AI ID。可选目录由构建器从 `plugins/*/manifest.json` 发现，生成 `assets/plugins/catalog.json`，宿主只读取目录数据，不硬编码包名。
+- `host.js`：插件生命周期、按身份和代次校验 RPC、文档会话、提案、事件、存储和任务撤销。
+- `sandbox.js` / `worker.js` / `runtime.js`：QuickJS 隔离执行与 Worker 消息通道。
+- `sdk/bootstrap.js`：注入 QuickJS 的公开 SDK，不包含浏览器或原生对象。
+- `ui.js` / `panel.js`：宿主渲染声明式界面、设置、命令、侧栏和可信修改审阅。
+- `manager.js` / `icons.js`：安装列表、搜索、权限详情、通用活动栏图标。
+- `sidebar_bridge.js`：只向 Dioxus 工作区请求打开/关闭视图；工作区拥有侧栏选择状态。
+- `connections.js` / `transport.js`：用户配置的 HTTPS JSON 连接、凭据代理和 Web 网络适配。
+- Rust `src/components/word/plugins.rs`：Dioxus 挂载、可选包目录、桌面 HTTPS 网络适配。
+
+`editor.bundle.js` 不导入插件或 AI 代码。`plugins.bundle.js` 是独立宿主入口；`plugin-worker.bundle.js` 只包含执行引擎和 SDK。AI 的可执行代码以包文件的数据形式加载，只在 QuickJS 中求值，既不作为页面脚本运行，也不直接传给浏览器的 `eval` / `Function`。
+
+## 包格式与构建
+
+插件源码目录包含 `manifest.json` 和 `src/index.js`，入口导出 `activate(sdk)`，可选导出 `deactivate()`。插件通过自己的 `activate` 注册行为，无需修改编辑器源码。公开 SDK 包及 TypeScript 类型在 [`packages/plugin-sdk`](../../packages/plugin-sdk)；`definePlugin` 为入口提供类型约束，宿主在运行时注入实际能力。
+
+```sh
+# 生成可选内置包和宿主、Worker 资源
+npm run build:plugins
+
+# 为任意独立插件目录生成安装包
+node scripts/build-plugins.mjs /path/to/my-plugin
+```
+
+构建器将源码及其依赖打包为一个 IIFE，生成 `assets/plugins/<id>.infplugin.json`。该 JSON 包包含格式版本、清单、入口代码和 SHA-256；大小上限 768 KB，入口源码上限 256 KB。SDK 由宿主注入，不需要把 SDK 的实现打进包中。
+
+```json
+{
+  "apiVersion": 1,
+  "id": "example.word-count",
+  "name": "字数统计",
+  "version": "1.0.0",
+  "description": "不依赖 AI 的文档统计插件",
+  "engines": { "infinite": "^1.2.0" },
+  "permissions": ["document.read"],
+  "commands": [{
+    "id": "count", "title": "统计字数", "panel": "summary",
+    "permissions": ["document.read"], "locations": ["sidebar", "menu"]
+  }],
+  "panels": [{ "id": "summary", "title": "文本统计", "icon": "chart" }],
+  "settings": [],
+  "connections": []
+}
+```
+
+```js
+export async function activate(sdk) {
+  sdk.commands.register('count', async () => {
+    const session = await sdk.document.open();
+    const firstPage = await sdk.document.read(session.id, 0, 16000);
+    await sdk.ui.render('summary', {
+      type: 'text',
+      text: `授权范围总长度：${firstPage.total}（UTF-16 单位）`,
+    });
+  });
+  await sdk.ui.render('summary', { type: 'text', text: '通过菜单运行统计命令。' });
+}
+```
+
+清单支持命令、菜单/活动栏位置、侧栏及访问模式、字符串/布尔/枚举设置、命名网络连接和精确路由。设置由宿主渲染，不允许任意 HTML 或样式。API 当前为 `1.7.1`，`engines.infinite` 使用同主版本的最小兼容声明，例如 `^1.0.0`。更新同一 ID 必须提高版本；能力声明相同的更新保留启用与授权状态；扩大的能力声明不会静默继承授权。
+
+侧栏清单可选 `icon: "puzzle" | "sparkles" | "chart" | "list"`，未指定时使用通用图标。图标由宿主绘制，不接受插件提供的 SVG、URL 或 HTML。命令 `locations: ["sidebar"]` 声明该侧栏打开时运行的默认命令；旧 `toolbar` 声明兼容映射到活动栏，不再在顶栏放按钮。图标生成没有 AI ID 特例。
+
+包校验用于发现损坏或替换，不是发布者身份签名。本版本通过用户明确安装本地包分发，没有在线市场、发布者证书或自动更新服务。旧版 JSON 提示词模板不作为代码插件加载，旧授权也不会自动迁移。
+
+## SDK 1.7
+
+接口全部为异步 JSON RPC，只有注册函数和 `context` 在插件 VM 内同步执行。每次宿主调用都按闭包绑定的插件身份、运行时代次、授权及文档版本校验，不接受插件传入其他插件 ID。
+
+| 接口 | 作用与权限 |
+| --- | --- |
+| `sdk.context` | 冻结的插件 ID、API 版本、当前侧栏、模式、访问级别与范围，不含文档或密钥 |
+| `sdk.commands.register(id, handler)` | 注册清单已声明的命令处理器；由宿主检查命令权限 |
+| `sdk.ui.onAction(id, handler)` | 注册插件界面操作，收到 `{values}` 表单数据 |
+| `sdk.ui.render(panel, tree)` | 渲染本插件已声明侧栏的界面树 |
+| `sdk.ui.getState()` / `setState(value)` | 本插件 64 KB 临时界面状态，仅内存，跨运行时重启保留；撤权、启停、更新和卸载清除 |
+| `sdk.ui.notify(message)` | 在宿主状态区显示插件提示 |
+| `sdk.document.open()` | 建立当前用户授权范围的文档会话；需要 `document.read` |
+| `sdk.document.read(id, offset, length)` | 分段读取，每次最多 16000 UTF-16 单位 |
+| `sdk.document.selection(id)` | 读取会话范围内的选区 |
+| `sdk.document.outline(id)` | 读取会话范围内的标题和偏移 |
+| `sdk.document.propose(id, summary, edits)` | 提出修改；要求 `document.propose` 及用户选择的可建议模式 |
+| `sdk.network.stream(connection, path, body, session, onEvent)` | 受限 SSE 流，按插件/文档会话绑定、分批传递、背压限制，停止时取消 |
+| `sdk.network.request(connection, path, method, body, session?)` | 访问清单精确声明的连接路由；需要 `network`，密钥由宿主注入 |
+| `sdk.settings.get()` | 读取本插件清单声明的非敏感设置 |
+| `sdk.storage.get(key)` / `set(key, value)` | 需要 `storage`，按插件隔离，合计 64 KB / 128 个键 |
+| `sdk.events.on(name, handler)` | 订阅 `document.changed`、`proposal.applied`、`proposal.discarded`，返回取消订阅函数 |
+
+文档会话返回随机标识、范围长度和相对选区，不直接返回全文。`propose` 的补丁是 `[{before, after}]`；`before` 在授权范围内必须精确、唯一匹配。空字符串默认末尾追加，也可加 `at` 指定授权范围内的 UTF-16 插入偏移（选区范围从 0 计数），例如 `[{before:"", after:"新内容", at:8}]`。宿主拒绝重叠、相邻、Unicode 拆分和过大修改。图片及惰性 HTML 可以提出建议，宿主从最终 Markdown AST 比较新资源，包括被修改的引用定义；预览只显示文本，不请求资源。应用时需用户在宿主勾选“本次允许这些资源”，授权只针对当前建议，插件无权自行授权。HTML 保留为源码，不执行脚本；可执行脚本、危险协议和本地文件读取始终拒绝。确认应用时再次验证快照、范围、资源和权限，以一个隔离事务提交到已有撤销历史。用户在输入区选择“自动批准”后，后续普通修改由宿主自动应用并保留差异和撤销记录；Chat 始终只读，新增图片和 HTML 仍需单独批准。自动批准时宿主更新发起者的会话快照，让同一任务继续；其他插件的旧快照仍失效。
+
+界面树支持 `stack`、`row`、`text`、`heading`、`pre`、`button`、`input`、`textarea`、`select`、`details`，以及通用 `conversation`、`timeline`、`message`、`activity`、`composer` 对话布局、`changes` 记录引用，以及 `notice` 提示卡。`notice` 使用 `label`、`text`、`tone` 和 `children`（如重试按钮），不接受 HTML。`conversation` 根节点按顺序包含 `timeline` 和 `composer`，宿主把自己的访问控件与修改审阅接入对应位置。不支持脚本、HTML、URL、图片、任意 CSS 或 DOM 访问。每次渲染最多 250 个节点、12 层、120000 字符。按钮指定 `action`，输入控件指定唯一 `id`；按钮可声明 `shortcut: "mod-enter"` 或 `"enter"`；禁用、长按、Shift+Enter 和输入法组词不触发发送。输入控件默认保留草稿和焦点，插件通过改变 `resetKey` 显式清空输入。消息 `role` 可为 `user` / `assistant` / `system`，执行节点 `status` 可为 `running` / `complete` / `error`。
+
+网络连接只开放 HTTPS JSON 的 GET/POST 和声明路由上的 POST SSE 流，且必须匹配清单声明的路径和方法。宿主按用户配置的基地址拼接路径；插件不能指定任意 URL、请求头、凭据、Cookie 或重定向。网络服务凭据由宿主持久存储并在需要时载入私有内存；SDK、插件设置和包无法读取。宿主会遮蔽普通响应及跨流式文本块反射的明文凭据。流式解析依照 [Chat Completions streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events)，按索引拼接完整工具调用。
+
+## 生命周期、取消与隔离
+
+状态为 `inactive → activating → active`，激活或运行时失败进入 `faulted`，普通命令异常会返回错误。命令和侧栏按需激活，执行引擎也按需加载；即使目录为空或引擎资源不可用，插件管理仍能独立打开。停用、卸载、权限调整、访问模式调整和更新都销毁运行时，递增代次、撤销文档会话与提案、取消网络和清理界面。旧代次的 RPC 和迟到结果被拒绝。每次激活使用新的 VM，不复用旧工具状态。唯一显式保留的是 `ui.setState` 提交的本插件临时界面数据，不包含宿主文档会话或权限；停用、权限调整和更新仍会清除它。
+
+`deactivate()` 在能力撤销后获得最多 100 ms 的退出窗口，不能继续调用宿主；宿主资源清理由宿主完成，不依赖插件正确退出。注册命令、界面和订阅随运行时销毁自动释放。卸载还会删除该插件的设置和独立存储，保留一个用于阻止自动重新安装的目录标记。
+
+每插件使用独立 Worker 与独立 QuickJS WASM 引擎。插件没有 `window`、`document`、`fetch`、`Worker`、`process` 或宿主函数对象；即使调用 VM 内的 `eval` / `Function`，得到的仍然是 VM 自己的全局环境。仅使用 Worker 不能提供这样的网络和对象隔离，因此代码不在 Worker 的浏览器全局中直接执行。
+
+默认限制：每插件 VM 堆 32 MiB、栈 256 KiB；每次同步执行 / Promise 任务批次 CPU 时间 100 ms，单批最多 1000 个微任务；最多同时激活 4 个插件。宿主每插件每秒最多 128 次 RPC、4 个命令/事件及 4 个网络请求（桌面原生通道另有全局 4 请求上限）；单命令最长约 15 分钟。普通 HTTPS JSON 请求最长 60 秒；流式请求总预算 5 分钟，等待数据最长 2 分钟。请求约 600 KB、响应 2 MiB。流式缓冲限制为 64 个事件 / 256 KB，分批交付，避免慢插件积压内存。宿主不提供文件系统、终端、任意原生代码或资源操作能力。
+
+此边界面向不可信插件代码和模型输出；不保护已被入侵的宿主、浏览器扩展或操作系统。桌面版通过 [keyring](https://docs.rs/crate/keyring/3.6.3) 使用操作系统凭据库：Linux Secret Service、macOS Keychain、Windows Credential Manager。非敏感配置与插件状态由固定 WebView profile 保存。Web 版密钥使用不可导出 AES-GCM CryptoKey 加密后存入 IndexedDB，不写入 localStorage。连接绑定为加密附加数据；密钥环锁定或浏览器安全存储不可用时，保存操作明确返回错误，不伪报成功。
+
+## 存储与验证
+
+- 包、启停和授权：`infinite-editor.plugins.v2`。
+- 非敏感设置和连接基地址：`infinite-editor.plugin-config.<id>`。
+- 显式授权的独立存储：`infinite-editor.plugin-data.<id>`。
+- 操作记录仅保留本次会话的最近 100 项，只记录插件身份和动作，不记录文档、密钥或网络正文。
+
+```sh
+npm run build:plugins
+node --test web/*.test.js
+cargo test --offline
+```
+
+自动测试包含包完整性与升级撤权、API 兼容、VM 的 DOM/网络/构造器逃逸尝试、CPU 与内存限制、跨插件隔离、只读模式伪造写请求、过期任务、路由与凭据隔离、存储配额、修改确认及统一撤销。
+
+## 输入区附件与批准方式（1.6）
+
+输入区的 **＋** 提供“添加文件或图片”“引用当前选区”“引用当前文档”。支持 UTF-8 文本、Markdown、常用代码/配置、CSV 及 PNG/JPEG/WebP；不支持的二进制文档会提示先导出为文本。图片在本地缩放并重新编码为 JPEG，不保留原图片的元数据；单文件上限 8 MiB、单文本 24000 字符、每条消息最多 4 个附件，总编码体积 320 KB。附件显示可移除的标签/图片缩略图，支持粘贴图片，以及不输入文字直接发送。
+
+选择附件仅暂存在宿主内存，不发送模型、不授予插件读取能力。点击发送后宿主签发本插件专属的随机上下文 token，经动作参数 `context: {token, attachments}` 传入，插件用 `sdk.attachments.read(token)` 读取；其他插件和未发送的暂存项均不可访问。后续消息、重试和排队保留附件引用，附件不写入 localStorage。新会话、撤销权限、禁用、更新及卸载清理附件；停止或切换访问模式保留同一插件会话的引用。为控制内存，每会话最多 24 组 / 3 MB，达到后需新建会话。图片以 [Chat Completions 的 image_url 内容块](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)发送，需要所配置服务/模型支持图片输入。
+
+批准方式由宿主保存为每插件偏好，支持“逐次审阅”和“自动批准普通修改”。插件没有设置批准方式或自行确认的 RPC。用户选自动批准也不会增加清单外权限或越过选区范围，且 Chat 不提供修改工具。普通修改返回 `applied:true, awaiting_user_review:false`，含新的 `revision` / `length`；插件必须清除旧读取缓存。自动修改不会让当前 Agent 因自己的写入而中断，用户编辑、切换文档及撤销依旧使旧快照失效。风险资源始终停在宿主审阅。撤销插件权限、禁用、升级或卸载时重置自动批准偏好。
+
+## 编辑器原生修改视图（1.7）
+
+通用修改模型、位置跟踪、正文标记、原生对比面板和精确回退在 [编辑器修改核心](../changes/README.md) 实现，不由 AI 包拥有。AI 只持有记录 ID，使用 `changes` 界面节点将卡片锚定到本轮回复之后。已应用卡片支持“正文查看”和“撤销本次”；覆盖过的范围无法精确撤销时由核心拒绝，用户仍可使用编辑器历史。
+
+SDK 新增 `sdk.changes.get(id)`、`list()`、`show(id, hunk?)`、`hide()`。它们要求 `document.read`，且仅允许当前插件代次和当前范围内的自有记录；没有 apply/approve/revert RPC。宿主原生界面可以查看历史记录，插件重启不会因此取得旧范围的读取能力。
+
+批准菜单、连接区和修改卡片已移除常驻操作说明。资源授权仍保留具体地址、勾选项和应用按钮。
+
+1.7.1 的消息节点可设置 `attachmentContext` 为已发送附件 token，由宿主绘制图片缩略图/文件卡片和点击预览；模型输出不能提供预览 URL。该引用随对话及队列保留。聊天 Markdown 兼容中文引号/标点紧邻双星号的粗体，代码与转义文本保留原样。

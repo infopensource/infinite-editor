@@ -36,5 +36,6 @@ pub(crate) const APP_CSS: &str = concat!(
     include_str!("../assets/styling/wysiwyg_core.css"),
     "\n",
     include_str!("../assets/styling/theme-overrides.css"),
+    include_str!("../assets/styling/word/plugins.css"),
     include_str!("../assets/styling/word/changes.css"),
 );

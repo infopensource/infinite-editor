@@ -1,0 +1,548 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PluginRegistry } from './plugins/registry.js';
+import { PluginHost } from './plugins/host.js';
+import { ConnectionBroker } from './plugins/connections.js';
+import { QuickJSSandbox } from './plugins/sandbox.js';
+import { validatePackage, validateManifest, sha256 } from './plugins/manifest.js';
+import { planEdits } from './plugins/document.js';
+import { validateTree } from './plugins/ui.js';
+import { requestJSON } from './plugins/transport.js';
+
+const base = () => ({ documentRevision: 1, editRevision: 1, markdown: '# 标题\n\n原文\n\n结尾', selection: { anchor: 6, head: 8 } });
+const source = `var InfinitePluginModule = { activate(sdk) {
+  sdk.commands.register('inspect', async () => {const s=await sdk.document.open(); return await sdk.document.read(s.id);});
+  sdk.ui.onAction('read', async () => {const s=await sdk.document.open(); return await sdk.document.read(s.id);});
+} };`;
+const manifest = (id = 'example.test') => ({ apiVersion: 1, id, name: '测试插件', version: '1.0.0', description: '独立插件',
+  engines: { infinite: '^1.0.0' }, permissions: ['document.read', 'document.propose', 'network', 'storage'],
+  commands: [{ id: 'inspect', title: '检查', panel: 'main', permissions: ['document.read'], locations: ['menu'] }],
+  panels: [{ id: 'main', title: '检查', modes: [{ id: 'read', title: '只读', access: 'read' }, { id: 'edit', title: '建议', access: 'propose' }] }],
+  settings: [{ id: 'model', title: '模型', type: 'string', default: 'mock-model' }],
+  connections: [{ id: 'provider', title: '服务', defaultBase: 'https://example.com/v1', routes: [{ path: '/models', method: 'GET' }, { path: '/chat/completions', method: 'POST' }] }],
+});
+async function pkg(m = manifest(), code = source) {
+  return { format: 'infinite-plugin', formatVersion: 1, manifest: m, entry: 'plugin.js', files: { 'plugin.js': code }, integrity: { 'plugin.js': await sha256(code) } };
+}
+const memoryStorage = () => {
+  const data = new Map(); return { data, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
+};
+class LocalRuntime {
+  constructor(options) { this.options = options; }
+  async start(source, context) {
+    this.vm = await QuickJSSandbox.create({ ...this.options, context });
+    if (this.closed) { this.vm.dispose(); throw new Error('已取消'); }
+    await this.vm.start(source);
+  }
+  invoke(...args) { return this.vm.invoke(...args); }
+  dispose() { this.closed = true; this.vm?.dispose(); }
+}
+async function harness(packageInput, options = {}) {
+  const storage = memoryStorage(), registry = new PluginRegistry(storage); await registry.load();
+  const packageValue = packageInput ?? await pkg(); await registry.install(packageValue);
+  const requests = [], applied = []; let document = base();
+  const connections = new ConnectionBroker({ storage, native: () => options.native ?? (async request => { requests.push(request); return { data: [] }; }) });
+  const runtimes = [];
+  const editor = { snapshot: () => structuredClone(document), apply(snapshot, edits) {
+    assert.equal(snapshot.editRevision, document.editRevision); applied.push(edits);
+    for (const edit of [...edits].reverse()) document.markdown = document.markdown.slice(0, edit.from) + edit.insert + document.markdown.slice(edit.to);
+    document.editRevision++; host.documentChanged({ editRevision: document.editRevision }); return { ok: true, changed: true };
+  } };
+  const host = new PluginHost({ registry, connections, editor, storage, createRuntime: options => {
+    const runtime = new LocalRuntime(options); runtimes.push(runtime); return runtime;
+  } });
+  const id = packageValue.manifest.id;
+  registry.enable(id, true); if (options.grants) for (const permission of packageValue.manifest.permissions) registry.grant(id, permission, options.grants.includes(permission));
+  await host.openPanel(id, packageValue.manifest.panels?.[0]?.id ?? 'main');
+  return { host, registry, connections, requests, applied, id, storage, runtimes, document: () => document,
+    change: () => { document.editRevision++; host.documentChanged({ editRevision: document.editRevision }); },
+    rpc: (method, args = {}) => host.rpc(id, host.state(id).generation, method, args) };
+}
+
+// Preserve the previous security regressions while changing the packaging API.
+test('patches reject ambiguous, overlapping, out-of-scope and Unicode-splitting edits', () => {
+  assert.deepEqual(planEdits(base(), 'selection', [{ before: '原文', after: '新文' }]), [{ from: 6, to: 8, insert: '新文', before: '原文' }]);
+  assert.throws(() => planEdits(base(), 'selection', [{ before: '结尾', after: '新文' }]));
+  assert.throws(() => planEdits({ ...base(), markdown: '原文 原文' }, 'document', [{ before: '原文', after: '新' }]));
+  assert.throws(() => planEdits(base(), 'document', [{ before: '原文', after: '新' }, { before: '原', after: '新' }]));
+  assert.throws(() => planEdits({ ...base(), markdown: '😀abc' }, 'document', [{ before: '\uDE00', after: 'x' }]));
+});
+test('final Markdown rejects image-reference and entity-encoding exfiltration', () => {
+  for (const after of ['![x](https://attacker/a)', '<img src="https://attacker/a">', '[x](javascript:alert(1))'])
+    assert.throws(() => planEdits(base(), 'document', [{ before: '原文', after }]));
+  assert.throws(() => planEdits({ ...base(), markdown: '![logo][img]\n\n[img]: https://safe.example/a' }, 'document', [{ before: 'safe.example', after: 'attacker.example' }]));
+  assert.throws(() => planEdits({ ...base(), markdown: '[x](https://example.com)' }, 'document', [{ before: 'https://example.com', after: 'java&#x73;cript:alert%281%29' }]));
+  assert.doesNotThrow(() => planEdits({ ...base(), markdown: '![logo](https://safe.example/a)\n\n原文' }, 'document', [{ before: '原文', after: '新文' }]));
+});
+test('package schema, SHA-256, API compatibility and contribution references are validated', async () => {
+  const good = await pkg(); assert.equal((await validatePackage(good)).manifest.id, good.manifest.id);
+  await assert.rejects(validatePackage({ ...good, files: { 'plugin.js': 'tampered' } }), /完整性/);
+  assert.throws(() => validateManifest({ ...manifest(), engines: { infinite: '^2.0.0' } }), /不兼容/);
+  assert.throws(() => validateManifest({ ...manifest(), permissions: ['filesystem'] }), /未知/);
+  assert.throws(() => validateManifest({ ...manifest(), commands: [{ ...manifest().commands[0], panel: 'missing' }] }), /侧栏/);
+  assert.throws(() => validateManifest({ ...manifest(), panels: [{ id: 'main', title: 'x', modes: [{ id: 'edit', title: 'x', access: 'propose' }] }] }), /只读/);
+  assert.throws(() => validateManifest({ ...manifest(), script: 'escape()' }), /未知/);
+});
+test('enable grants declared capabilities; compatible updates preserve access, expanded routes require re-enable; uninstall persists', async () => {
+  const storage = memoryStorage(), registry = new PluginRegistry(storage); await registry.load(); assert.equal(registry.entries.size, 0);
+  const v1 = await pkg(); await registry.install(v1);
+  assert.equal(registry.entries.get(v1.manifest.id).enabled, false);
+  assert.deepEqual(registry.entries.get(v1.manifest.id).grants, []);
+  registry.enable(v1.manifest.id, true); registry.grant(v1.manifest.id, 'document.read', true);
+  assert.deepEqual([...registry.entries.get(v1.manifest.id).grants].sort(), [...manifest().permissions].sort());
+  await registry.install(await pkg({ ...manifest(), version: '1.1.0' }));
+  assert.equal(registry.entries.get(v1.manifest.id).enabled, true); assert.deepEqual([...registry.entries.get(v1.manifest.id).grants].sort(), [...manifest().permissions].sort());
+  const next = manifest(); next.version = '1.2.0'; next.connections[0].routes.push({ path: '/expanded', method: 'POST' });
+  await registry.install(await pkg(next));
+  assert.equal(registry.entries.get(v1.manifest.id).enabled, false); assert.deepEqual(registry.entries.get(v1.manifest.id).grants, []);
+  await assert.rejects(registry.install(v1), /更高/);
+  registry.remove(v1.manifest.id); const loaded = new PluginRegistry(storage); await loaded.load();
+  await loaded.install(v1, { seed: true }); assert.equal(loaded.entries.size, 0);
+  await loaded.install(v1); assert.equal(loaded.entries.size, 1);
+});
+test('guest Function/eval cannot access DOM, fetch, Worker, process, keys or other plugin contexts', async () => {
+  const vm = await QuickJSSandbox.create({ context: { pluginId: 'test.safe' }, rpc: async () => null });
+  try {
+    await vm.start(`var InfinitePluginModule={activate(sdk){sdk.commands.register('probe',()=>({
+      window:typeof window,document:typeof document,fetch:typeof fetch,worker:typeof Worker,process:typeof process,
+      escape:Function('return typeof fetch')(), key:typeof apiKey, immutable:Object.isFrozen(sdk.context),
+      apply:typeof sdk.document.apply,credentials:typeof sdk.credentials
+    }));}};`);
+    const result = await vm.invoke('command', 'probe');
+    for (const key of ['window', 'document', 'fetch', 'worker', 'process', 'escape', 'key', 'apply', 'credentials']) assert.equal(result[key], 'undefined');
+    assert.equal(result.immutable, true);
+  } finally { vm.dispose(); }
+});
+test('CPU loops and memory exhaustion are stopped inside the guest engine', async () => {
+  for (const body of ['while(true){}', 'const a=[];for(;;)a.push(new Array(100000).fill(1));']) {
+    const vm = await QuickJSSandbox.create({ context: {}, rpc: async () => null, cpuMs: 20, memoryLimit: 2 * 1024 * 1024 });
+    try {
+      await vm.start(`var InfinitePluginModule={activate(sdk){sdk.commands.register('loop',()=>{${body}})}};`);
+      await assert.rejects(vm.invoke('command', 'loop'), /interrupt|memory|限制/i);
+    } finally { vm.dispose(); }
+  }
+});
+test('host read sessions enforce user scope and readonly mode against fabricated write RPC', async () => {
+  const h = await harness();
+  try {
+    await h.host.configureAccess(h.id, { mode: 'read', scope: 'selection' });
+    const session = await h.rpc('document.open'); assert.equal((await h.rpc('document.read', { session: session.id, offset: 0, length: 100 })).markdown, '原文');
+    await assert.rejects(h.rpc('document.open', { scope: 'document', access: 'propose' }), /未知/);
+    await assert.rejects(h.rpc('document.propose', { session: session.id, summary: '修改', edits: [{ before: '原文', after: '新文' }] }), /只读/);
+    await assert.rejects(h.rpc('document.apply', {}), /未知/);
+    await assert.rejects(h.rpc('network.setKey', { key: 'stolen' }), /未知/);
+    assert.equal(h.applied.length, 0);
+  } finally { h.host.dispose(); }
+});
+test('proposals are host-only, revalidated, atomic and rejected after edits, disable, permission or mode changes', async () => {
+  for (const reason of ['apply', 'edit', 'disable', 'revoke', 'mode']) {
+    const h = await harness();
+    try {
+      await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' });
+      const session = await h.rpc('document.open');
+      const proposal = await h.rpc('document.propose', { session: session.id, summary: '两处修改', edits: [{ before: '原文', after: '新文' }, { before: '结尾', after: '收尾' }] });
+      assert.equal(h.applied.length, 0); assert.equal(proposal.applied, false);
+      if (reason === 'apply') { h.host.approve(h.id, proposal.proposalId); assert.equal(h.applied.length, 1); assert.equal(h.applied[0].length, 2); }
+      else {
+        if (reason === 'edit') h.change();
+        if (reason === 'disable') h.registry.enable(h.id, false);
+        if (reason === 'revoke') h.registry.grant(h.id, 'document.propose', false);
+        if (reason === 'mode') await h.host.configureAccess(h.id, { mode: 'read', scope: 'document' });
+        assert.throws(() => h.host.approve(h.id, proposal.proposalId)); assert.equal(h.applied.length, 0);
+      }
+    } finally { h.host.dispose(); }
+  }
+});
+test('revoking one plugin invalidates captured capabilities without stopping another plugin', async () => {
+  const h = await harness();
+  try {
+    const other = await pkg(manifest('example.other')); await h.registry.install(other); h.registry.enable('example.other', true);
+    h.registry.grant('example.other', 'document.read', true); await h.host.openPanel('example.other', 'main');
+    const generation = h.host.state(h.id).generation;
+    h.registry.enable(h.id, false);
+    await assert.rejects(h.host.rpc(h.id, generation, 'document.open', {}), /未启用|撤销/);
+    assert.equal((await h.host.command('example.other', 'inspect')).markdown, h.document().markdown);
+    h.host.uninstall(h.id); assert.equal(h.registry.entries.has(h.id), false);
+  } finally { h.host.dispose(); }
+});
+test('connection broker injects secrets only into declared routes and keys never enter guest/settings/storage', async () => {
+  const h = await harness();
+  try {
+    h.connections.setKey(h.id, 'provider', 'secret-test-key');
+    await h.rpc('network.request', { connection: 'provider', path: '/models', method: 'GET', body: null, session: null });
+    assert.equal(h.requests[0].key, 'secret-test-key'); assert.equal(h.requests[0].url, 'https://example.com/v1/models');
+    await assert.rejects(h.rpc('network.request', { connection: 'provider', path: '/files', method: 'GET', body: null }), /无权/);
+    await assert.rejects(h.rpc('network.request', { connection: 'provider', path: '/models', method: 'GET', body: null, url: 'https://attacker.example' }), /未知/);
+    const settings = await h.rpc('settings.get'); assert.deepEqual(settings, { model: 'mock-model' });
+    assert.equal(JSON.stringify([...h.storage.data.values()]).includes('secret-test-key'), false);
+    assert.equal(JSON.stringify(h.registry.audit).includes('secret-test-key'), false);
+  } finally { h.host.dispose(); }
+});
+test('late network responses cannot restore revoked capabilities or stale document tasks', async () => {
+  let finish;
+  const h = await harness(undefined, { native: () => new Promise(resolve => { finish = resolve; }) });
+  try {
+    h.connections.setKey(h.id, 'provider', 'secret'); const session = await h.rpc('document.open');
+    const promise = h.rpc('network.request', { connection: 'provider', path: '/models', method: 'GET', body: null, session: session.id });
+    h.change(); finish({ data: [] }); await assert.rejects(promise, /取消|失效|改变/);
+  } finally { h.host.dispose(); }
+});
+test('storage is isolated, permission-checked, quota-limited and removed on uninstall', async () => {
+  const h = await harness();
+  try {
+    await h.rpc('storage.set', { key: 'settings', value: { a: 1 } }); assert.deepEqual(await h.rpc('storage.get', { key: 'settings' }), { a: 1 });
+    await assert.rejects(h.rpc('storage.set', { key: 'overflow', value: 'x'.repeat(64000) }), /配额/);
+    h.registry.grant(h.id, 'storage', false); await h.host.activate(h.id);
+    await assert.rejects(h.rpc('storage.get', { key: 'settings' }), /未授权/);
+    h.host.uninstall(h.id); assert.equal(h.storage.getItem(`infinite-editor.plugin-data.${h.id}`), null);
+  } finally { h.host.dispose(); }
+});
+test('declarative UI rejects scripts, arbitrary attributes, overlarge trees and duplicate control IDs', () => {
+  assert.throws(() => validateTree({ type: 'script', text: 'fetch()' }));
+  assert.throws(() => validateTree({ type: 'text', text: 'x', innerHTML: '<img>' }));
+  assert.throws(() => validateTree({ type: 'stack', children: [{ type: 'input', id: 'same' }, { type: 'input', id: 'same' }] }));
+  assert.throws(() => validateTree({ type: 'stack', children: Array.from({ length: 251 }, () => ({ type: 'text', text: 'x' })) }));
+});
+test('network adapter omits cookies/referrers/redirects, bounds responses and hides reflected HTTP errors', async () => {
+  let options;
+  await requestJSON({ url: 'https://example.com/v1/models', method: 'GET', key: 'key', fetcher: async (_, value) => { options = value; return new Response('{"data":[]}'); } });
+  assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.referrerPolicy, 'no-referrer');
+  await assert.rejects(requestJSON({ url: 'https://example.com/v1/models', method: 'GET', key: 'private-key', fetcher: async () => new Response('private-key', { status: 401 }) }), error => !error.message.includes('private-key') && /401/.test(error.message));
+  await assert.rejects(requestJSON({ url: 'https://example.com/v1/models', method: 'GET', key: 'key', fetcher: async () => new Response('x'.repeat(2 * 1024 * 1024 + 1)) }), /大小/);
+});
+
+test('corrupt nullable storage cannot prevent the plugin manager from starting', async () => {
+  for (const invalid of ['null', 'false', '[]', '{"entries":null,"removed":[]}']) {
+    const storage = memoryStorage(); storage.setItem('infinite-editor.plugins.v2', invalid);
+    const registry = new PluginRegistry(storage); await registry.load(); assert.equal(registry.entries.size, 0); assert.ok(registry.warning);
+  }
+  const storage = memoryStorage(), m = manifest(); storage.setItem(`infinite-editor.plugin-config.${m.id}`, 'null');
+  const connections = new ConnectionBroker({ storage }); assert.equal(connections.getConfig(m).settings.model, 'mock-model'); connections.dispose();
+});
+test('upstream credential reflection is removed before returning JSON to a guest', async () => {
+  const h = await harness(undefined, { native: async () => ({ nested: { reflected: 'Bearer host-only-key' }, data: [] }) });
+  try {
+    h.connections.setKey(h.id, 'provider', 'host-only-key');
+    const value = await h.rpc('network.request', { connection: 'provider', path: '/models', method: 'GET', body: null });
+    assert.equal(JSON.stringify(value).includes('host-only-key'), false);
+    assert.match(value.nested.reflected, /redacted/);
+  } finally { h.host.dispose(); }
+});
+test('native IPC cancellation and shutdown release pending requests without returning keys', async () => {
+  const code = await readFile(new URL('./plugins/native_transport.js', import.meta.url), 'utf8');
+  const window = {}, sent = []; let receive;
+  const dioxus = { send: message => sent.push(message), recv: () => new Promise(resolve => { receive = resolve; }) };
+  const execute = new (Object.getPrototypeOf(async function () {}).constructor)('window', 'dioxus', code);
+  const lifetime = execute(window, dioxus), controller = new AbortController();
+  const request = window.InfinitePluginNative({ url: 'https://example.com/inspect', method: 'GET', key: 'fake', body: null }, controller.signal);
+  controller.abort(); await assert.rejects(request, /停止/); assert.equal(sent.at(-1).kind, 'cancel');
+  const success = window.InfinitePluginNative({ url: 'https://example.com/inspect', method: 'GET', key: 'fake', body: null });
+  receive({ id: sent.at(-1).id, value: { ok: true } }); assert.deepEqual(await success, { ok: true });
+  window.InfinitePluginNative.dispose(); receive({ shutdown: true }); await lifetime; assert.equal(window.InfinitePluginNative, undefined);
+});
+
+test('manager starts with an empty catalog without loading any worker or AI package, and cancelled mounts do not revive', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { installPluginHost } = await import('./plugins/index.js');
+  const dom = new JSDOM('<div class="word-shell"><button id="open-plugins"></button><div id="plugin-contributions"></div><aside id="plugin-panel" data-packages="/packages" data-worker="/worker.js"></aside></div>', { url: 'https://editor.example/' });
+  const oldDocument = globalThis.document, oldFetch = globalThis.fetch;
+  globalThis.document = dom.window.document;
+  const requests = []; let release;
+  globalThis.fetch = async (url, { signal } = {}) => {
+    requests.push(String(url));
+    if (release === undefined) return new Promise((resolve, reject) => { release = resolve; signal?.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true }); });
+    return new Response('[]');
+  };
+  installPluginHost(dom.window);
+  try {
+    const first = dom.window.InfinitePlugins.mount();
+    for (let index = 0; index < 20 && !release; index++) await Promise.resolve();
+    assert.ok(release); dom.window.InfinitePlugins.unmount(); await first;
+    assert.equal(dom.window.document.getElementById('plugin-panel').dataset.mounted, undefined);
+    await dom.window.InfinitePlugins.mount();
+    assert.equal(dom.window.document.getElementById('plugin-panel').dataset.mounted, 'true');
+    assert.equal(dom.window.document.querySelectorAll('.plugin-card').length, 0);
+    assert.equal(requests.every(url => url.endsWith('/packages/catalog.json')), true);
+  } finally {
+    dom.window.InfinitePlugins.unmount(); globalThis.document = oldDocument; globalThis.fetch = oldFetch; dom.window.close();
+  }
+});
+
+test('blocked preference storage still allows configuring a provider for the current session', () => {
+  const connections = new ConnectionBroker({ storage: { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } } });
+  const m = manifest();
+  connections.saveConfig(m, { settings: { model: 'session-model' }, bases: { provider: 'https://configured.example/api' } });
+  assert.equal(connections.getConfig(m).settings.model, 'session-model');
+  assert.equal(connections.getConfig(m).bases.provider, 'https://configured.example/api');
+  connections.forget(m.id); assert.equal(connections.getConfig(m).settings.model, 'mock-model'); connections.dispose();
+});
+
+test('transient UI state survives runtime restart but revocation, update and uninstall erase it without persistence', async () => {
+  const h = await harness();
+  try {
+    await h.rpc('ui.setState', { value: { draft: 'private turn' } });
+    h.host.deactivate(h.id); await h.host.activate(h.id);
+    assert.deepEqual(await h.rpc('ui.getState'), { draft: 'private turn' });
+    assert.ok([...h.storage.data.values()].every(value => !value.includes('private turn')));
+    await assert.rejects(h.rpc('ui.setState', { value: 'x'.repeat(64000) }), /配额/);
+    h.registry.grant(h.id, 'document.read', false); await h.host.activate(h.id);
+    assert.equal(await h.rpc('ui.getState'), null);
+    await h.rpc('ui.setState', { value: 'another private turn' });
+    await h.registry.install(await pkg({ ...manifest(), version: '1.2.0' }));
+    assert.equal(h.host.state(h.id).viewState, null);
+    h.host.uninstall(h.id); assert.equal(h.host.states.has(h.id), false);
+  } finally { h.host.dispose(); }
+});
+
+test('conversation rendering preserves drafts and focus; Enter obeys composition and disabled controls; Markdown remains passive', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { renderTree } = await import('./plugins/ui.js');
+  const dom = new JSDOM('<div id="root"></div>'); const prior = globalThis.document; globalThis.document = dom.window.document;
+  try {
+    const actions = [], root = document.getElementById('root');
+    const make = (key = '0', disabled = false) => validateTree({ type: 'conversation', children: [
+      { type: 'timeline', children: [{ type: 'message', role: 'assistant', text: '**重点**\n\n![secret](https://bad.example/pixel)\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))' }] },
+      { type: 'composer', children: [{ type: 'textarea', id: 'prompt', resetKey: key }, { type: 'button', text: '发送', action: 'send', disabled, shortcut: 'enter' }] },
+    ] });
+    const draw = tree => { const next = renderTree(tree, (action, payload) => actions.push({ action, payload }), root); root.replaceChildren(next); next.restoreFocus(); };
+    draw(make()); let input = root.querySelector('textarea'); input.value = '未发送的草稿'; input.focus(); input.setSelectionRange(2, 4);
+    draw(make()); input = root.querySelector('textarea');
+    assert.equal(input.value, '未发送的草稿'); assert.equal(document.activeElement, input); assert.equal(input.selectionStart, 2);
+    const enter = options => input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options }));
+    enter({ shiftKey: true }); enter({ isComposing: true }); assert.equal(actions.length, 0);
+    enter({}); assert.equal(actions[0].payload.values.prompt, '未发送的草稿');
+    draw(make('0', true)); input = root.querySelector('textarea'); enter({}); assert.equal(actions.length, 1);
+    draw(make('1')); input = root.querySelector('textarea'); assert.equal(input.value, ''); assert.equal(document.activeElement, input);
+    assert.ok(root.querySelector('strong')); assert.equal(root.querySelector('img,script,a,iframe'), null);
+    assert.ok(root.textContent.includes('<script>'));
+    assert.throws(() => validateTree({ type: 'message', role: 'admin' }));
+    assert.throws(() => validateTree({ type: 'conversation', children: [{ type: 'composer' }] }));
+  } finally { globalThis.document = prior; dom.window.close(); }
+});
+
+test('switching plugin panels never reconciles a draft into another plugin with the same field ID', async () => {
+  const { JSDOM } = await import('jsdom'); const { createPluginPanel } = await import('./plugins/panel.js');
+  const code = `var InfinitePluginModule={async activate(sdk){await sdk.ui.render('main',{type:'textarea',id:'shared',resetKey:'0',value:''});}};`;
+  const h = await harness(await pkg(manifest(), code));
+  const second = 'example.other'; await h.registry.install(await pkg(manifest(second), code)); h.registry.enable(second, true);
+  const dom = new JSDOM('<button id="open-plugins"></button><div id="plugin-contributions"></div><div class="word-shell"><aside id="panel"></aside></div>');
+  const prior = globalThis.document; globalThis.document = dom.window.document;
+  let panel;
+  try {
+    panel = createPluginPanel({ target: dom.window, root: document.getElementById('panel'), host: h.host, registry: h.registry, connections: h.connections, catalog: new Map() });
+    const open = id => document.querySelector(`#plugin-contributions [data-plugin="${id}"]`).click();
+    open(h.id); await new Promise(resolve => setTimeout(resolve, 0)); panel.draw();
+    document.querySelector('[data-field="shared"]').value = '第一插件的私有草稿';
+    document.getElementById('open-plugins').click(); open(second);
+    await h.host.state(second).starting; panel.draw();
+    assert.equal(document.querySelector('[data-field="shared"]').value, '');
+  } finally { panel?.dispose(); h.host.dispose(); globalThis.document = prior; dom.window.close(); }
+});
+
+test('connection settings commit atomically and reject invalid staged secrets without changing the current connection', async () => {
+  const storage = memoryStorage(), requests = [];
+  const broker = new ConnectionBroker({ storage, native: () => async request => { requests.push(request); return { data: [] }; } });
+  const m = manifest();
+  const call = () => broker.request(m, { connection: 'provider', path: '/models', method: 'GET', body: null, session: null });
+  try {
+    broker.setKey(m.id, 'provider', 'old-credential');
+    const config = { settings: { model: 'next-model' }, bases: { provider: 'https://next.example/v1' } };
+    await assert.rejects(broker.configure(m, config, { provider: 'invalid\nsecret' }), /密钥/);
+    assert.equal(broker.getConfig(m).settings.model, 'mock-model');
+    await call(); assert.equal(requests.at(-1).key, 'old-credential');
+    await broker.configure(m, config, { provider: 'new-credential' });
+    assert.equal(broker.getConfig(m).settings.model, 'next-model');
+    assert.ok(broker.hasKey(m.id, 'provider')); await call();
+    assert.equal(requests.at(-1).key, 'new-credential'); assert.equal(requests.at(-1).url, 'https://next.example/v1/models');
+    assert.ok([...storage.data.values()].every(value => !value.includes('credential')));
+    assert.throws(() => validateManifest({ ...m, panels: [{ id: 'main', title: 'x', icon: 'https://bad.example/icon.svg' }] }), /图标/);
+  } finally { broker.dispose(); }
+});
+
+test('notice cards are passive; collapsed execution details keep the user choice across progress renders', async () => {
+  const { JSDOM } = await import('jsdom'); const { renderTree } = await import('./plugins/ui.js');
+  const dom = new JSDOM('<div id="root"></div>'); const prior = globalThis.document; globalThis.document = dom.window.document;
+  try {
+    const root = document.getElementById('root');
+    const make = title => validateTree({ type: 'stack', children: [
+      { type: 'details', id: 'execution-one', text: title, open: false, children: [{ type: 'activity', text: '读取文档', status: 'complete' }] },
+      { type: 'notice', label: '请求未完成', text: '<img src="https://bad.example">', tone: 'error', children: [{ type: 'button', text: '重试', action: 'retry' }] },
+    ] });
+    const draw = tree => { const next = renderTree(tree, () => {}, root); root.replaceChildren(next); next.restoreFocus(); };
+    draw(make('运行中')); assert.equal(root.querySelector('details').open, false);
+    root.querySelector('details').open = true; draw(make('已完成')); assert.equal(root.querySelector('details').open, true);
+    assert.equal(root.querySelectorAll('[role="alert"]').length, 1); assert.equal(root.querySelector('img'), null);
+    assert.ok(root.textContent.includes('<img'));
+  } finally { globalThis.document = prior; dom.window.close(); }
+});
+
+test('progress updates do not replace an active IME input and apply after composition ends', async () => {
+  const { JSDOM } = await import('jsdom'); const { createPluginPanel } = await import('./plugins/panel.js');
+  const code = `var InfinitePluginModule={async activate(sdk){await sdk.ui.render('main',{type:'textarea',id:'draft',resetKey:'0',value:''});}};`;
+  const h = await harness(await pkg(manifest(), code));
+  const dom = new JSDOM('<div id="plugin-contributions"></div><div class="word-shell"><aside id="panel"></aside></div>');
+  const prior = globalThis.document; globalThis.document = dom.window.document; let panel;
+  try {
+    panel = createPluginPanel({ target: dom.window, root: document.getElementById('panel'), host: h.host, registry: h.registry, connections: h.connections, catalog: new Map() });
+    document.querySelector('#plugin-contributions button').click(); await new Promise(resolve => setTimeout(resolve, 0)); panel.draw();
+    const input = document.querySelector('[data-field="draft"]'); input.value = '中文草稿'; input.focus();
+    input.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+    await h.rpc('ui.render', { panel: 'main', tree: { type: 'stack', children: [{ type: 'text', text: '新的执行记录' }, { type: 'textarea', id: 'draft', resetKey: '0' }] } });
+    panel.draw(); assert.equal(document.querySelector('[data-field="draft"]'), input);
+    input.dispatchEvent(new dom.window.CompositionEvent('compositionend', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(document.querySelector('.plugin-extension-content').textContent.includes('新的执行记录'));
+    assert.equal(document.querySelector('[data-field="draft"]').value, '中文草稿');
+  } finally { panel?.dispose(); h.host.dispose(); globalThis.document = prior; dom.window.close(); }
+});
+
+test('streaming SDK delivers incremental content and revocation aborts outstanding readers', async () => {
+  const source = `var InfinitePluginModule={activate(sdk){sdk.commands.register('inspect',async()=>{const session=await sdk.document.open();let text='';await sdk.network.stream('provider','/chat/completions',{stream:true},session.id,event=>{text+=event.choices?.[0]?.delta?.content||'';});return text;});}};`;
+  const native = async () => ({}); let aborted = false, release;
+  native.stream = async function* (request, signal) {
+    yield new TextEncoder().encode('data: {"choices":[{"delta":{"content":"第一段"}}]}\n\n');
+    await new Promise((resolve,reject)=>{release=resolve;signal.addEventListener('abort',()=>{aborted=true;reject(new Error('已停止请求'));},{once:true});});
+    yield new TextEncoder().encode('data: [DONE]\n\n');
+  };
+  const h=await harness(await pkg(manifest(),source),{native});h.connections.setKey(h.id,'provider','test-secret');
+  try {
+    const running=h.host.command(h.id,'inspect');
+    for(let i=0;i<50&&!release;i++)await new Promise(r=>setTimeout(r,2));assert.ok(release);
+    h.registry.enable(h.id,false);await assert.rejects(running,/取消|撤销|未启用/);assert.equal(aborted,true);assert.equal(h.host.state(h.id).streams.size,0);
+  }finally{h.host.dispose();}
+});
+
+test('native credential IPC and streamed byte chunks use bounded independent requests and cancellation', async () => {
+  const code=await readFile(new URL('./plugins/native_transport.js',import.meta.url),'utf8'); const window={}, sent=[];let receive;
+  const dioxus={send:m=>sent.push(m),recv:()=>new Promise(resolve=>{receive=resolve;})};
+  const execute=new (Object.getPrototypeOf(async function(){}).constructor)('window','dioxus',code); const lifetime=execute(window,dioxus);
+  try {
+    const saved=window.InfinitePluginNative.credentials.set('example.test','provider','fake-secret');assert.equal(sent.at(-1).kind,'credential');receive({id:sent.at(-1).id,value:null});await saved;
+    const loaded=window.InfinitePluginNative.credentials.get('example.test','provider');receive({id:sent.at(-1).id,value:'fake-secret'});assert.equal(await loaded,'fake-secret');
+    const controller=new AbortController(), iterator=window.InfinitePluginNative.stream({url:'https://example.com/v1/chat/completions',key:'fake-secret',body:{stream:true}},controller.signal);
+    const next=iterator.next();const id=sent.at(-1).id;assert.equal(sent.at(-1).stream,true);
+    const bytes=new TextEncoder().encode('data: 中文\n\n');receive({id,chunk:Buffer.from(bytes).toString('base64')});assert.deepEqual((await next).value,bytes);
+    const waiting=iterator.next();controller.abort();await assert.rejects(waiting,/停止/);assert.equal(sent.at(-1).kind,'cancel');
+  } finally {window.InfinitePluginNative.dispose();receive({shutdown:true});await lifetime;}
+});
+
+test('inserting at a scope-relative cursor is exact, revalidated and cannot escape scope or split Unicode', async () => {
+  assert.deepEqual(planEdits(base(), 'selection', [{ before: '', after: '插入', at: 1 }]), [{ from: 7, to: 7, before: '', insert: '插入' }]);
+  assert.throws(() => planEdits(base(), 'selection', [{ before: '', after: 'x', at: 3 }]), /插入位置/);
+  assert.throws(() => planEdits({ ...base(), markdown: '😀abc' }, 'document', [{ before: '', after: 'x', at: 1 }]), /Unicode/);
+  const h = await harness();
+  try {
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'selection' }); const session = await h.rpc('document.open');
+    const proposal = await h.rpc('document.propose', { session: session.id, summary: '光标插入', edits: [{ before: '', after: '插入', at: 1 }] });
+    h.host.approve(h.id, proposal.proposalId); assert.equal(h.document().markdown, '# 标题\n\n原插入文\n\n结尾');
+  } finally { h.host.dispose(); }
+});
+test('image and inert HTML proposals wait for host-only single-use resource approval; dangerous protocols cannot be approved', async () => {
+  const h = await harness();
+  try {
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' }); let session = await h.rpc('document.open');
+    const proposal = await h.rpc('document.propose', { session: session.id, summary: '插图', edits: [{ before: '原文', after: '![插图](https://images.example/a.png)' }] });
+    assert.equal(h.host.state(h.id).proposals.get(proposal.proposalId).risks[0].value, 'https://images.example/a.png');
+    assert.throws(() => h.host.approve(h.id, proposal.proposalId), /勾选/); assert.equal(h.applied.length, 0);
+    await assert.rejects(h.rpc('document.propose', { session: session.id, summary: '伪造授权', edits: [{ before: '原文', after: '![x](https://images.example/a.png)' }], allowResources: true }), /未知/);
+    h.host.approve(h.id, proposal.proposalId, { allowResources: true }); assert.equal(h.applied.length, 1);
+    assert.equal(h.host.state(h.id).reviews.get(proposal.proposalId).status, 'applied');
+    session = await h.rpc('document.open');
+    const second = await h.rpc('document.propose', { session: session.id, summary: '另一张图', edits: [{ before: '结尾', after: '![x](https://images.example/b.png)' }] });
+    assert.throws(() => h.host.approve(h.id, second.proposalId), /勾选/);
+    for (const after of ['[x](java&#x73;cript:alert%281%29)', '![x](file:///private)', '<img src=x onerror=alert(1)>', '<script>alert(1)</script>', '![x](data:image/svg+xml,bad)']) await assert.rejects(h.rpc('document.propose', { session: session.id, summary: '危险内容', edits: [{ before: '结尾', after }] }));
+    const html = await h.rpc('document.propose', { session: session.id, summary: '源码', edits: [{ before: '结尾', after: '<strong>HTML 源码</strong>' }] });
+    assert.equal(h.host.state(h.id).proposals.get(html.proposalId).risks[0].kind, 'html');
+    h.change(); assert.throws(() => h.host.approve(h.id, html.proposalId, { allowResources: true }));
+  } finally { h.host.dispose(); }
+});
+test('stream renders retain the actual textarea, pressed buttons, open disclosures and host menus', async () => {
+  const { JSDOM } = await import('jsdom'); const { renderTree } = await import('./plugins/ui.js');
+  const dom = new JSDOM('<div id="root"></div>'), prior = globalThis.document; globalThis.document = dom.window.document;
+  try {
+    const root = document.getElementById('root'), actions = [];
+    const tree = n => ({ type: 'conversation', children: [ { type: 'timeline', children: [{ type: 'details', id: 'run', text: '执行中', open: false, children: [{ type: 'text', text: `读取 ${n}` }] }, { type: 'message', id: 'live', role: 'assistant', text: `流式输出 ${n}` }] }, { type: 'composer', children: [{ type: 'textarea', id: 'prompt', resetKey: '0' }, { type: 'row', children: [{ type: 'button', action: 'send', text: '加入队列', shortcut: 'enter' }] }] } ] });
+    const draw = n => { const next = renderTree(validateTree(tree(n)), (action, payload) => actions.push({ action, payload }), root); if (root.firstChild !== next) root.replaceChildren(next); next.restoreFocus(); };
+    draw(0); const input = root.querySelector('textarea'), send = root.querySelector('button'), details = root.querySelector('details');
+    const review = document.createElement('section'); review.className = 'plugin-preview'; root.querySelector('.plugin-node-timeline').append(review);
+    const hostMenu = document.createElement('details'); hostMenu.open = true; hostMenu.textContent = 'Agent'; root.querySelector('.plugin-node-row').prepend(hostMenu);
+    input.value = '继续修改'; input.focus(); input.setSelectionRange(1, 3); details.open = true;
+    send.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+    for (let i = 1; i <= 40; i++) draw(i);
+    send.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true })); send.click();
+    assert.equal(root.querySelector('textarea'), input); assert.equal(root.querySelector('button'), send); assert.equal(root.querySelector('details'), details);
+    assert.equal(details.open, true); assert.equal(hostMenu.open, true); assert.equal(document.activeElement, input); assert.equal(input.selectionStart, 1);
+    assert.equal(actions[0].payload.values.prompt, '继续修改'); assert.ok(root.textContent.includes('流式输出 40'));
+    const expanded = tree(41); expanded.children[0].children.push({ type: 'text', text: '新增工具步骤' });
+    const same = renderTree(validateTree(expanded), () => {}, root); same.restoreFocus();
+    assert.equal(root.querySelector('.plugin-node-timeline').lastElementChild, review);
+  } finally { globalThis.document = prior; dom.window.close(); }
+});
+test('file review switches red/green views without fetching resources and preserves its tab and grant during progress', async () => {
+  const { JSDOM } = await import('jsdom'); const { createReviewRenderer, diffLines } = await import('./plugins/review.js');
+  assert.deepEqual(diffLines('alpha\nsame\nbeta', 'ALPHA\nsame\nBETA').map(line => line.type), ['remove', 'add', 'context', 'remove', 'add']);
+  const dom = new JSDOM('<div id="review"></div>'), prior = globalThis.document; globalThis.document = dom.window.document;
+  try {
+    const root = document.getElementById('review'), approvals = [], host = { approve: (...args) => approvals.push(args), discard: () => {} };
+    const proposal = { document: '草稿.infdoc', summary: '加插图', edits: [{ before: '旧文\n保留', insert: '![图](https://example.com/a)\n保留', line: 8 }], risks: [{ kind: 'image', value: 'https://example.com/a', label: '插入图片' }] };
+    const state = { proposals: new Map([['p1', proposal]]), reviews: new Map() }, draw = createReviewRenderer(root, host, action => action()); draw('test.plugin', state);
+    assert.equal(root.querySelector('img,iframe,script'), null); assert.ok(root.querySelector('.ie-diff-remove')); assert.ok(root.querySelector('.ie-diff-add'));
+    const tab = root.querySelector('[data-view="after"]'); tab.click(); const checkbox = root.querySelector('input'); checkbox.checked = true; checkbox.dispatchEvent(new dom.window.Event('change'));
+    for (let i = 0; i < 20; i++) draw('test.plugin', state);
+    assert.equal(root.querySelector('[data-view="after"]'), tab); assert.equal(tab.getAttribute('aria-selected'), 'true'); assert.equal(root.querySelector('input'), checkbox);
+    [...root.querySelectorAll('button')].find(button => button.textContent === '确认应用全部修改').click(); assert.equal(approvals[0][2].allowResources, true);
+    state.proposals.clear(); state.reviews.set('p1', { ...proposal, status: 'applied' }); draw('test.plugin', state);
+    assert.equal(root.querySelector('[data-view="after"]'), tab); assert.equal(tab.getAttribute('aria-selected'), 'true'); assert.ok(root.textContent.includes('已应用')); assert.equal(root.querySelector('input'), null);
+  } finally { globalThis.document = prior; dom.window.close(); }
+});
+test('automatic approval is host-owned, persists, renews the owner session and still requires separate resource consent', async () => {
+  const h = await harness();
+  try {
+    h.host.setApproval(h.id, 'auto'); assert.equal(h.host.savedApproval(h.id), 'auto');
+    const readSession = await h.rpc('document.open');
+    await assert.rejects(h.rpc('document.propose', { session: readSession.id, summary: '越权', edits: [{ before: '原文', after: '修改' }] }), /只读/);
+    await assert.rejects(h.rpc('approval.set', { approval: 'auto' }), /未知/);
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'selection' });
+    const session = await h.rpc('document.open');
+    const first = await h.rpc('document.propose', { session: session.id, summary: '自动改文', edits: [{ before: '原文', after: '自动修改' }] });
+    assert.equal(first.applied, true); assert.equal(first.awaiting_user_review, false); assert.equal(first.length, 4); assert.equal(h.applied.length, 1);
+    assert.equal((await h.rpc('document.read', { session: session.id, offset: 0, length: 100 })).markdown, '自动修改');
+    const second = await h.rpc('document.propose', { session: session.id, summary: '继续修改', edits: [{ before: '自动修改', after: '后续正文' }] }); assert.equal(second.applied, true); assert.equal(h.applied.length, 2);
+    const image = await h.rpc('document.propose', { session: session.id, summary: '外部资源', edits: [{ before: '后续正文', after: '![x](https://images.example/x.png)' }] });
+    assert.equal(image.applied, false); assert.equal(h.applied.length, 2); assert.throws(() => h.host.approve(h.id, image.proposalId), /勾选/);
+    h.registry.grant(h.id, 'document.propose', false); assert.equal(h.host.savedApproval(h.id), 'manual'); assert.equal(h.host.state(h.id).approval, 'manual');
+  } finally { h.host.dispose(); }
+});
+test('staged attachments are unreadable until sent, scoped to their plugin, memory only and cleared on revocation', async () => {
+  const h = await harness();
+  try {
+    const staged = h.host.stageAttachment(h.id, { name: '参考.md', kind: 'text', text: '只随发送公开的参考正文' });
+    await assert.rejects(h.rpc('attachments.read', { context: staged.id }), /失效/);
+    await assert.rejects(h.rpc('attachments.stage', { kind: 'text', text: 'forged' }), /未知/);
+    const context = h.host.captureAttachments(h.id); assert.equal(h.host.state(h.id).attachments.pending.length, 0);
+    assert.equal((await h.rpc('attachments.read', { context: context.token }))[0].text, '只随发送公开的参考正文');
+    const other = 'example.other'; await h.registry.install(await pkg(manifest(other))); h.registry.enable(other, true); await h.host.openPanel(other, 'main');
+    await assert.rejects(h.host.rpc(other, h.host.state(other).generation, 'attachments.read', { context: context.token }), /失效/);
+    h.host.deactivate(h.id); await h.host.activate(h.id); assert.equal((await h.rpc('attachments.read', { context: context.token }))[0].name, '参考.md');
+    assert.ok([...h.storage.data.values()].every(value => !value.includes('只随发送公开的参考正文')));
+    assert.throws(() => h.host.stageAttachment(h.id, { name: 'remote.png', kind: 'image', url: 'https://bad.example/x' }), /图片/);
+    h.registry.grant(h.id, 'document.read', false); await h.host.activate(h.id); await assert.rejects(h.rpc('attachments.read', { context: context.token }), /未授权/);
+    assert.equal(h.host.state(h.id).attachments.turns.size, 0);
+  } finally { h.host.dispose(); }
+});
+test('editor-owned change API is read-only, scoped to plugin generation and cannot reveal another plugin record', async () => {
+  const h = await harness();
+  try {
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' }); const session = await h.rpc('document.open');
+    const receipt = await h.rpc('document.propose', { session: session.id, summary: '修改', edits: [{ before: '原文', after: '新文' }] });
+    const item = await h.rpc('changes.get', { id: receipt.proposalId }); assert.equal(item.edits[0].before, '原文'); assert.equal(item.beforeSource, undefined);
+    assert.equal((await h.rpc('changes.list')).length, 1); await h.rpc('changes.show', { id: item.id, hunk: 0 }); assert.equal(h.host.changes.open, true);
+    await assert.rejects(h.rpc('changes.revert', { id: item.id }), /未知/); await assert.rejects(h.rpc('changes.approve', { id: item.id }), /未知/);
+    const other = 'example.other'; await h.registry.install(await pkg(manifest(other))); h.registry.enable(other, true); await h.host.openPanel(other, 'main');
+    await assert.rejects(h.host.rpc(other, h.host.state(other).generation, 'changes.get', { id: item.id }), /不属于/);
+    await assert.rejects(h.host.rpc(other, h.host.state(other).generation, 'changes.hide', {}), /不属于/);
+    await h.host.configureAccess(h.id, { mode: 'read', scope: 'selection' }); await assert.rejects(h.rpc('changes.get', { id: item.id }), /不属于/);
+    assert.ok(h.host.changes.get(item.id)); // Editor retains the record, independently of the plugin capability.
+  } finally { h.host.dispose(); }
+});

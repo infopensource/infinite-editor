@@ -1,0 +1,61 @@
+{
+  "apiVersion": 1,
+  "id": "example.document-tools",
+  "name": "文档工具",
+  "version": "1.1.0",
+  "description": "无需 AI：统计文本、查看大纲，并提出可撤销的空白清理建议。",
+  "engines": {
+    "infinite": "^1.2.0"
+  },
+  "permissions": [
+    "document.read",
+    "document.propose"
+  ],
+  "commands": [
+    {
+      "id": "inspect",
+      "title": "文档统计",
+      "panel": "tools",
+      "permissions": [
+        "document.read"
+      ],
+      "locations": [
+        "sidebar",
+        "menu"
+      ]
+    },
+    {
+      "id": "trim",
+      "title": "清理行尾空白",
+      "panel": "tools",
+      "permissions": [
+        "document.read",
+        "document.propose"
+      ],
+      "locations": [
+        "menu"
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "tools",
+      "title": "文档工具",
+      "modes": [
+        {
+          "id": "read",
+          "title": "只读分析",
+          "access": "read"
+        },
+        {
+          "id": "edit",
+          "title": "允许修改建议",
+          "access": "propose"
+        }
+      ],
+      "icon": "chart"
+    }
+  ],
+  "settings": [],
+  "connections": []
+}

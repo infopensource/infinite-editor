@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { renderMessageMarkdown } from './plugins/markdown.js';
+import { renderTree, validateTree } from './plugins/ui.js';
+import { AttachmentStore } from './plugins/attachments.js';
+import { createAttachmentViewer } from './plugins/attachment_view.js';
+const withDOM = action => { const dom = new JSDOM('<main class="word-shell"><div id="root"></div></main>'), previous = globalThis.document; globalThis.document = dom.window.document; try { action(dom); } finally { globalThis.document = previous; dom.window.close(); } };
+test('chat formats CJK quotation and punctuation bold while preserving code, escapes, plain text and passive rendering', () => withDOM(() => {
+  const result = renderMessageMarkdown('图片是一张编辑器截图，内容是**“苏格拉底会死”的逻辑推导**：\n\n### 逻辑链\n\n这是一个**典型的演绎推理（三段论）**：从普遍规律出发。\n\n这是**“重点”**，以及这是**结论：**从此处开始。');
+  assert.deepEqual([...result.querySelectorAll('strong')].map(node => node.textContent), ['“苏格拉底会死”的逻辑推导', '典型的演绎推理（三段论）', '“重点”', '结论：']);
+  assert.ok(!result.textContent.includes('**')); assert.equal(result.querySelector('h5').textContent, '逻辑链');
+  const literal = renderMessageMarkdown('`**“行内代码”**`\n\n```text\n**“块代码”**\n```\n\n\\*\\*“转义文本”\\*\\*\n\n普通星号 ** 未结束\n\nEnglish**"literal"**text');
+  assert.equal(literal.querySelector('strong'), null); assert.ok(literal.querySelector('code').textContent.includes('**')); assert.ok(literal.querySelector('pre').textContent.includes('**')); assert.ok(literal.textContent.includes('**“转义文本”**'));
+  const unsafe = renderMessageMarkdown('这是**“<script>alert(1)</script>”**。\n\n![x](https://bad.example/pixel)\n\n[x](javascript:alert(1))');
+  assert.equal(unsafe.querySelector('img,script,a,iframe'), null);
+}));
+test('submitted attachment messages show canonical thumbnails, retain DOM across streaming and open passive previews', () => withDOM(dom => {
+  const store = new AttachmentStore(); store.stage({ name: 'image.png', kind: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' }); store.stage({ name: 'notes.md', kind: 'text', text: '<script>not executable</script>' }); const context = store.capture();
+  const root = document.getElementById('root'), viewer = createAttachmentViewer(document);
+  const options = { attachments: token => store.read(token), openAttachment: file => viewer.open(file) };
+  const tree = text => ({ type: 'stack', children: [{ type: 'message', role: 'user', text: '图片里面是什么', attachmentContext: context.token }, { type: 'message', role: 'assistant', text }] });
+  const draw = text => { const next = renderTree(validateTree(tree(text)), () => {}, root, options); if (root.firstChild !== next) root.replaceChildren(next); next.restoreFocus(); };
+  draw('正在回复'); const image = root.querySelector('.plugin-message-image img'), thumb = root.querySelector('.plugin-message-image');
+  assert.equal(image.alt, 'image.png'); assert.ok(image.src.startsWith('data:image/png')); assert.ok(!root.textContent.includes('附件：'));
+  for (let i = 0; i < 10; i++) draw(`流式回复 ${i}`); assert.equal(root.querySelector('.plugin-message-image'), thumb);
+  thumb.click(); assert.equal(document.querySelector('.plugin-attachment-viewer > img').src, image.src); document.querySelector('[aria-label="关闭附件预览"]').click(); assert.equal(document.querySelector('.plugin-attachment-viewer'), null);
+  root.querySelector('[aria-label="查看附件 notes.md"]').click(); assert.equal(document.querySelector('.plugin-attachment-viewer pre').textContent, '<script>not executable</script>'); assert.equal(document.querySelector('.plugin-attachment-viewer script'), null); viewer.close();
+  store.clear(); const fresh = renderTree(validateTree(tree('新视图')), () => {}, undefined, options); assert.equal(fresh.querySelector('img'), null);
+  assert.throws(() => validateTree({ type: 'message', text: '伪造', attachmentContext: 'https://bad.example/image' }), /上下文/);
+  assert.throws(() => validateTree({ type: 'message', text: '伪造', src: 'https://bad.example/image' }), /未知/);
+}));
