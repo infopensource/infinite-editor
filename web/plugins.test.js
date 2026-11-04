@@ -204,6 +204,39 @@ test('declarative UI rejects scripts, arbitrary attributes, overlarge trees and 
   assert.throws(() => validateTree({ type: 'stack', children: [{ type: 'input', id: 'same' }, { type: 'input', id: 'same' }] }));
   assert.throws(() => validateTree({ type: 'stack', children: Array.from({ length: 251 }, () => ({ type: 'text', text: 'x' })) }));
 });
+test('AI package runs solely through SDK: Chat rejects forged write tools; Agent proposes for host confirmation', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const completion = (content, tool_calls) => ({ choices: [{ message: { content, ...(tool_calls ? { tool_calls } : {}) } }] });
+  const tool = { id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '修改', edits: [{ before: '原文', after: '新文' }] }) } };
+  for (const mode of ['chat', 'agent']) {
+    const requests = [], responses = [completion(null, [tool]), completion('请审阅')];
+    const h = await harness(ai, { native: async request => { requests.push(structuredClone(request)); return responses.shift(); } });
+    try {
+      h.connections.setKey(h.id, 'provider', 'host-only-key');
+      await h.host.configureAccess(h.id, { mode, scope: 'selection' });
+      await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '检查' } });
+      assert.equal(h.applied.length, 0);
+      assert.equal(requests[0].body.tools.some(t => t.function.name === 'propose_edits'), mode === 'agent');
+      if (mode === 'chat') {
+        assert.equal(h.host.state(h.id).proposals.size, 0);
+        assert.match(requests[1].body.messages.find(m => m.role === 'tool').content, /无权/);
+      } else {
+        const id = h.host.state(h.id).proposals.keys().next().value; assert.ok(id); h.host.approve(h.id, id); assert.equal(h.applied.length, 1);
+      }
+    } finally { h.host.dispose(); }
+  }
+});
+test('non-AI package executes unchanged after AI package is completely uninstalled', async () => {
+  const tools = JSON.parse(await readFile(new URL('../assets/plugins/example.document-tools.infplugin.json', import.meta.url)));
+  const h = await harness(tools);
+  try {
+    const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+    await h.registry.install(ai); h.host.uninstall(ai.manifest.id);
+    await h.host.command(h.id, 'inspect');
+    const tree = h.host.state(h.id).trees.get('tools'); assert.match(JSON.stringify(tree), /字符：12/);
+    assert.equal(h.requests.length, 0); assert.equal(h.registry.entries.has(ai.manifest.id), false);
+  } finally { h.host.dispose(); }
+});
 test('network adapter omits cookies/referrers/redirects, bounds responses and hides reflected HTTP errors', async () => {
   let options;
   await requestJSON({ url: 'https://example.com/v1/models', method: 'GET', key: 'key', fetcher: async (_, value) => { options = value; return new Response('{"data":[]}'); } });
@@ -276,6 +309,18 @@ test('blocked preference storage still allows configuring a provider for the cur
   assert.equal(connections.getConfig(m).settings.model, 'session-model');
   assert.equal(connections.getConfig(m).bases.provider, 'https://configured.example/api');
   connections.forget(m.id); assert.equal(connections.getConfig(m).settings.model, 'mock-model'); connections.dispose();
+});
+
+test('AI run binds its generation after the host flushes the last user input while opening a session', async () => {
+  const { EditorAgent } = await import('../plugins/infinite-agent/src/agent.js');
+  let agent, calls = 0;
+  const sdk = {
+    context: { access: 'read', mode: 'chat', scope: 'document' },
+    document: { async open() { agent.reset(); return { id: 'after-flush', length: 5 }; } },
+    settings: { async get() { return { model: 'mock' }; } },
+    network: { async request() { calls++; return { choices: [{ message: { content: '读取完成' } }] }; } },
+  };
+  agent = new EditorAgent(sdk); assert.equal(await agent.run('读取当前内容'), '读取完成'); assert.equal(calls, 1);
 });
 
 test('transient UI state survives runtime restart but revocation, update and uninstall erase it without persistence', async () => {
@@ -496,6 +541,31 @@ test('file review switches red/green views without fetching resources and preser
     assert.equal(root.querySelector('[data-view="after"]'), tab); assert.equal(tab.getAttribute('aria-selected'), 'true'); assert.ok(root.textContent.includes('已应用')); assert.equal(root.querySelector('input'), null);
   } finally { globalThis.document = prior; dom.window.close(); }
 });
+test('the isolated AI plugin queues follow-ups while streaming, preserves reasoning disclosure, and sends them after completion', async () => {
+  const packageValue = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url), 'utf8'));
+  let release, calls = 0;
+  const native = async (request, signal) => {
+    calls++;
+    if (calls === 1) return new Promise((resolve, reject) => { release = () => resolve({ choices: [{ message: { content: '第一条回复', reasoning_summary: '正在检查结构。' } }] }); signal.addEventListener('abort', () => reject(new Error('已取消'))); });
+    return { choices: [{ message: { content: '已经处理后续消息' } }] };
+  };
+  const h = await harness(packageValue, { native });
+  try {
+    h.connections.setKey(h.id, 'provider', 'queue-fixture');
+    const running = h.host.invoke(h.id, 'action', 'send', { values: { prompt: '第一条请求' } });
+    for (let i = 0; i < 100 && !release; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(release); await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '后续请求' } });
+    let tree = h.host.state(h.id).trees.get('assistant');
+    assert.ok(JSON.stringify(tree).includes('待发送 · 1'));
+    assert.equal(tree.children[0].children.find(item => item.id?.startsWith('execution-')).open, false);
+    release(); await running;
+    tree = h.host.state(h.id).trees.get('assistant');
+    assert.equal(calls, 2); assert.ok(JSON.stringify(tree).includes('已经处理后续消息')); assert.ok(!JSON.stringify(tree).includes('待发送 · 1'));
+    const messages = h.host.state(h.id).viewState.conversation; assert.equal(messages.filter(item => item.content === '后续请求').length, 1);
+    assert.equal(h.host.state(h.id).status, 'active'); assert.equal(h.host.state(h.id).pending, 0);
+  } finally { h.host.dispose(); }
+});
+
 test('automatic approval is host-owned, persists, renews the owner session and still requires separate resource consent', async () => {
   const h = await harness();
   try {
@@ -531,6 +601,23 @@ test('staged attachments are unreadable until sent, scoped to their plugin, memo
     assert.equal(h.host.state(h.id).attachments.turns.size, 0);
   } finally { h.host.dispose(); }
 });
+test('isolated AI uses attached text/images on the submitted turn, accepts image-only sends and preserves them for retries/follow-ups', async () => {
+  const packageValue = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url), 'utf8'));
+  const requests = [], native = async request => { requests.push(structuredClone(request.body)); return { choices: [{ message: { content: '已读取附件' } }] }; };
+  const h = await harness(packageValue, { native });
+  try {
+    h.connections.setKey(h.id, 'provider', 'attachment-fixture');
+    h.host.stageAttachment(h.id, { name: 'notes.md', kind: 'text', text: '# 参考\n附件专属内容' });
+    h.host.stageAttachment(h.id, { name: 'drawing.png', kind: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' });
+    assert.equal(requests.length, 0); const context = h.host.captureAttachments(h.id);
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '' }, context });
+    const content = requests[0].messages.at(-1).content; assert.ok(content.some(part => part.text?.includes('附件专属内容'))); assert.ok(content.some(part => part.type === 'image_url' && part.image_url.url.startsWith('data:image/png')));
+    assert.equal(h.host.state(h.id).trees.get('assistant').children[0].children.find(item => item.role === 'user').attachmentContext, context.token);
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '继续解释附件' } });
+    assert.ok(requests[1].messages.at(-1).content.some(part => part.text?.includes('附件专属内容')));
+    assert.ok([...h.storage.data.values()].every(value => !value.includes('附件专属内容')));
+  } finally { h.host.dispose(); }
+});
 test('editor-owned change API is read-only, scoped to plugin generation and cannot reveal another plugin record', async () => {
   const h = await harness();
   try {
@@ -544,5 +631,21 @@ test('editor-owned change API is read-only, scoped to plugin generation and cann
     await assert.rejects(h.host.rpc(other, h.host.state(other).generation, 'changes.hide', {}), /不属于/);
     await h.host.configureAccess(h.id, { mode: 'read', scope: 'selection' }); await assert.rejects(h.rpc('changes.get', { id: item.id }), /不属于/);
     assert.ok(h.host.changes.get(item.id)); // Editor retains the record, independently of the plugin capability.
+  } finally { h.host.dispose(); }
+});
+test('isolated AI keeps each change reference after its own answer when later turns are rendered', async () => {
+  const packageValue = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url), 'utf8'));
+  let calls = 0;
+  const h = await harness(packageValue, { native: async () => {
+    calls++; const n = Math.ceil(calls / 2);
+    return calls % 2 ? { choices: [{ message: { tool_calls: [{ id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: `第${n}轮`, edits: [{ before: '原文', after: `新文${n}` }] }) } }] } }] } : { choices: [{ message: { content: `第${n}轮回复` } }] };
+  } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'turn-fixture'); await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' });
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '第一轮' } }); await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '第二轮' } });
+    const timeline = h.host.state(h.id).trees.get('assistant').children[0].children, refs = timeline.filter(item => item.type === 'changes'); assert.equal(refs.length, 2); assert.notEqual(refs[0].value, refs[1].value);
+    for (const ref of refs) { const index = timeline.indexOf(ref); assert.equal(timeline[index - 1].role, 'assistant'); }
+    assert.ok(timeline.indexOf(refs[0]) < timeline.findIndex(item => item.text === '第二轮'));
+    assert.ok(h.host.state(h.id).viewState.conversation.filter(item => item.role === 'assistant').every(item => item.changes.length === 1));
   } finally { h.host.dispose(); }
 });

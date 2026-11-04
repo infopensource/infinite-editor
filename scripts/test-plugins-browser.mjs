@@ -1,0 +1,401 @@
+import { createServer } from 'node:http';
+import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { resolve, join, extname, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+
+const root = resolve('target/dx/infinite-editor/debug/web/public');
+const missing = [];
+const output = mkdtempSync(join(tmpdir(), 'infinite-file-actions-'));
+const server = createServer(async (request, response) => {
+  const path = resolve(root, '.' + new URL(request.url, 'http://localhost').pathname);
+  if (path !== root && !path.startsWith(root + sep)) { response.writeHead(403).end(); return; }
+  try {
+    const file = path === root ? join(root, 'index.html') : path;
+    const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
+    const content = readFileSync(file);
+    response.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream' });
+    response.end(content);
+  } catch { if (!request.url.startsWith('/_dioxus') && request.url !== '/favicon.ico') missing.push(request.url); response.writeHead(404).end(); }
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const browser = spawn(process.env.CHROMIUM || 'chromium', [
+  '--headless', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-pipe',
+  `--user-data-dir=${join(output, 'profile')}`,
+], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+let sequence = 0, buffer = '', stderr = '';
+const pending = new Map(), exceptions = [];
+function rejectAll(error) {
+  for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
+  pending.clear();
+}
+browser.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
+browser.on('error', rejectAll);
+browser.on('exit', () => rejectAll(new Error(stderr || 'Browser exited')));
+browser.stdio[3].on('error', rejectAll);
+browser.stdio[4].on('error', rejectAll);
+browser.stdio[4].setEncoding('utf8');
+browser.stdio[4].on('data', chunk => {
+  buffer += chunk;
+  let end;
+  while ((end = buffer.indexOf('\0')) !== -1) {
+    const message = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
+    if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+    const entry = pending.get(message.id);
+    if (!entry) continue;
+    pending.delete(message.id); clearTimeout(entry.timer);
+    if (message.error) entry.reject(new Error(message.error.message)); else entry.resolve(message.result);
+  }
+});
+function send(method, params = {}, sessionId) {
+  return new Promise((resolve, reject) => {
+    const id = ++sequence;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Timed out: ${method}`)); }, 30000);
+    pending.set(id, { resolve, reject, timer });
+    browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+  });
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+try {
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Runtime.enable', {}, sessionId);
+  await send('Page.enable', {}, sessionId);
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    localStorage.setItem('infinite-editor.theme', JSON.stringify({mode:'dark',preset:'plum',custom_color:'#70548d'}));
+    window.pluginWorkerErrors = [];
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('error', event => window.pluginWorkerErrors.push(event.message));
+        this.addEventListener('message', event => { if (event.data?.error) window.pluginWorkerErrors.push(event.data.error); });
+      }
+    };
+  ` }, sessionId);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+  const evaluate = async expression => {
+    let result;
+    try { result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId); } catch (error) { throw new Error(error.message + ': ' + expression.slice(0, 600)); }
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'Evaluation failed');
+    return result.result.value;
+  };
+  const until = async (expression, message) => {
+    for (let i = 0; i < 120; i++) { if (await evaluate(expression)) return; await pause(50); }
+    throw new Error(message + ': ' + exceptions.join('\n') + JSON.stringify({missing, dom: await evaluate(`({commandResults:window.pluginHistoryResults,workerErrors: window.pluginWorkerErrors,body: document.body.innerText.slice(-1800), markdown: window.InfiniteMarkdownEditor?.getValue(), revision: window.InfiniteMarkdownEditor?.getRevision(), richText: document.querySelector('.ProseMirror')?.textContent, history: window.InfiniteMarkdownEditor?.historyStatus(), trap: typeof window.createFocusTrap, scripts: [...document.scripts].map(s=>s.src)})`)}));
+  };
+
+  await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
+  await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
+  const checks = [];
+  const click = text => evaluate(`[...document.querySelectorAll('#plugin-panel button')].find(button => button.textContent === ${JSON.stringify(text)}).click()`);
+  const set = (selector, value, eventName = 'input') => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); if (!input) throw new Error('Missing control'); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event(${JSON.stringify(eventName)}, { bubbles: true })); })()`);
+  const chooseScope = async value => {
+    await evaluate(`document.querySelector('.plugin-scope-menu > summary').click()`);
+    await evaluate(`document.querySelector('.plugin-scope-menu button[data-value="${value}"]').click()`);
+    await until(`document.getElementById('plugin-panel').dataset.runtime === 'active' && document.querySelector('.plugin-scope-menu button[aria-pressed="true"]')?.dataset.value === ${JSON.stringify(value)}`, 'Scope did not apply');
+  };
+  const cardClick = async (id, title) => {
+    if (!await evaluate(`[...document.querySelectorAll('.plugin-card[data-plugin="${id}"] button')].some(button => button.textContent === ${JSON.stringify(title)})`)) await evaluate(`document.querySelector('.plugin-card[data-plugin="${id}"] button[aria-expanded]').click()`);
+    await evaluate(`[...document.querySelectorAll('.plugin-card[data-plugin="${id}"] button')].find(button => button.textContent === ${JSON.stringify(title)}).click()`);
+  };
+  const enable = async (id, grants) => {
+    await cardClick(id, '启用');
+    if (!await evaluate(`!!document.querySelector('.plugin-card[data-plugin="${id}"] input[type="checkbox"]')`)) await evaluate(`document.querySelector('.plugin-card[data-plugin="${id}"] button[aria-expanded]').click()`);
+    for (let index = 0; index < grants; index++) await evaluate(`(() => { const input = document.querySelectorAll('.plugin-card[data-plugin="${id}"] input[type="checkbox"]')[${index}]; if (!input.checked) input.click(); })()`);
+  };
+  await until(`document.getElementById('plugin-panel')?.dataset.mounted === 'true'`, 'Plugin host not mounted');
+  await evaluate(`document.getElementById('open-plugins').click()`);
+  await until(`document.querySelectorAll('.plugin-card').length === 2`, 'Default catalog not installed');
+  await until(`document.querySelector('.file-sidebar').dataset.panel === 'extensions' && !document.getElementById('plugin-panel').hidden`, 'Extensions did not open in shared sidebar');
+  if (!await evaluate(`!!document.querySelector('.file-sidebar > #plugin-panel') && !document.querySelector('.tabs-row #open-plugins') && !document.querySelector('.tabs-row #plugin-contributions') && document.querySelector('#plugin-contributions').children.length === 0 && !document.querySelector('#workspace-sidebar-panel')`)) throw new Error('Extensions are not isolated in the shared left sidebar');
+  await set('.plugin-manager-search input', 'Infinite');
+  if (!await evaluate(`document.querySelectorAll('.plugin-card').length === 1 && !!document.querySelector('.plugin-card[data-plugin="infinite.ai"]')`)) throw new Error('Installed plugin search failed');
+  await set('.plugin-manager-search input', '');
+  const managerShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
+  writeFileSync(join(output, 'sidebar-extensions.png'), Buffer.from(managerShot.data, 'base64'));
+  if (!await evaluate(`[...document.querySelectorAll('.plugin-card input[type="checkbox"]')].every(input => !input.checked)`)) throw new Error('Default grants should be empty');
+  await enable('infinite.ai', 3);
+  if (!await evaluate(`[...document.querySelectorAll('.plugin-card[data-plugin="infinite.ai"] input[type="checkbox"]')].every(input=>input.checked)`)) throw new Error('Enable did not grant required capabilities');
+  await cardClick('example.document-tools', '卸载');
+  const { root: documentRoot } = await send('DOM.getDocument', {}, sessionId);
+  const { nodeId: uploadId } = await send('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-panel input[type="file"]' }, sessionId);
+  await send('DOM.setFileInputFiles', { nodeId: uploadId, files: [resolve('assets/plugins/example.document-tools.infplugin.json')] }, sessionId);
+  await until(`document.querySelectorAll('.plugin-card').length === 2`, 'Standalone plugin artifact not installed');
+  await enable('example.document-tools', 2);
+  if (!await evaluate(`document.querySelectorAll('#plugin-contributions .plugin-activity').length === 2`)) throw new Error('Enabled plugin activities did not appear');
+  checks.push('shared left sidebar: fixed manager, separate enabled plugin icons, installed search, no ribbon entries');
+  checks.push('standalone package install, enable and capability grants');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
+  await until(`!!document.querySelector('[data-field="prompt"]')`, 'AI package Worker did not activate');
+  await until(`document.querySelector('.file-sidebar').dataset.panel === 'plugin' && !document.getElementById('plugin-panel').hidden`, 'Plugin view did not replace manager');
+  if (!await evaluate(`document.querySelector('.plugin-settings').hidden && !!document.querySelector('.plugin-node-composer')`)) throw new Error('Settings cover the conversation');
+  const width = await evaluate(`document.getElementById('plugin-panel').getBoundingClientRect().width`);
+  await evaluate(`document.querySelector('#workspace-sidebar-resize').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}))`);
+  if (!await evaluate(`Math.abs(document.getElementById('plugin-panel').getBoundingClientRect().width - ${width + 20}) < 2`)) throw new Error('Sidebar resize is not accessible');
+  await evaluate(`document.querySelector('#workspace-sidebar-resize').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}))`);
+  await evaluate(`document.querySelector('button[aria-label="连接与插件设置"]').click()`);
+  await set('#plugin-panel [data-setting="model"]', 'gpt-6.1-sol');
+  await evaluate(`(() => { const data = new DataTransfer(); data.setData('text', JSON.stringify({_type:'newapi_channel_conn',url:'https://provider.example',key:'browser-test-secret'})); document.querySelector('#plugin-panel input[type="password"]').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true})); })()`);
+  if (!await evaluate(`document.querySelector('[data-connection="provider"]').value === 'https://provider.example/v1'`)) throw new Error('Connection JSON was not imported');
+  if (!await evaluate(`document.getElementById('plugin-panel').dataset.runtime === 'active' && !document.querySelector('.plugin-settings').textContent.includes('重新激活')`)) throw new Error('Typing settings interrupted the plugin or requires reactivation');
+  await click('保存设置');
+  await until(`!!document.querySelector('[data-field="prompt"]') && document.getElementById('plugin-panel').dataset.runtime === 'active'`, 'AI did not reactivate');
+  await send('Page.reload', {}, sessionId);
+  await until(`document.getElementById('plugin-panel')?.dataset.mounted==='true' && !!document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`, 'Enabled package did not survive reload');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
+  await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && document.querySelector('input[type="password"]')?.placeholder.includes('已保存')`, 'Saved API credential did not restore after reload');
+  if (!await evaluate(`document.querySelector('[data-setting="model"]').value==='gpt-6.1-sol' && document.querySelector('[data-connection="provider"]').value==='https://provider.example/v1'`)) throw new Error('API configuration did not survive reload');
+  await evaluate(`document.getElementById('open-plugins').click()`); await cardClick('infinite.ai','禁用'); await enable('infinite.ai',3);
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
+  await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && document.querySelector('input[type="password"]')?.placeholder.includes('已保存')`, 'Disabling or re-enabling erased saved credential');
+  checks.push('enable grants declared capabilities; encrypted credential, base and model restore after reload and disable/re-enable');
+  await chooseScope('document');
+  await until(`!!document.querySelector('[data-field="prompt"]')`, 'AI scope did not reactivate');
+  await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown')).click()`);
+  await until(`!!document.querySelector('.cm-content')`, 'Cannot open source');
+  await evaluate(`document.querySelector('.cm-content').focus()`);
+  await send('Input.insertText', { text: 'alpha\n\nbeta' }, sessionId);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('alpha\n\nbeta')}`, 'Source fixture missing');
+  await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent === '所见即所得').click()`);
+  await until(`!!document.querySelector('.ProseMirror') && !document.querySelector('[data-slot="dialog-content"]')`, 'Cannot return to rich mode');
+  await pause(100);
+  const setupProvider = async content => evaluate(`(() => {
+    window.pluginRequests = [];
+    window.pluginResponses = [
+      { choices: [{ message: { content: null, tool_calls: [{ id: 'read', type: 'function', function: { name: 'read_document', arguments: '{}' } }] } }] },
+      { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '审校两段', edits: [{ before: 'alpha', after: 'ALPHA' }, { before: 'beta', after: 'BETA' }] }) } }] } }] },
+      { choices: [{ message: { content: ${JSON.stringify(content)} } }] }
+    ];
+    window.InfinitePluginNative = async request => { window.pluginRequests.push(JSON.parse(JSON.stringify(request))); return window.pluginResponses.shift(); };
+  })()`);
+  await setupProvider('只读回答\n\n### 文档检查\n\n已读取授权范围内的两个段落。\n\n- **结构**：内容分为两个段落，层次清晰。\n- **表达**：可以统一大小写与用词风格。\n\n切换到 Agent 模式后，我可以提出修改，供你审阅确认。'); await set('[data-field="prompt"]', '检查文档');
+  await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',shiftKey:true,bubbles:true,cancelable:true}))`);
+  if (!await evaluate(`window.pluginRequests.length === 0`)) throw new Error('Shift+Enter sent the message');
+  await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`);
+  if (!await evaluate(`window.pluginRequests.length === 0`)) throw new Error('IME composition sent the message');
+  await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true}))`);
+  await until(`document.querySelector('.plugin-extension-content')?.textContent.includes('只读回答')`, 'Chat did not complete through sandbox SDK');
+  if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('alpha\n\nbeta')} && !window.pluginRequests[0].body.tools.some(t => t.function.name === 'propose_edits') && !document.querySelector('.plugin-preview')?.textContent.includes('确认应用')`)) throw new Error('Chat obtained write capabilities');
+  checks.push('QuickJS Chat rejects forged writes at SDK and host boundaries');
+  await set('[data-field="prompt"]', '切换侧栏草稿');
+  await evaluate(`document.querySelector('.explorer-activity[aria-label="资源管理器"]').click()`);
+  await until(`document.getElementById('plugin-panel').hidden && document.querySelector('.file-sidebar').dataset.panel === 'files'`, 'Explorer did not replace the plugin view');
+  if (!await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').getAttribute('aria-pressed') === 'false'`)) throw new Error('Plugin stayed highlighted in explorer view');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
+  await until(`!document.getElementById('plugin-panel').hidden && document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').getAttribute('aria-pressed') === 'true'`, 'Plugin did not reopen');
+  if (!await evaluate(`document.querySelector('[data-field="prompt"]').value === '切换侧栏草稿' && document.querySelector('.plugin-node-timeline').textContent.includes('只读回答') && !document.querySelector('#workspace-sidebar-panel')`)) throw new Error('Sidebar switch lost draft or displays duplicate panels');
+  await evaluate(`[...document.querySelectorAll('.tabs-row > button')].find(button=>button.textContent==='文件').click()`);
+  await until(`document.querySelector('.file-sidebar').hidden`, 'Backstage did not hide shared sidebar');
+  await evaluate(`[...document.querySelectorAll('.tabs-row > button')].find(button=>button.textContent==='开始').click()`);
+  await until(`!document.querySelector('.file-sidebar').hidden && !!document.querySelector('.ProseMirror') && !document.getElementById('plugin-panel').hidden`, 'Shared sidebar did not survive backstage');
+  if (!await evaluate(`document.querySelector('.plugin-node-timeline').textContent.includes('只读回答') && document.getElementById('plugin-panel').dataset.runtime === 'active'`)) throw new Error('Backstage destroyed plugin session');
+  checks.push('file/plugin views are exclusive; drafts and active sessions survive navigation and backstage');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false }, sessionId);
+  await evaluate(`document.querySelector('.plugin-node-timeline').scrollTop=0`);
+  const conversationShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
+  writeFileSync(join(output, 'agent-conversation.png'), Buffer.from(conversationShot.data, 'base64'));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+  if (!await evaluate(`(() => { const box=document.querySelector('.plugin-node-composer').getBoundingClientRect(), row=document.querySelector('.plugin-node-composer > .plugin-node-row').getBoundingClientRect(); return box.height<=125 && row.height<=34 && !document.querySelector('.plugin-node-composer select') && document.querySelector('.word-shell').classList.contains('theme-dark') && getComputedStyle(document.getElementById('plugin-panel')).colorScheme==='dark'; })()`)) throw new Error('Composer is oversized or native light controls leak into dark theme');
+  await evaluate(`window.InfinitePluginNative = async () => { throw new Error('模型响应超时，请重试或缩小任务范围'); }`);
+  await set('[data-field="prompt"]', '超时回归'); await click('发送');
+  await until(`!!document.querySelector('.plugin-node-notice[role="alert"]') && document.getElementById('plugin-panel').dataset.runtime==='active' && !document.querySelector('.plugin-stop:not([hidden])')`, 'Timeout did not leave a recoverable inline error');
+  if (!await evaluate(`document.querySelectorAll('.plugin-node-notice').length===1 && document.querySelector('.plugin-status').hidden && !document.querySelector('.plugin-node-details[open]') && document.querySelector('.plugin-node-composer').getBoundingClientRect().height<=125`)) throw new Error('Timeout duplicated messages, expanded logs or displaced composer');
+  const errorShot=await send('Page.captureScreenshot',{format:'png'},sessionId);
+  writeFileSync(join(output,'agent-dark-error.png'),Buffer.from(errorShot.data,'base64'));
+  await set('[data-field="prompt"]', '重试时保留的下一条草稿');
+  await evaluate(`window.InfinitePluginNative=async()=>({choices:[{message:{content:'重试已恢复'}}]})`);
+  await click('重试');
+  await until(`document.querySelector('.plugin-node-timeline').textContent.includes('重试已恢复') && !document.querySelector('.plugin-node-notice')`, 'Retry did not recover');
+  if (!await evaluate(`document.querySelector('[data-field="prompt"]').value==='重试时保留的下一条草稿'`)) throw new Error('Retry erased the next draft');
+  checks.push('dark plum: compact composer, themed menus, one inline timeout, retry preserves next draft');
+  await evaluate(`(() => {
+    window.pluginCancelled=false; window.pluginWaiting=false;
+    window.InfinitePluginNative = (request, signal) => new Promise((resolve,reject) => {
+      window.pluginWaiting=true; window.pluginLateReply=resolve;
+      signal.addEventListener('abort', () => { window.pluginCancelled=true; reject(new Error('已停止请求')); }, {once:true});
+    });
+  })()`);
+  await set('[data-field="prompt"]', '停止回归'); await click('发送');
+  await until(`window.pluginWaiting && document.querySelector('.plugin-node-timeline').textContent.includes('停止回归') && !!document.querySelector('.plugin-node-activity[data-status="running"]')`, 'User turn or progress missing while request is pending');
+  await set('[data-field="prompt"]', '下一条草稿');
+  await click('停止任务');
+  await until(`window.pluginCancelled && document.querySelector('.plugin-node-timeline').textContent.includes('任务已停止。') && !document.querySelector('.plugin-panel-content').inert`, 'Stop did not abort and restore a usable conversation');
+  if (!await evaluate(`document.querySelector('[data-field="prompt"]').value === '下一条草稿'`)) throw new Error('Stop discarded the next draft');
+  await evaluate(`window.pluginLateReply({choices:[{message:{content:'迟到的响应'}}]})`);
+  if (!await evaluate(`!document.querySelector('.plugin-node-timeline').textContent.includes('迟到的响应')`)) throw new Error('Late stopped response reached the conversation');
+  checks.push('pending turn and tool progress visible, stop cancels network, preserves draft and rejects late results');
+  await set('[data-field="prompt"]', '保留的输入草稿');
+  await evaluate(`document.querySelector('[data-field="prompt"]').focus()`);
+  await evaluate(`document.querySelector('.plugin-mode-bar > summary').click()`);
+  await click('Agent · 可修改');
+  await until(`document.querySelector('.plugin-mode-bar button[aria-pressed="true"]')?.textContent === 'Agent · 可修改' && document.getElementById('plugin-panel').dataset.runtime === 'active'`, 'Agent mode did not restart isolated runtime');
+  if (!await evaluate(`document.querySelector('.plugin-node-timeline').textContent.includes('只读回答') && document.querySelector('[data-field="prompt"]').value === '保留的输入草稿'`)) throw new Error('Changing mode discarded conversation or draft');
+  checks.push('pinned composer, Enter/Shift+Enter/IME handling, mode changes preserve conversation and draft');
+  await setupProvider('请审阅修改'); await set('[data-field="prompt"]', '精简两段'); await click('发送');
+  await until(`document.querySelector('.plugin-preview')?.textContent.includes('确认应用全部修改') && ![...document.querySelectorAll('.plugin-preview button')].find(button => button.textContent === '确认应用全部修改').disabled`, 'Host review not produced');
+  if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('alpha\n\nbeta')}`)) throw new Error('Plugin wrote before host approval');
+  await until(`!document.querySelector('.plugin-stop:not([hidden])') && document.querySelector('.plugin-review-card').parentNode.classList.contains('plugin-node-changes') && document.querySelector('.plugin-review-card').parentNode.previousElementSibling.textContent.includes('请审阅修改')`, 'Review is not anchored after its own reply');
+  if (!await evaluate(`(() => { const composer=document.querySelector('.plugin-node-composer').getBoundingClientRect(),panel=document.getElementById('plugin-panel').getBoundingClientRect(); return composer.bottom < panel.bottom && composer.top > panel.top && window.pluginRequests[0].url === 'https://provider.example/v1/chat/completions'; })()`)) throw new Error('Composer escaped the sidebar or connection was not applied');
+  await evaluate(`document.querySelector('.plugin-preview').scrollIntoView({block:'nearest'})`);
+  const previewShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
+  writeFileSync(join(output, 'isolated-agent-review.png'), Buffer.from(previewShot.data, 'base64'));
+  await evaluate(`(() => { window.pluginHistoryResults=[]; const original=window.InfiniteWysiwygEditor.command; window.InfiniteWysiwygEditor.command=function(...args){const result=original.apply(this,args); window.pluginHistoryResults.push({args,result});return result;}; })()`);
+  await evaluate(`document.querySelector('.plugin-diff').open=true; document.querySelector('.plugin-diff [data-view="split"]').click()`);
+  if (!await evaluate(`!!document.querySelector('.ie-diff-body[data-view="split"] .ie-before') && !!document.querySelector('.ie-diff-body[data-view="split"] .ie-after')`)) throw new Error('Split diff view missing');
+  await evaluate(`document.querySelector('.plugin-diff [data-view="after"]').click()`);
+  await click('确认应用全部修改');
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('ALPHA\n\nBETA')} && document.querySelector('.ProseMirror').textContent === 'ALPHABETA'`, 'AI transaction not synchronized');
+  await until(`!!document.querySelector('.ProseMirror .editor-change-add') && window.InfiniteChanges?.list().at(-1)?.status==='applied'`, 'Editor-owned rich change markers missing');
+  await click('正文查看');
+  await until(`!!document.querySelector('.editor-changes-inspector:not([hidden]) .ie-diff-remove') && !!document.querySelector('.editor-changes-inspector .ie-diff-add')`, 'Native document diff not opened from the conversation');
+  await evaluate(`document.querySelector('.editor-changes-inspector [data-view="split"]').click()`);
+  if (!await evaluate(`!!document.querySelector('.editor-changes-inspector .ie-diff-body[data-view="split"]') && window.InfiniteMarkdownEditor.getValue()===${JSON.stringify('ALPHA\n\nBETA')}`)) throw new Error('Native comparison changed document content');
+  const nativeShot=await send('Page.captureScreenshot',{format:'png'},sessionId);
+  writeFileSync(join(output,'editor-owned-changes.png'),Buffer.from(nativeShot.data,'base64'));
+  await evaluate(`[...document.querySelectorAll('.editor-changes-inspector header button')].find(button=>button.textContent==='×').click()`);
+  await evaluate(`document.getElementById('title-undo').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('alpha\n\nbeta')} && document.querySelector('.ProseMirror').textContent === 'alphabeta'`, 'AI undo failed');
+  await until(`window.InfiniteMarkdownEditor.historyStatus().redo && window.InfiniteMarkdownEditor.getScheduler().editRevision===window.InfiniteMarkdownEditor.getRevision()`, 'Undo did not settle before redo');
+  await pause(300); await evaluate(`document.getElementById('title-redo').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('ALPHA\n\nBETA')} && document.querySelector('.ProseMirror').textContent === 'ALPHABETA'`, 'AI redo failed');
+  if (!await evaluate(`!!document.querySelector('.plugin-review-card') && document.querySelector('.plugin-diff [data-view="after"]').getAttribute('aria-selected')==='true' && document.querySelector('.plugin-review-heading').textContent.includes('已应用')`)) throw new Error('Applied review or its selected view disappeared');
+  checks.push('host-owned file review: split/before/after tabs persist after apply; atomic rich undo and redo');
+  await evaluate(`[...document.querySelectorAll('.status-right button')].find(button=>button.textContent.startsWith('Markdown')).click()`);
+  await until(`!!document.querySelector('.cm-editor .editor-change-add')`, 'Editor changes did not survive switching to Markdown');
+  await evaluate(`document.querySelector('.cm-editor .editor-change-marker').click()`);
+  await until(`!!document.querySelector('.editor-changes-inspector:not([hidden])')`, 'Source change marker did not open native comparison');
+  await evaluate(`window.InfiniteChanges.hide(); [...document.querySelectorAll('.status-right button')].find(button=>button.textContent==='所见即所得').click()`);
+  await until(`!!document.querySelector('.ProseMirror .editor-change-add') && document.querySelector('.ProseMirror').textContent==='ALPHABETA'`, 'Rich changes did not survive switching back');
+  checks.push('editor core: rich/source markers, native diff, conversation anchors and mode switches share one change record');
+  if (!await evaluate(`Object.values(localStorage).every(value => !value.includes('browser-test-secret') && !value.includes('精简两段'))`)) throw new Error('Host persisted key or conversation');
+  checks.push('credentials and conversations stay out of package/settings storage');
+  await evaluate(`(() => {
+    const native=async()=>({}); window.pluginStreamAborted=false;
+    native.stream=async function*(request,signal){
+      const encode=value=>new TextEncoder().encode('data: '+JSON.stringify(value)+'\\n\\n');
+      signal.addEventListener('abort',()=>{window.pluginStreamAborted=true;},{once:true});
+      yield encode({choices:[{index:0,delta:{content:'流式小说草稿：'},finish_reason:null}]});
+      await new Promise(resolve=>{window.pluginTickStream=resolve;});
+      yield encode({choices:[{index:0,delta:{content:'仍在生成…',reasoning_summary:'正在整理章节，接下来生成正文。'},finish_reason:null}]});
+      await new Promise(resolve=>{window.pluginContinueStream=resolve;});
+      yield encode({choices:[{index:0,delta:{content:'第一章\\n\\n完整的故事。'},finish_reason:'stop'}]});
+      yield new TextEncoder().encode('data: [DONE]\\n\\n');
+    }; window.InfinitePluginNative=native;
+  })()`);
+  await set('[data-field="prompt"]','测试逐步生成'); await click('发送');
+  await until(`document.querySelector('.plugin-node-timeline').textContent.includes('流式小说草稿：') && !!document.querySelector('.plugin-stop:not([hidden])')`, 'Partial response did not appear before stream completion');
+  if (!await evaluate(`(() => { const old=document.querySelector('.plugin-review-card'), next=[...document.querySelectorAll('.plugin-node-message[data-role="user"]')].find(node=>node.textContent.includes('测试逐步生成')); return old.parentNode.classList.contains('plugin-node-changes') && !!(old.compareDocumentPosition(next)&Node.DOCUMENT_POSITION_FOLLOWING); })()`)) throw new Error('An earlier change card moved below the next turn');
+  if (!await evaluate(`!document.querySelector('.plugin-node-details').open`)) throw new Error('Execution must start collapsed');
+  await evaluate(`(() => { window.liveInput=document.querySelector('[data-field="prompt"]'); window.liveStop=document.querySelector('.plugin-stop'); window.liveExecution=document.querySelector('.plugin-node-details'); window.liveExecution.querySelector('summary').click(); })()`);
+  await set('[data-field="prompt"]', '排队的后续消息');
+  await evaluate(`document.querySelector('[data-action="send"]').click()`);
+  await until(`document.querySelector('.plugin-node-timeline').textContent.includes('待发送 · 1') && !document.querySelector('[data-field="prompt"]').value`, 'Composer cannot queue a message while streaming');
+  if (!await evaluate(`window.liveInput===document.querySelector('[data-field="prompt"]') && window.liveStop===document.querySelector('.plugin-stop') && window.liveExecution===document.querySelector('.plugin-node-details') && window.liveExecution.open`)) throw new Error('Queue update replaced live controls or disclosure');
+  const disclosure = await evaluate(`(() => { const summary=window.liveExecution.querySelector('summary'); summary.scrollIntoView({block:'center'}); const box=summary.getBoundingClientRect(); return {x:box.x+15,y:box.y+box.height/2}; })()`);
+  await send('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...disclosure},sessionId);
+  await pause(120); // Cross the plugin's 100 ms preview throttle deterministically.
+  await evaluate(`window.pluginTickStream()`);
+  await until(`document.querySelector('.plugin-node-timeline').textContent.includes('仍在生成')`, 'Stream tick was not delivered');
+  await send('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...disclosure},sessionId);
+  if (!await evaluate(`!window.liveExecution.open && window.liveInput===document.querySelector('[data-field="prompt"]')`)) throw new Error('Real click was lost between stream chunks');
+  await click('清空待发送');
+  await set('[data-field="prompt"]', '尚未发送的中文草稿');
+  await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))`);
+  await evaluate(`window.pluginContinueStream()`);
+  await pause(100);
+  if (!await evaluate(`window.liveInput===document.querySelector('[data-field="prompt"]') && window.liveInput.value==='尚未发送的中文草稿'`)) throw new Error('Streaming interrupted Chinese composition');
+  await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))`);
+  await until(`document.querySelector('.plugin-node-timeline').textContent.includes('完整的故事。') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Stream did not finish cleanly');
+  checks.push('streaming: live controls, queued follow-up, real mouse click across chunks, Chinese composition, collapsed thinking summaries');
+  await evaluate(`(() => {
+    window.resourceCalls=0;
+    window.InfinitePluginNative=async request=>{
+      if(++window.resourceCalls===1) return {choices:[{message:{role:'assistant',tool_calls:[{id:'image-proposal',type:'function',function:{name:'propose_edits',arguments:JSON.stringify({summary:'在文档末尾插入图片',edits:[{before:'',after:'\\n\\n![示例](https://images.example.invalid/test.png)',at:null}]})}}]}}]};
+      return {choices:[{message:{content:'图片建议已生成，请审阅并允许本次资源。'}}]};
+    };
+  })()`);
+  await set('[data-field="prompt"]', '插入图片'); await click('发送');
+  await until(`!!document.querySelector('.plugin-resource-review input') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Image insertion was rejected instead of requesting approval');
+  if (!await evaluate(`document.querySelector('.plugin-resource-review').textContent.includes('https://images.example.invalid/test.png') && [...document.querySelectorAll('.plugin-review-actions button')].some(button=>button.disabled) && !document.querySelector('.plugin-preview img') && !window.InfiniteMarkdownEditor.getValue().includes('![示例]')`)) throw new Error('Resource was active before approval');
+  await evaluate(`document.querySelector('.plugin-resource-review input').click()`);
+  await click('确认应用全部修改');
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('![示例]') && !document.querySelector('.plugin-resource-review input')`, 'User-approved image insertion failed');
+  await evaluate(`document.getElementById('title-undo').click()`);
+  await until(`!window.InfiniteMarkdownEditor.getValue().includes('![示例]')`, 'Image insertion was not undoable');
+  checks.push('image insertion: passive URL review, explicit resource grant, source application and undo');
+  writeFileSync(join(output, 'reference.md'), '# 附件参考\n\n附件中的专属上下文。');
+  writeFileSync(join(output, 'reference.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG1sAAAAASUVORK5CYII=', 'base64'));
+  await evaluate(`(() => {
+    window.contextRequests=[];
+    window.InfinitePluginNative=async request=>{
+      window.contextRequests.push(request);
+      if(window.contextRequests.length===1) return {choices:[{message:{tool_calls:[{id:'auto-insert',type:'function',function:{name:'propose_edits',arguments:JSON.stringify({summary:'根据附件插入正文',edits:[{before:'',after:'附件批准测试\\n\\n',at:0}]})}}]}}]};
+      return {choices:[{message:{content:'附件已读取，修改已自动应用。\\n\\n图片是一张编辑器截图，内容是**“苏格拉底会死”的逻辑推导**：\\n\\n### 逻辑链\\n\\n这是**结论：**从普遍规律出发。'}}]};
+    };
+  })()`);
+  if (!await evaluate(`document.querySelectorAll('.plugin-node-composer .plugin-attachment-menu').length===1 && document.querySelectorAll('.plugin-node-composer .plugin-approval-menu').length===1`)) throw new Error('Composer add/approval entries missing or duplicated after mode changes');
+  await evaluate(`document.querySelector('.plugin-attachment-menu > summary').click()`);
+  const { root: contextRoot } = await send('DOM.getDocument', {}, sessionId);
+  const { nodeId: contextUpload } = await send('DOM.querySelector', { nodeId: contextRoot.nodeId, selector: '.plugin-attachment-picker' }, sessionId);
+  await send('DOM.setFileInputFiles', { nodeId: contextUpload, files: [join(output, 'reference.md'), join(output, 'reference.png')] }, sessionId);
+  await until(`document.querySelectorAll('.plugin-attachment-chip').length===2`, 'Text/image attachments were not staged');
+  await evaluate(`document.querySelector('.plugin-attachment-menu').open=false; document.querySelector('.plugin-approval-menu > summary').click()`);
+  const contextShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
+  writeFileSync(join(output, 'agent-attachments-approval.png'), Buffer.from(contextShot.data, 'base64'));
+  if (!await evaluate(`window.contextRequests.length===0 && document.querySelector('.plugin-attachment-chip img').src.startsWith('data:image/jpeg')`)) throw new Error('Staging sent context early or image was not normalized');
+  await click('自动批准普通修改'); await set('[data-field="prompt"]', '');
+  if (!await evaluate(`!document.querySelector('[data-action="send"]').disabled`)) throw new Error('Attachment-only message cannot be sent');
+  await click('发送');
+  await until(`window.contextRequests.length===2 && !document.querySelector('.plugin-stop:not([hidden])') && window.InfiniteMarkdownEditor.getValue().startsWith('附件批准测试')`, 'Auto approval did not apply and continue the task');
+  if (!await evaluate(`window.contextRequests[0].body.messages.at(-1).content.some(part=>part.type==='image_url') && window.contextRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('附件中的专属上下文')) && [...document.querySelectorAll('.plugin-review-card')].at(-1).textContent.includes('自动') && !document.querySelector('.plugin-node-notice') && document.querySelectorAll('.plugin-attachment-chip').length===0`)) throw new Error('Submitted attachment payload or automatic approval review was incorrect');
+  await until(`document.querySelector('.plugin-message-image img')?.naturalWidth>0`, 'Sent image thumbnail did not render');
+  if (!await evaluate(`(() => { const message=document.querySelector('.plugin-message-image').closest('.plugin-node-message'); return !message.textContent.includes('附件：') && message.textContent.includes('reference.png') && [...document.querySelectorAll('.plugin-markdown strong')].some(node=>node.textContent==='“苏格拉底会死”的逻辑推导') && [...document.querySelectorAll('.plugin-markdown strong')].some(node=>node.textContent==='结论：'); })()`)) throw new Error('Sent attachment or CJK bold still renders as literal text');
+  await evaluate(`document.querySelector('.plugin-message-image').click()`);
+  await until(`!!document.querySelector('.plugin-attachment-viewer[open] > img') && document.querySelector('.plugin-attachment-viewer > img').naturalWidth>0`, 'Sent image did not open in preview');
+  await evaluate(`document.querySelector('[aria-label="关闭附件预览"]').click()`);
+  await evaluate(`document.querySelector('[aria-label="查看附件 reference.md"]').click()`);
+  if (!await evaluate(`document.querySelector('.plugin-attachment-viewer pre').textContent.includes('附件中的专属上下文')`)) throw new Error('Sent text attachment cannot be inspected');
+  await evaluate(`document.querySelector('[aria-label="关闭附件预览"]').click()`);
+  await evaluate(`document.querySelector('.plugin-message-image').scrollIntoView({block:'start'})`);
+  const sentShot=await send('Page.captureScreenshot',{format:'png'},sessionId);
+  writeFileSync(join(output,'agent-sent-image-markdown.png'),Buffer.from(sentShot.data,'base64'));
+  checks.push('sent image thumbnails and text previews; CJK quotation/punctuation bold renders without raw markers');
+  if (!await evaluate(`(() => { const row=document.querySelector('.plugin-node-composer > .plugin-node-row'); return row.scrollWidth<=row.clientWidth+2; })()`)) throw new Error('Composer toolbar overflows with new controls');
+  await evaluate(`[...document.querySelectorAll('.plugin-review-card')].at(-1).querySelector('[data-revert]').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue()===${JSON.stringify('ALPHA\n\nBETA')} && ![...document.querySelectorAll('.plugin-review-card')].at(-1).querySelector('[data-revert]')`, 'Per-change native revert did not restore the document');
+  await pause(300); await evaluate(`document.getElementById('title-undo').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue().startsWith('附件批准测试')`, 'Per-change revert was not in the unified undo history');
+  await pause(300); await evaluate(`document.getElementById('title-undo').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('ALPHA\n\nBETA')}`, 'Automatically approved insertion is not undoable');
+  await evaluate(`document.querySelector('.plugin-mode-bar > summary').click()`); await click('Chat · 只读');
+  await until(`document.querySelector('.plugin-mode-bar button[aria-pressed="true"]')?.dataset.value==='chat' && document.getElementById('plugin-panel').dataset.runtime==='active'`, 'Chat did not activate');
+  await evaluate(`window.contextRequests=[]; window.InfinitePluginNative=async request=>{window.contextRequests.push(request);return {choices:[{message:{content:'自动批准设置下仍然只读。'}}]};}`);
+  await set('[data-field="prompt"]', '只读模式回归'); await click('发送');
+  await until(`window.contextRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Readonly request did not finish');
+  if (!await evaluate(`!window.contextRequests[0].body.tools.some(tool=>tool.function.name==='propose_edits') && window.InfiniteMarkdownEditor.getValue()===${JSON.stringify('ALPHA\n\nBETA')} && document.querySelector('.plugin-approval-menu summary').textContent.includes('自动批准')`)) throw new Error('Automatic approval bypassed Chat readonly mode');
+  checks.push('composer + attaches real text/image files only on send; automatic approval continues, retains diff/undo, and Chat stays readonly');
+  await evaluate(`document.querySelector('button[aria-label="新会话"]').click()`);
+  await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('一起完成这篇文档') && !document.querySelector('.plugin-node-message')`, 'New conversation did not clear the transcript');
+  await evaluate(`document.getElementById('open-plugins').click()`);
+  await cardClick('infinite.ai', '禁用');
+  await until(`!document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]') && !!document.getElementById('open-plugins') && document.querySelector('.file-sidebar').dataset.panel === 'extensions'`, 'Disabling did not remove activity while retaining manager');
+  checks.push('disable removes plugin icon immediately and leaves fixed manager available');
+  await cardClick('infinite.ai', '卸载');
+  await until(`!document.querySelector('.plugin-card[data-plugin="infinite.ai"]') && !document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`, 'AI contributions survived uninstall');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="example.document-tools"]').click()`);
+  await until(`!!document.querySelector('.plugin-extension-content button')`, 'Non-AI plugin did not activate');
+  await chooseScope('document');
+  await until(`!![...document.querySelectorAll('.plugin-extension-content button')].find(button => button.textContent === '统计与大纲') && document.getElementById('plugin-panel').dataset.runtime === 'active'`, 'Non-AI UI missing');
+  await click('统计与大纲');
+  await until(`document.querySelector('.plugin-extension-content')?.textContent.includes('字符：11')`, 'Non-AI SDK command did not read document');
+  checks.push('non-AI plugin works after AI package is fully uninstalled');
+  await send('Page.reload', {}, sessionId);
+  await until(`document.getElementById('plugin-panel')?.dataset.mounted === 'true'`, 'Host reload failed');
+  await evaluate(`document.getElementById('open-plugins').click()`);
+  await until(`document.querySelectorAll('.plugin-card').length === 1`, 'Uninstalled catalog package was reinstalled');
+  if (!await evaluate(`!!document.querySelector('.plugin-card[data-plugin="example.document-tools"]') && !document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`)) throw new Error('Host still depends on AI package');
+  checks.push('AI uninstall persists across app reload; editor and manager remain available');
+  if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+  console.log(JSON.stringify({ ok: true, checks, output }));
+} finally { browser.kill(); server.close(); }

@@ -1,5 +1,13 @@
 # Development
 
+## Plugins and AI assistant
+
+Use **插件管理** in the left activity bar to install, enable, configure or uninstall independent plugins. Enabled plugins have their own activity icons; disabling removes them. Enable
+the optional Agent package and grant its capabilities, then open
+**AI 助手** to configure an HTTPS provider and a tool-capable text model. Chat is
+read-only; Agent proposes reviewed, undoable document edits. See the
+[plugin guide](web/plugins/README.md) and [independent plugin sources](plugins/README.md).
+
 ## User settings
 
 Desktop preferences are stored in a user-editable `settings.toml`:
