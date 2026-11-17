@@ -208,13 +208,16 @@ fn TableInsertGroup(on_action: EventHandler<String>) -> Element {
         div { class: "ribbon-group table-insert-group", role: "group", aria_label: "插入表格",
             div { class: "group-main table-insert-main",
                 button {
-                    class: "ribbon-large table-insert-button", r#type: "button",
+                    class: "ribbon-small table-insert-button", r#type: "button",
                     title: "展开网格插入表格", aria_haspopup: "dialog",
                     "data-table-picker": "true",
                     onmousedown: move |event| event.prevent_default(),
                     onclick: move |_| on_action.call("table_picker".into()),
-                    {command_icon("table")}
-                    "表格 ▾"
+                    span { class: "ribbon-command-icon", aria_hidden: "true",
+                        {command_icon("table")}
+                    }
+                    "表格"
+                    span { aria_hidden: "true", "▾" }
                 }
             }
             div { class: "group-title", "表格" }
