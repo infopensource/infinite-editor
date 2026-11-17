@@ -1,5 +1,6 @@
 use markdown::mdast::Node;
 
+use super::table_alignment::render_cell_alignment;
 use super::word_count::WordCounter;
 use super::InfiniteAstDocument;
 
@@ -33,7 +34,9 @@ impl ParserGateway {
 
     pub fn render_html(&self, source: &str) -> Result<String, ParseError> {
         markdown::to_html_with_options(source, &math_options())
-            .map(|html| render_paragraph_metadata(&render_explicit_line_breaks(&html)))
+            .map(|html| {
+                render_cell_alignment(&render_paragraph_metadata(&render_explicit_line_breaks(&html)))
+            })
             .map_err(|error| ParseError {
                 message: error.to_string(),
             })

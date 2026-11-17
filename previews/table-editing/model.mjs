@@ -143,10 +143,26 @@ export function resizeColumns(table, boundary, delta) {
   table.widths[boundary + 1] = second - actual;
 }
 
+export function moveTable(doc, id, placement, beforeId = null) {
+  const item = doc.tables.find(table => table.id === id);
+  if (!item || !['intro', 'plan', 'notes'].includes(placement) || beforeId === id) return false;
+  const others = doc.tables.filter(table => table.id !== id);
+  if (beforeId && !others.some(table => table.id === beforeId && (table.placement || 'plan') === placement)) return false;
+  const group = others.filter(table => (table.placement || 'plan') === placement);
+  const before = beforeId ? others.findIndex(table => table.id === beforeId) : group.length ? others.indexOf(group.at(-1)) + 1 : others.length;
+  others.splice(before, 0, item);
+  if ((item.placement || 'plan') === placement && others.every((table, index) => table.id === doc.tables[index].id)) return false;
+  item.placement = placement;
+  const order = { intro: 0, plan: 1, notes: 2 };
+  doc.tables = others.sort((a, b) => order[a.placement || 'plan'] - order[b.placement || 'plan']);
+  return true;
+}
+
 export function validateDocument(doc) {
   if (doc?.version !== 1 || !Array.isArray(doc.tables) || doc.tables.length > 30) return false;
   try {
     for (const table of doc.tables) {
+      if (table.placement && !['intro', 'plan', 'notes'].includes(table.placement)) return false;
       if (!Number.isInteger(table.rows) || table.rows < 1 || table.rows > 100 || !Number.isInteger(table.cols) || table.cols < 1 || table.cols > 20) return false;
       if (table.widths.length !== table.cols || table.widths.some(width => !Number.isFinite(width) || width <= 0) || Math.abs(table.widths.reduce((a, b) => a + b, 0) - 100) > 0.01) return false;
       if (table.cells.some(item => !Number.isInteger(item.r) || !Number.isInteger(item.c) || !Number.isInteger(item.rs) || !Number.isInteger(item.cs) || item.r < 0 || item.c < 0 || item.rs < 1 || item.cs < 1 || typeof item.text !== 'string')) return false;

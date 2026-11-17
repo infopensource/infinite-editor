@@ -12,6 +12,8 @@ const alignmentAttrs = (node) => {
 };
 const readIndent = (element) => Math.max(0, Number.parseInt(element.dataset.indent, 10) || 0);
 const readAlignment = (element) => ["left", "center", "right", "justify"].includes(element.style.textAlign) ? element.style.textAlign : null;
+const readCellAlignment = element => readAlignment(element)
+  ?? (["left", "center", "right", "justify"].includes(element.getAttribute("align")) ? element.getAttribute("align") : null);
 
 const blockDom = (tag) => [tag, 0];
 
@@ -206,15 +208,15 @@ const baseSchema = new Schema({
       attrs: { align: { default: null } },
       content: "inline*",
       isolating: true,
-      parseDOM: [{ tag: "th" }],
-      toDOM: (node) => ["th", node.attrs.align ? { style: `text-align:${node.attrs.align}` } : {}, 0],
+      parseDOM: [{ tag: "th", getAttrs: element => ({ align: readCellAlignment(element) }) }],
+      toDOM: (node) => ["th", node.attrs.align ? { style: `text-align:${node.attrs.align};text-align-last:auto` } : {}, 0],
     },
     table_cell: {
       attrs: { align: { default: null } },
       content: "inline*",
       isolating: true,
-      parseDOM: [{ tag: "td" }],
-      toDOM: (node) => ["td", node.attrs.align ? { style: `text-align:${node.attrs.align}` } : {}, 0],
+      parseDOM: [{ tag: "td", getAttrs: element => ({ align: readCellAlignment(element) }) }],
+      toDOM: (node) => ["td", node.attrs.align ? { style: `text-align:${node.attrs.align};text-align-last:auto` } : {}, 0],
     },
     opaque_block: {
       group: "block",

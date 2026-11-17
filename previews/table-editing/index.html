@@ -28,7 +28,7 @@
       <div class="outline-heading">文档导航 <span>⌘</span></div>
       <a href="#paper" class="outline-item active">课程论文写作计划</a>
       <a href="#table-container" class="outline-item">章节与写作安排</a>
-      <div class="outline-note"><span class="note-icon">▦</span><strong>直接在表格里操作</strong><p>边缘选行列，角标选多格。<br>文字区域照常输入和选择。</p></div>
+      <div class="outline-note"><span class="note-icon">▦</span><strong>直接在表格里操作</strong><p>Shift 连续选，Ctrl 逐格选。<br>左上手柄点击全选，长按移动。</p></div>
     </aside>
     <section class="canvas" aria-label="文档工作区">
       <div class="paper-wrap"><div class="ruler" aria-hidden="true"><span>0</span><span>2</span><span>4</span><span>6</span><span>8</span><span>10</span><span>12</span><span>14</span><span>16</span></div>
@@ -37,11 +37,13 @@
           <h1>课程论文写作计划</h1>
           <p class="lead">从一个清晰的问题开始，逐步搭建论证。</p>
           <div class="document-info"><span><b>课程</b> Contemporary Theories of Crime</span><span><b>提交</b> 期末论文</span></div>
+          <div id="before-section-tables" class="table-container" data-placement="intro" aria-label="章节标题前的表格"></div>
           <h2>章节与写作安排</h2>
           <p class="body-copy">整理每个章节的核心问题、使用的材料和当前进度。点击单元格即可修改。</p>
-          <div id="table-container"></div>
+          <div id="table-container" class="table-container" data-placement="plan" aria-label="写作安排表格"></div>
           <button id="document-add" class="document-add" aria-haspopup="dialog">＋ 插入一张表格</button>
           <div class="paper-footer"><span>写作提示</span><p>每一节围绕一个主张展开。材料与论据应当支持分析，而不只是重复描述。</p></div>
+          <div id="after-notes-tables" class="table-container" data-placement="notes" aria-label="写作提示后的表格"></div>
         </article>
         <div class="below-paper">此页用于试用表格交互 · 修改仅保存在此浏览器</div>
       </div>
@@ -49,7 +51,7 @@
     <aside class="inspector" aria-label="表格属性">
       <div class="inspector-title">表格属性 <span>▦</span></div>
       <div id="inspector-content"></div>
-      <div class="inspector-tips"><strong>试一试</strong><ol><li>点击表格左侧或上方的选择柄。</li><li>从单元格左上角的小方块拖选多格。</li><li>拖动列分隔线，调整宽度。</li><li>右键选择插入、删除或合并。</li><li>按 Ctrl+Z 撤销刚才的操作。</li></ol><p>本预览包含合并拆分与本地保存；正式编辑器的文件格式、导出与跨页编辑尚未接入。</p></div>
+      <div class="inspector-tips"><strong>试一试</strong><ol><li>点击左上手柄全选；长按后拖动整表。</li><li>Shift 点击选择矩形区域，Ctrl 点击逐格添加或取消选择。</li><li>拖动列分隔线，调整宽度。</li><li>右键选择插入、删除或合并。</li><li>按 Ctrl+Z 撤销刚才的操作。</li></ol><p>本预览包含合并拆分与本地保存；正式编辑器的文件格式、导出与跨页编辑尚未接入。</p></div>
     </aside>
   </main>
   <footer class="statusbar"><span id="selection-status">尚未选择表格</span><span id="dimensions-status"></span><span class="status-right">本地预览 <i></i> 100%</span></footer>

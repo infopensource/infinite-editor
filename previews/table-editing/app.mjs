@@ -1,4 +1,5 @@
-import { clone, sampleDocument, createTable, grid, normalizeRange, selectedCells, insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns, validateDocument } from './model.mjs';
+import { clone, sampleDocument, createTable, grid, normalizeRange, selectedCells, insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns, moveTable, validateDocument } from './model.mjs';
+import { boundsOf, toggleCell, isRectangle, selectedAxis } from './selection.mjs';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -9,10 +10,12 @@ try { const saved = JSON.parse(localStorage.getItem(storageKey)); if (validateDo
 let activeId = doc.tables[0]?.id ?? null;
 let selection = { r0: 1, r1: 1, c0: 0, c1: 0 }, selectionKind = 'caret', anchor = { r: 1, c: 0 };
 let tab = 'home', editingBefore = null, saveTimer, toastTimer, drag = null, selectionDrag = null;
+let explicitSelection = null, tableHold = null, tableDrag = null, suppressHandleClick = false;
 const past = [], future = [];
 const table = () => doc.tables.find(item => item.id === activeId);
 const range = () => selection;
-const chosen = () => table() ? selectedCells(table(), range()) : [];
+const chosen = () => table() ? (explicitSelection ? table().cells.filter(item => explicitSelection.has(item.id)) : selectedCells(table(), range())) : [];
+const canMerge = () => table() && chosen().length > 1 && isRectangle(table(), chosen(), range());
 const point = item => ({ r: item.r, c: item.c });
 const labels = { left: '左对齐', center: '居中', right: '右对齐' };
 
@@ -53,6 +56,10 @@ function transaction(change, message) {
 function clampSelection() {
   if (!table()) activeId = doc.tables[0]?.id ?? null;
   if (table()) {
+    if (explicitSelection) {
+      explicitSelection = new Set(table().cells.filter(item => explicitSelection.has(item.id)).map(item => item.id));
+      selection = boundsOf(table(), chosen());
+    }
     selection = normalizeRange(table(), { r: selection.r0, c: selection.c0 }, { r: selection.r1, c: selection.c1 });
     anchor = { r: selection.r0, c: selection.c0 };
   }
@@ -60,18 +67,28 @@ function clampSelection() {
 
 function selectionLabel() {
   if (!table()) return '尚未选择表格';
+  if (!chosen().length) return '未选择单元格';
   const { r0, r1, c0, c1 } = range();
   if (selectionKind === 'table') return '已选择整张表格';
   if (selectionKind === 'row') return r0 === r1 ? `已选择第 ${r0 + 1} 行` : `已选择第 ${r0 + 1}–${r1 + 1} 行`;
   if (selectionKind === 'column') return c0 === c1 ? `已选择第 ${c0 + 1} 列` : `已选择第 ${c0 + 1}–${c1 + 1} 列`;
   if (selectionKind === 'caret') return `第 ${r0 + 1} 行，第 ${c0 + 1} 列`;
-  return `已选择 ${chosen().length} 个单元格`;
+  return `已选择 ${chosen().length} 个单元格${explicitSelection && !isRectangle(table(), chosen(), range()) ? '（不连续）' : ''}`;
 }
 
 function setSelection(id, a, b = a, kind = 'cells', retainAnchor = false) {
-  flushEdit(); activeId = id;
+  flushEdit(); activeId = id; explicitSelection = null;
   selection = normalizeRange(table(), a, b); selectionKind = kind;
   if (!retainAnchor) anchor = a;
+  paintSelection(); renderRibbon(); renderInspector(); updateStatus();
+}
+
+function toggleSelection(id, item) {
+  flushEdit();
+  const previous = activeId === id ? chosen().map(item => item.id) : [];
+  activeId = id; explicitSelection = toggleCell(previous, item.id);
+  selection = boundsOf(table(), chosen()); selectionKind = 'cells'; anchor = point(item);
+  document.activeElement?.closest('.cell-content')?.blur(); window.getSelection().removeAllRanges();
   paintSelection(); renderRibbon(); renderInspector(); updateStatus();
 }
 
@@ -81,9 +98,9 @@ function button(action, text, icon = '', large = false, disabled = false, presse
 const group = (name, controls) => `<div class="ribbon-group"><div class="ribbon-controls">${controls}</div><div class="group-label">${name}</div></div>`;
 
 function renderRibbon() {
-  const off = !table();
+  const off = !table() || !chosen().length;
   const selectionCells = chosen();
-  const selectedRows = range().r1 - range().r0 + 1, selectedCols = range().c1 - range().c0 + 1;
+  const selectedRows = selectedAxis(selectionCells, 'r').length, selectedCols = selectedAxis(selectionCells, 'c').length;
   if (tab === 'home') {
     $('#ribbon').innerHTML = group('字符', button('bold', '加粗', 'B', false, off, selectionCells.length > 0 && selectionCells.every(item => item.bold)))
       + group('单元格对齐', ['left', 'center', 'right'].map((value, i) => button(`align-${value}`, labels[value], ['☰', '≡', '☷'][i], false, off, selectionCells.length > 0 && selectionCells.every(item => item.align === value))).join(''))
@@ -96,7 +113,7 @@ function renderRibbon() {
       + group('', '<div class="ribbon-note">用网格选择尺寸，点击即可插入。<br>大表格可以输入精确行列数，表头由你选择。</div>');
   } else {
     $('#ribbon').innerHTML = group('行与列', `<div class="ribbon-stack">${button('row-before', '上方插入', '↥', false, off)}${button('row-after', '下方插入', '↧', false, off)}${button('col-before', '左侧插入', '↤', false, off)}${button('col-after', '右侧插入', '↦', false, off)}</div>`)
-      + group('合并与拆分', button('merge', '合并单元格', '⊞', true, off || selectionCells.length < 2) + button('split', '拆分单元格', '⊟', true, off || !selectionCells.some(item => item.rs > 1 || item.cs > 1)))
+      + group('合并与拆分', button('merge', '合并单元格', '⊞', true, !canMerge()) + button('split', '拆分单元格', '⊟', true, off || !selectionCells.some(item => item.rs > 1 || item.cs > 1)))
       + group('尺寸', button('distribute', '平均分布列', '↔', true, off))
       + group('删除', `<div class="ribbon-stack">${button('delete-rows', `删除 ${selectedRows} 行`, '−', false, off)}${button('delete-cols', `删除 ${selectedCols} 列`, '−', false, off)}${button('clear', '清空内容', '⌫', false, off)}${button('delete-table', '删除表格', '▧', false, off)}</div>`)
       + group('新建', button('insert-picker', '表格 ▾', '▦', true));
@@ -110,7 +127,7 @@ function renderInspector() {
   const current = table();
   if (!current) { $('#inspector-content').innerHTML = '<p class="inspector-empty">插入一张表格后，在这里调整表格和单元格属性。</p>'; return; }
   const items = chosen();
-  const singleColumn = range().c0 === range().c1;
+  const singleColumn = selectedAxis(items, 'c').length === 1;
   const fill = items[0]?.fill || '#ffffff';
   $('#inspector-content').innerHTML = `<div class="selection-card"><small>当前选区</small><strong>${selectionLabel()}</strong><p>${current.rows} 行 × ${current.cols} 列 · ${current.cells.length} 个单元格</p></div>
     <section class="property-section"><h3>表格</h3>
@@ -126,18 +143,21 @@ function renderInspector() {
 }
 
 function renderTables() {
-  $('#table-container').innerHTML = doc.tables.map((current, index) => {
+  const markup = (current, index) => {
     const slots = grid(current);
     return `<section class="table-shell${current.id === activeId ? ' active' : ''}" data-table="${current.id}" aria-label="表格 ${index + 1}">
-      <div class="table-frame"><button class="table-handle" title="选择整张表格" aria-label="选择整张表格" data-select-table="${current.id}">✥</button>
+      <div class="table-frame"><button class="table-handle" title="点击选择整张表格；长按后拖动移动" aria-label="点击选择整张表格，长按后拖动移动" data-select-table="${current.id}">✥</button>
       <div class="column-handles">${current.widths.map((width, c) => `<button class="col-handle" style="width:${width}%" data-select-col="${c}" aria-label="选择第 ${c + 1} 列">${String.fromCharCode(65 + c)}</button>`).join('')}</div>
       <table class="doc-table ${current.banded ? 'banded' : ''} borders-${current.borders}" aria-label="可编辑表格 ${index + 1}"><colgroup>${current.widths.map(width => `<col style="width:${width}%">`).join('')}</colgroup><tbody>${slots.map((row, r) => `<tr>${row.map((item, c) => {
         if (item.r !== r || item.c !== c) return '';
         const tag = current.header && r === 0 ? 'th' : 'td';
-        return `<${tag} data-cell="${item.id}" data-r="${r}" data-c="${c}" rowspan="${item.rs}" colspan="${item.cs}" style="text-align:${item.align};vertical-align:${item.valign};${item.fill ? `background-color:${escape(item.fill)};` : ''}${item.bold ? 'font-weight:700;' : ''}"><button class="cell-grip" data-grip="${item.id}" aria-label="选择第 ${r + 1} 行第 ${c + 1} 列单元格，按住并拖动可多选" title="拖动选多格；Shift+点击扩展选区"></button><div class="cell-content" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="第 ${r + 1} 行，第 ${c + 1} 列">${escape(item.text)}</div></${tag}>`;
+        return `<${tag} data-cell="${item.id}" data-r="${r}" data-c="${c}" rowspan="${item.rs}" colspan="${item.cs}" style="text-align:${item.align};vertical-align:${item.valign};${item.fill ? `background-color:${escape(item.fill)};` : ''}${item.bold ? 'font-weight:700;' : ''}"><div class="cell-content" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="第 ${r + 1} 行，第 ${c + 1} 列">${escape(item.text)}</div></${tag}>`;
       }).join('')}</tr>`).join('')}</tbody></table>
       <div class="table-overlays"></div></div><div class="table-caption"><span>表格 ${index + 1} · ${current.rows} 行 ${current.cols} 列</span><button data-action="show-table" data-owner="${current.id}">表格工具 ↗</button></div></section>`;
-  }).join('');
+  };
+  for (const container of $$('.table-container')) {
+    container.innerHTML = doc.tables.map((current, index) => (current.placement || 'plan') === container.dataset.placement ? markup(current, index) : '').join('');
+  }
   layoutHandles(); paintSelection();
 }
 
@@ -203,23 +223,27 @@ function action(name, source) {
   if (name === 'undo' || name === 'redo') {
     const from = name === 'undo' ? past : future, to = name === 'undo' ? future : past;
     if (!from.length) return;
-    to.push(clone(doc)); doc = from.pop(); clampSelection(); save(); render(); announce(name === 'undo' ? '已撤销' : '已重做'); return;
+    to.push(clone(doc)); doc = from.pop(); explicitSelection = null; clampSelection(); save(); render(); announce(name === 'undo' ? '已撤销' : '已重做'); return;
   }
-  const current = table(); if (!current) return;
+  const current = table(); if (!current || !chosen().length) return;
   const { r0, r1, c0, c1 } = range();
   if (['row-before', 'row-after'].includes(name)) {
     if (current.rows >= 100) { announce('预览最多支持 100 行'); return; }
     const at = name === 'row-before' ? r0 : r1 + 1;
-    transaction(() => { insertRows(current, at); selection = { r0: at, r1: at, c0: 0, c1: current.cols - 1 }; selectionKind = 'row'; }, '已插入 1 行');
+    transaction(() => { insertRows(current, at); explicitSelection = null; selection = { r0: at, r1: at, c0: 0, c1: current.cols - 1 }; selectionKind = 'row'; }, '已插入 1 行');
   } else if (['col-before', 'col-after'].includes(name)) {
     if (current.cols >= 20) { announce('预览最多支持 20 列'); return; }
     const at = name === 'col-before' ? c0 : c1 + 1;
-    transaction(() => { insertColumns(current, at); selection = { r0: 0, r1: current.rows - 1, c0: at, c1: at }; selectionKind = 'column'; }, '已插入 1 列');
+    transaction(() => { insertColumns(current, at); explicitSelection = null; selection = { r0: 0, r1: current.rows - 1, c0: at, c1: at }; selectionKind = 'column'; }, '已插入 1 列');
   } else if (name === 'delete-rows' || name === 'delete-cols') {
     const rowOperation = name === 'delete-rows';
     transaction(() => {
-      const remains = rowOperation ? deleteRows(current, r0, r1) : deleteColumns(current, c0, c1);
-      if (!remains) { doc.tables = doc.tables.filter(item => item.id !== current.id); activeId = null; }
+      const indices = selectedAxis(chosen(), rowOperation ? 'r' : 'c').reverse();
+      for (const index of indices) {
+        const remains = rowOperation ? deleteRows(current, index) : deleteColumns(current, index);
+        if (!remains) { doc.tables = doc.tables.filter(item => item.id !== current.id); activeId = null; break; }
+      }
+      explicitSelection = null;
       selectionKind = 'cells';
     }, `已删除所选${rowOperation ? '行' : '列'}`);
   } else if (name === 'delete-table') {
@@ -227,11 +251,11 @@ function action(name, source) {
   } else if (name === 'clear') {
     transaction(() => { chosen().forEach(item => { item.text = ''; }); }, '已清空内容，保留表格结构');
   } else if (name === 'merge') {
-    if (chosen().length < 2) return;
-    transaction(() => { mergeCells(current, range()); selectionKind = 'cells'; }, '已合并单元格，原有文字已保留');
+    if (!canMerge()) return;
+    transaction(() => { mergeCells(current, range()); explicitSelection = null; selectionKind = 'cells'; }, '已合并单元格，原有文字已保留');
   } else if (name === 'split') {
     if (!chosen().some(item => item.rs > 1 || item.cs > 1)) return;
-    transaction(() => { splitCells(current, range()); selectionKind = 'cells'; }, '已拆分为单格，文字保留在左上格');
+    transaction(() => { for (const item of [...chosen()]) splitCells(current, normalizeRange(current, point(item))); explicitSelection = null; selectionKind = 'cells'; }, '已拆分为单格，文字保留在左上格');
   } else if (name === 'distribute') {
     transaction(() => { current.widths = Array(current.cols).fill(100 / current.cols); }, '列宽已平均分布');
   } else if (name.startsWith('align-')) {
@@ -270,10 +294,11 @@ function addTable(rows, cols, header) {
   if (doc.tables.length >= 30) { announce('预览最多支持 30 张表格'); return; }
   transaction(() => {
     const created = createTable(rows, cols, header), index = doc.tables.findIndex(item => item.id === activeId);
+    created.placement = table()?.placement || 'plan'; explicitSelection = null;
     doc.tables.splice(index < 0 ? doc.tables.length : index + 1, 0, created);
     activeId = created.id; selection = { r0: 0, r1: 0, c0: 0, c1: 0 }; selectionKind = 'caret';
   }, `已插入 ${cols} 列 ${rows} 行表格`);
-  closeMenus(); focusCell(0, 0); $(`[data-table="${activeId}"]`).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  closeMenus(); focusCell(0, 0); $(`[data-table="${activeId}"]`).scrollIntoView({ block: 'nearest', behavior: 'instant' });
 }
 
 function openContextMenu(event, cellElement) {
@@ -281,13 +306,61 @@ function openContextMenu(event, cellElement) {
   const shell = cellElement.closest('[data-table]');
   const item = doc.tables.find(item => item.id === shell.dataset.table).cells.find(item => item.id === cellElement.dataset.cell);
   if (activeId !== shell.dataset.table || !chosen().some(selected => selected.id === item.id)) setSelection(shell.dataset.table, point(item), point(item), 'cells');
-  const rows = range().r1 - range().r0 + 1, cols = range().c1 - range().c0 + 1;
+  const rows = selectedAxis(chosen(), 'r').length, cols = selectedAxis(chosen(), 'c').length;
   const entry = (name, text, disabled = false, danger = false, hint = '') => `<button role="menuitem" data-action="${name}" ${disabled ? 'disabled' : ''} class="${danger ? 'danger' : ''}">${text}${hint ? `<small>${hint}</small>` : ''}</button>`;
   $('#context-menu').innerHTML = entry('row-before', '在上方插入一行') + entry('row-after', '在下方插入一行') + entry('col-before', '在左侧插入一列') + entry('col-after', '在右侧插入一列') + '<div class="separator"></div>'
-    + entry('merge', '合并所选单元格', chosen().length < 2) + entry('split', '拆分为单格', !chosen().some(item => item.rs > 1 || item.cs > 1)) + '<div class="separator"></div>'
+    + entry('merge', '合并所选单元格', !canMerge()) + entry('split', '拆分为单格', !chosen().some(item => item.rs > 1 || item.cs > 1)) + '<div class="separator"></div>'
     + entry('clear', '清空所选内容', false, false, 'Delete') + entry('delete-rows', `删除所选 ${rows} 行`, false, true) + entry('delete-cols', `删除所选 ${cols} 列`, false, true) + entry('delete-table', '删除整张表格', false, true);
   closeMenus(); positionMenu($('#context-menu'), event.clientX, event.clientY);
   $('#context-menu button:not(:disabled)').focus({ preventScroll: true });
+}
+
+function startTableHold(event, current, handle) {
+  setSelection(current.id, { r: 0, c: 0 }, { r: current.rows - 1, c: current.cols - 1 }, 'table');
+  document.activeElement?.closest('.cell-content')?.blur(); window.getSelection().removeAllRanges();
+  handle.setPointerCapture(event.pointerId);
+  tableHold = { id: current.id, x: event.clientX, y: event.clientY, pointerId: event.pointerId, timer: setTimeout(() => {
+    tableDrag = { id: current.id, destination: null };
+    suppressHandleClick = true; document.body.classList.add('table-moving');
+    $(`[data-table="${current.id}"]`).classList.add('table-lifted');
+    const ghost = document.createElement('div'); ghost.className = 'table-drag-ghost'; ghost.id = 'table-drag-ghost'; ghost.textContent = `▦  移动表格 · ${current.rows} 行 × ${current.cols} 列`;
+    document.body.append(ghost);
+    const marker = document.createElement('div'); marker.id = 'table-drop-marker'; marker.className = 'table-drop-marker'; marker.hidden = true; document.body.append(marker);
+    updateTableDrag(event.clientX, event.clientY); layoutHandles();
+  }, 380) };
+}
+
+function updateTableDrag(x, y) {
+  if (!tableDrag) return;
+  const ghost = $('#table-drag-ghost'); ghost.style.left = `${Math.min(x + 15, innerWidth - 230)}px`; ghost.style.top = `${Math.max(8, y - 30)}px`;
+  const canvas = $('.canvas'), bounds = canvas.getBoundingClientRect(), paper = $('#paper').getBoundingClientRect();
+  if (y < bounds.top + 35) canvas.scrollTop -= 14;
+  else if (y > bounds.bottom - 35) canvas.scrollTop += 14;
+  const marker = $('#table-drop-marker');
+  if (x < paper.left - 25 || x > paper.right + 25 || y < bounds.top || y > bounds.bottom) { tableDrag.destination = null; marker.hidden = true; return; }
+  const candidates = [];
+  for (const container of $$('.table-container')) {
+    const rect = container.getBoundingClientRect();
+    const shells = [...container.querySelectorAll('.table-shell')].filter(shell => shell.dataset.table !== tableDrag.id);
+    for (const shell of shells) candidates.push({ placement: container.dataset.placement, beforeId: shell.dataset.table, top: shell.getBoundingClientRect().top - 12, left: rect.left, width: rect.width });
+    candidates.push({ placement: container.dataset.placement, beforeId: null, top: shells.length ? shells.at(-1).getBoundingClientRect().bottom + 12 : rect.top + rect.height / 2, left: rect.left, width: rect.width });
+  }
+  const closest = candidates.sort((a, b) => Math.abs(y - a.top) - Math.abs(y - b.top))[0];
+  tableDrag.destination = closest; marker.hidden = false;
+  marker.style.left = `${closest.left}px`; marker.style.top = `${closest.top}px`; marker.style.width = `${closest.width}px`;
+}
+
+function finishTableDrag(cancel = false) {
+  if (tableHold) { clearTimeout(tableHold.timer); tableHold = null; }
+  if (!tableDrag) return;
+  const moving = tableDrag; tableDrag = null;
+  document.body.classList.remove('table-moving'); $('#table-drag-ghost')?.remove(); $('#table-drop-marker')?.remove();
+  $$('.table-lifted').forEach(element => element.classList.remove('table-lifted'));
+  // Swallow only the click synthesized by this pointer gesture.
+  setTimeout(() => { suppressHandleClick = false; }, 0);
+  if (!cancel && moving.destination) {
+    transaction(() => { moveTable(doc, moving.id, moving.destination.placement, moving.destination.beforeId); }, '表格已放置 · 可撤销');
+  } else { layoutHandles(); if (cancel) announce('已取消移动'); }
 }
 
 document.addEventListener('pointerdown', event => {
@@ -307,11 +380,14 @@ document.addEventListener('pointerdown', event => {
     drag = { pointerId: event.pointerId, id: current.id, boundary: +resize.dataset.resize, x: event.clientX, before: clone(doc), widths: [...current.widths], width: shell.querySelector('table').getBoundingClientRect().width };
     resize.setPointerCapture(event.pointerId); resize.classList.add('dragging'); document.body.classList.add('resizing');
     const label = document.createElement('div'); label.className = 'resize-label'; label.id = 'resize-label'; document.body.append(label);
-  } else if (target.closest('[data-grip]') || (event.shiftKey && cellElement)) {
+  } else if (cellElement && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    toggleSelection(current.id, current.cells.find(item => item.id === cellElement.dataset.cell));
+  } else if (event.shiftKey && cellElement) {
     event.preventDefault(); window.getSelection().removeAllRanges();
     const a = event.shiftKey && activeId === current.id ? anchor : { r: +cellElement.dataset.r, c: +cellElement.dataset.c };
     setSelection(current.id, a, { r: +cellElement.dataset.r, c: +cellElement.dataset.c }, 'cells');
-    selectionDrag = { id: current.id, anchor: a, kind: 'cells' }; document.body.classList.add('selecting');
+    document.activeElement?.closest('.cell-content')?.blur();
   } else if (target.closest('[data-select-row]')) {
     const r = +target.closest('[data-select-row]').dataset.selectRow;
     const start = event.shiftKey && activeId === current.id ? anchor.r : r;
@@ -323,7 +399,7 @@ document.addEventListener('pointerdown', event => {
     setSelection(current.id, { r: 0, c: start }, { r: current.rows - 1, c }, 'column');
     selectionDrag = { id: current.id, anchor: { r: 0, c: start }, kind: 'column' }; document.body.classList.add('selecting');
   } else if (target.closest('[data-select-table]')) {
-    setSelection(current.id, { r: 0, c: 0 }, { r: current.rows - 1, c: current.cols - 1 }, 'table');
+    startTableHold(event, current, target.closest('[data-select-table]'));
   } else if (target.closest('.cell-content')) {
     const item = current.cells.find(item => item.id === cellElement.dataset.cell);
     if (activeId !== current.id || selectionKind !== 'caret' || !chosen().some(selected => selected.id === item.id)) setSelection(current.id, point(item), point(item), 'caret');
@@ -331,6 +407,8 @@ document.addEventListener('pointerdown', event => {
 });
 
 document.addEventListener('pointermove', event => {
+  if (tableHold && !tableDrag && Math.hypot(event.clientX - tableHold.x, event.clientY - tableHold.y) > 7) { clearTimeout(tableHold.timer); tableHold = null; }
+  if (tableDrag) { updateTableDrag(event.clientX, event.clientY); return; }
   if (drag) {
     const current = doc.tables.find(item => item.id === drag.id);
     current.widths = [...drag.widths]; resizeColumns(current, drag.boundary, (event.clientX - drag.x) / drag.width * 100);
@@ -355,6 +433,7 @@ document.addEventListener('pointermove', event => {
 });
 
 function finishPointer(cancel = false) {
+  finishTableDrag(cancel);
   if (drag) {
     if (cancel) doc = drag.before; else remember(drag.before);
     drag = null; $('#resize-label')?.remove(); document.body.classList.remove('resizing'); render();
@@ -367,6 +446,7 @@ window.addEventListener('blur', () => finishPointer(true));
 
 document.addEventListener('click', event => {
   const target = event.target;
+  if (suppressHandleClick && target.closest('[data-select-table]')) { event.preventDefault(); suppressHandleClick = false; return; }
   const actionButton = target.closest('[data-action]');
   if (actionButton && !actionButton.disabled) { action(actionButton.dataset.action, actionButton); return; }
   const tabButton = target.closest('[data-tab]');
@@ -380,7 +460,6 @@ document.addEventListener('click', event => {
     if (rowHandle) { const r = +rowHandle.dataset.selectRow; setSelection(current.id, { r, c: 0 }, { r, c: current.cols - 1 }, 'row'); return; }
     if (colHandle) { const c = +colHandle.dataset.selectCol; setSelection(current.id, { r: 0, c }, { r: current.rows - 1, c }, 'column'); return; }
     if (target.closest('[data-select-table]')) { setSelection(current.id, { r: 0, c: 0 }, { r: current.rows - 1, c: current.cols - 1 }, 'table'); return; }
-    if (target.closest('[data-grip]')) { const element = target.closest('[data-cell]'); setSelection(current.id, { r: +element.dataset.r, c: +element.dataset.c }); return; }
   }
   if (target.closest('[data-add-row]')) {
     const current = doc.tables.find(item => item.id === shell.dataset.table), at = +target.closest('[data-add-row]').dataset.addRow;
@@ -396,27 +475,27 @@ document.addEventListener('click', event => {
 });
 
 $('#document-add').addEventListener('click', () => { flushEdit(); openPicker(); });
-$('#reset').addEventListener('click', () => transaction(() => { doc = sampleDocument(); activeId = doc.tables[0].id; selection = { r0: 1, r1: 1, c0: 0, c1: 0 }; selectionKind = 'caret'; }, '已恢复初始示例 · 可撤销'));
+$('#reset').addEventListener('click', () => transaction(() => { doc = sampleDocument(); activeId = doc.tables[0].id; explicitSelection = null; selection = { r0: 1, r1: 1, c0: 0, c1: 0 }; selectionKind = 'caret'; }, '已恢复初始示例 · 可撤销'));
 $('#popover').addEventListener('pointerover', event => { const square = event.target.closest('.grid-square'); if (square) highlightPicker(+square.dataset.row, +square.dataset.col); });
 $('#insert-form').addEventListener('submit', event => { event.preventDefault(); const data = new FormData(event.target); $('#insert-dialog').close(); addTable(+data.get('rows'), +data.get('cols'), data.has('header')); });
 
-$('#table-container').addEventListener('focusin', event => {
+$('#paper').addEventListener('focusin', event => {
   const element = event.target.closest('.cell-content'); if (!element) return;
   const current = doc.tables.find(item => item.id === element.closest('[data-table]').dataset.table);
   const item = current.cells.find(item => item.id === element.closest('[data-cell]').dataset.cell);
   if (activeId !== current.id || selectionKind !== 'caret' || !chosen().some(selected => selected.id === item.id)) setSelection(current.id, point(item), point(item), 'caret');
   if (!editingBefore) editingBefore = clone(doc);
 });
-$('#table-container').addEventListener('focusout', event => { if (event.target.matches('.cell-content')) flushEdit(); });
-$('#table-container').addEventListener('beforeinput', event => { if (event.target.matches('.cell-content') && !editingBefore) editingBefore = clone(doc); });
-$('#table-container').addEventListener('input', event => {
+$('#paper').addEventListener('focusout', event => { if (event.target.matches('.cell-content')) flushEdit(); });
+$('#paper').addEventListener('beforeinput', event => { if (event.target.matches('.cell-content') && !editingBefore) editingBefore = clone(doc); });
+$('#paper').addEventListener('input', event => {
   if (!event.target.matches('.cell-content')) return;
   const current = doc.tables.find(item => item.id === event.target.closest('[data-table]').dataset.table);
   const item = current.cells.find(item => item.id === event.target.closest('[data-cell]').dataset.cell);
   item.text = event.target.innerText.replace(/\r\n/g, '\n');
   save(); updateHistoryButtons(); requestAnimationFrame(layoutHandles);
 });
-$('#table-container').addEventListener('paste', event => {
+$('#paper').addEventListener('paste', event => {
   const element = event.target.closest('.cell-content'); if (!element) return;
   event.preventDefault();
   // Plain text avoids importing arbitrary markup and keeps the prototype model exact.
@@ -426,7 +505,7 @@ $('#table-container').addEventListener('paste', event => {
   const caret = native.getRangeAt(0); caret.deleteContents(); const textNode = document.createTextNode(text); caret.insertNode(textNode); caret.setStartAfter(textNode); caret.collapse(true); native.removeAllRanges(); native.addRange(caret);
   element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
 });
-$('#table-container').addEventListener('contextmenu', event => { const element = event.target.closest('[data-cell]'); if (element) openContextMenu(event, element); });
+$('#paper').addEventListener('contextmenu', event => { const element = event.target.closest('[data-cell]'); if (element) openContextMenu(event, element); });
 
 $('#inspector-content').addEventListener('change', event => {
   const input = event.target, current = table(); if (!current) return;
@@ -449,10 +528,11 @@ document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
   const input = event.target.closest('input, select, textarea');
   if (event.key === 'Escape') {
+    if (tableHold || tableDrag) { finishTableDrag(true); return; }
     if (drag) finishPointer(true);
     const wasOpen = !$('#popover').hidden || !$('#context-menu').hidden;
     closeMenus(); if (wasOpen) $('#document-add').focus({ preventScroll: true });
-    if (selectionKind !== 'caret' && !wasOpen) { selectionKind = 'caret'; paintSelection(); renderInspector(); updateStatus(); }
+    if (selectionKind !== 'caret' && !wasOpen) { explicitSelection = null; selectionKind = 'caret'; paintSelection(); renderRibbon(); renderInspector(); updateStatus(); }
     return;
   }
   if ((event.ctrlKey || event.metaKey) && !input && ['z', 'y'].includes(event.key.toLowerCase())) {

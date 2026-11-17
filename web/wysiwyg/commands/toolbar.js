@@ -4,6 +4,7 @@ import { redo, undo } from "prosemirror-history";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { blockCommands } from "./blocks.js";
 import { editLink, removeLink } from "./links.js";
+import { setTextAlignment, selectionAlignments } from "./alignment.js";
 
 function toggleBlock(type, fallback) {
   return (state, dispatch) => {
@@ -78,19 +79,7 @@ function promptFor(label) {
 }
 
 export function setParagraphAlignment(textAlign) {
-  return (state, dispatch) => {
-    if (!["left", "center", "right", "justify"].includes(textAlign)) return false;
-    const tr = state.tr;
-    let applicable = false;
-    state.doc.nodesBetween(state.selection.from, state.selection.to, (node, pos) => {
-      if (!["paragraph", "heading"].includes(node.type.name)) return;
-      applicable = true;
-      if (node.attrs.textAlign !== textAlign) tr.setNodeMarkup(pos, undefined, { ...node.attrs, textAlign });
-      return false;
-    });
-    if (dispatch && tr.docChanged) dispatch(tr.scrollIntoView());
-    return applicable;
-  };
+  return setTextAlignment(textAlign);
 }
 
 export function alignmentKeyBindings() {
@@ -133,16 +122,13 @@ export function toolbarCommands(schema) {
   };
 }
 
-// The ribbon lives outside ProseMirror; expose the current paragraph selection
+// The ribbon lives outside ProseMirror; expose the current textblock selection
 // on its alignment buttons without moving focus away from the document.
 export function alignmentToolbarPlugin() {
   return new Plugin({
     view(view) {
       const update = () => {
-        const values = new Set();
-        view.state.doc.nodesBetween(view.state.selection.from, view.state.selection.to, node => {
-          if (["paragraph", "heading"].includes(node.type.name)) values.add(node.attrs.textAlign ?? "left");
-        });
+        const values = selectionAlignments(view.state);
         for (const button of view.dom.ownerDocument.querySelectorAll("[data-paragraph-alignment]")) {
           const active = values.size === 1 && values.has(button.dataset.paragraphAlignment);
           button.setAttribute("aria-pressed", String(active));

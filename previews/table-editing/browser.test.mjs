@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const output = mkdtempSync(join(tmpdir(), 'infinite-table-preview-'));
 const server = createServer((request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
-  if (!['/', '/index.html', '/style.css', '/app.mjs', '/model.mjs'].includes(path)) { response.writeHead(404).end(); return; }
+  if (!['/', '/index.html', '/style.css', '/app.mjs', '/model.mjs', '/selection.mjs'].includes(path)) { response.writeHead(404).end(); return; }
   const file = join(root, path === '/' ? 'index.html' : path);
   response.writeHead(200, { 'Content-Type': { '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/javascript' }[extname(file)] });
   response.end(readFileSync(file));
@@ -58,7 +58,7 @@ async function until(expression, message) {
 async function point(selector, x = .5, y = .5) {
   return evaluate(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing element: ' + ${JSON.stringify(selector)}); element.scrollIntoView({block:'nearest',behavior:'instant'}); const r = element.getBoundingClientRect(); return { x: r.left + r.width * ${x}, y: r.top + r.height * ${y} }; })()`);
 }
-async function mouse(type, position, extra = {}) { return send('Input.dispatchMouseEvent', { type, ...position, button: 'left', ...extra }); }
+async function mouse(type, position, extra = {}) { return send('Input.dispatchMouseEvent', { type, ...position, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, ...extra }); }
 async function click(selector, extra = {}) {
   const position = await point(selector);
   await mouse('mouseMoved', position); await mouse('mousePressed', position, { clickCount: 1, ...extra }); await mouse('mouseReleased', position, { clickCount: 1, ...extra });
@@ -68,7 +68,10 @@ async function key(key, code = key, modifiers = 0, keyCode) {
 }
 async function drag(from, to) {
   await mouse('mouseMoved', from); await mouse('mousePressed', from, { clickCount: 1 });
-  for (let i = 1; i <= 8; i++) await mouse('mouseMoved', { x: from.x + (to.x - from.x) * i / 8, y: from.y + (to.y - from.y) * i / 8 }, { buttons: 1 });
+  for (let i = 1; i <= 8; i++) {
+    await mouse('mouseMoved', { x: from.x + (to.x - from.x) * i / 8, y: from.y + (to.y - from.y) * i / 8 }, { buttons: 1 });
+    await pause(20);
+  }
   await mouse('mouseReleased', to, { clickCount: 1 });
 }
 const dimensions = () => evaluate(`({ rows: document.querySelector('.doc-table').rows.length, cols: document.querySelectorAll('.doc-table col').length })`);
@@ -77,6 +80,7 @@ try {
   const target = await send('Target.createTarget', { url: 'about:blank' }, null);
   ({ sessionId } = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, null));
   await send('Runtime.enable'); await send('Page.enable');
+  await send('Page.bringToFront');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
   await until(`document.querySelectorAll('.doc-table td').length === 20`, 'Initial table did not render');
@@ -114,7 +118,46 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 8);
   checks.push('Shift row selection');
 
-  await drag(await point('[data-r="1"][data-c="0"] .cell-grip'), await point('[data-r="2"][data-c="1"] .cell-content'));
+  assert.equal(await evaluate(`document.querySelectorAll('.cell-grip, [data-grip]').length`), 0);
+  await click('[data-r="1"][data-c="0"] .cell-content');
+  await click('[data-r="3"][data-c="2"] .cell-content', { modifiers: 2 });
+  assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 2);
+  assert.ok(await evaluate(`document.querySelector('[data-action="merge"]').disabled`));
+  await click('[data-tab="home"]');
+  await click('#ribbon [data-action="align-center"]');
+  assert.equal(await evaluate(`[...document.querySelectorAll('.doc-table td')].filter(el=>el.style.textAlign==='center').length`), 2);
+  await click('[data-r="1"][data-c="0"] .cell-content', { modifiers: 2 });
+  assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 1);
+  await click('[data-r="3"][data-c="2"] .cell-content', { modifiers: 2 });
+  assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 0);
+  assert.ok(await evaluate(`document.querySelector('#ribbon [data-action="align-center"]').disabled`));
+  await click('[data-action="undo"]');
+  checks.push('Ctrl toggles disjoint cells, formatting affects only selected cells, merging gaps is disabled');
+
+  await click('[data-tab="table"]');
+  await click('[data-r="1"][data-c="0"] .cell-content');
+  await click('[data-r="3"][data-c="0"] .cell-content', { modifiers: 2 });
+  await click('[data-action="delete-rows"]');
+  assert.equal((await dimensions()).rows, 4);
+  assert.ok(await evaluate(`document.querySelector('.doc-table').innerText.includes('理论框架') && document.querySelector('.doc-table').innerText.includes('讨论')`));
+  await click('[data-action="undo"]');
+  await click('[data-r="1"][data-c="0"] .cell-content');
+  await click('[data-r="1"][data-c="2"] .cell-content', { modifiers: 2 });
+  await click('[data-action="delete-cols"]');
+  assert.equal((await dimensions()).cols, 2);
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.doc-table th')].map(el=>el.innerText)`), ['核心问题', '进度']);
+  await click('[data-action="undo"]');
+  checks.push('deleting disjoint selected rows and columns preserves the unselected gaps');
+
+  await click('[data-r="0"][data-c="1"] .cell-content');
+  await key('Home', 'Home', 0, 36);
+  await key('ArrowRight', 'ArrowRight', 8, 39);
+  assert.ok(await evaluate(`window.getSelection().toString().length > 0`));
+  assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 0);
+  checks.push('native keyboard text selection remains separate from cell selection');
+
+  await click('[data-r="1"][data-c="0"] .cell-content');
+  await click('[data-r="2"][data-c="1"] .cell-content', { modifiers: 8 });
   assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 4);
   const textBefore = await evaluate(`[...document.querySelectorAll('.selected .cell-content')].map(el=>el.innerText)`);
   await click('[data-action="merge"]');
@@ -124,7 +167,27 @@ try {
   await click('[data-action="split"]');
   assert.equal(await evaluate(`document.querySelectorAll('.doc-table td, .doc-table th').length`), 24);
   await click('[data-action="undo"]'); await click('[data-action="undo"]');
-  checks.push('real pointer rectangle selection, merge without losing text, split and undo');
+  checks.push('Shift rectangle selection without cell grips, merge without losing text, split and undo');
+
+  await click('.table-handle');
+  assert.equal(await evaluate(`document.querySelectorAll('.selected').length`), 24);
+  assert.equal(await evaluate(`document.querySelector('.table-shell').parentElement.dataset.placement`), 'plan');
+  const handle = await point('.table-handle');
+  await mouse('mouseMoved', handle); await mouse('mousePressed', handle, { clickCount: 1 });
+  await pause(440);
+  assert.ok(await evaluate(`document.body.classList.contains('table-moving')`));
+  const destination = await point('#before-section-tables');
+  await mouse('mouseMoved', destination, { buttons: 1 });
+  await mouse('mouseReleased', destination, { clickCount: 1 });
+  assert.equal(await evaluate(`document.querySelector('.table-shell').parentElement.dataset.placement`), 'intro');
+  await click('[data-action="undo"]');
+  assert.equal(await evaluate(`document.querySelector('.table-shell').parentElement.dataset.placement`), 'plan');
+  const cancelHandle = await point('.table-handle');
+  await mouse('mousePressed', cancelHandle, { clickCount: 1 }); await pause(440);
+  await key('Escape'); await mouse('mouseReleased', cancelHandle, { clickCount: 1 });
+  assert.equal(await evaluate(`document.body.classList.contains('table-moving')`), false);
+  assert.equal(await evaluate(`document.querySelector('.table-shell').parentElement.dataset.placement`), 'plan');
+  checks.push('table handle clicks select all; long press moves table between text sections; undo and Escape restore position');
 
   const widthsBefore = await evaluate(`[...document.querySelectorAll('.doc-table col')].map(el=>parseFloat(el.style.width))`);
   const resizeStart = await point('[data-resize="0"]', .5, .1);
@@ -166,6 +229,7 @@ try {
   await click('#insert-form [type="submit"]');
   assert.equal(await evaluate(`document.querySelectorAll('.doc-table').length`), 3);
   await click('.table-shell:last-child [data-r="0"][data-c="1"] .cell-content');
+  assert.ok(await evaluate(`document.activeElement?.matches('.table-shell:last-child [data-r="0"][data-c="1"] .cell-content')`), 'Native click did not focus the last cell');
   await key('Tab');
   assert.equal(await evaluate(`document.querySelectorAll('.doc-table')[2].rows.length`), 2);
   checks.push('precise one-row insertion, Tab appends row');

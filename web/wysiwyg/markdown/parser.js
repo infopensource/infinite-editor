@@ -112,9 +112,11 @@ export function documentFromInfiniteAst(input, schema) {
           { align: node.align ?? [] },
           node.children.map((row, rowIndex) => schema.nodes.table_row.create(
             null,
-            row.children.map((cell, cellIndex) => schema.nodes[
-              rowIndex === 0 ? "table_header" : "table_cell"
-            ].create({ align: node.align?.[cellIndex] ?? null }, inline(cell.children))),
+            row.children.map((cell, cellIndex) => {
+              const { children, attrs } = blockMetadata(cell.children);
+              return schema.nodes[rowIndex === 0 ? "table_header" : "table_cell"].create(
+                { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null }, inline(children));
+            }),
           )),
         )];
       case "page_break":

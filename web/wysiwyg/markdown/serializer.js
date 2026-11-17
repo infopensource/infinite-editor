@@ -115,7 +115,13 @@ const nodes = {
         const cell = row.child(cellIndex);
         const paragraph = node.type.schema.nodes.paragraph.create(null, cell.content);
         const documentNode = node.type.schema.nodes.doc.create(null, [paragraph]);
-        cells.push(escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()));
+        let content = cell.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()) : "";
+        // GFM markers describe a whole column. Keep per-cell overrides in
+        // the same trailing metadata used for paragraph alignment.
+        if (cell.attrs.align && cell.attrs.align !== (node.attrs.align?.[cellIndex] ?? null)) {
+          content += `<!-- infinite-editor:align=${cell.attrs.align} -->`;
+        }
+        cells.push(content);
       }
       rows.push(`| ${cells.join(" | ")} |`);
       if (rowIndex === 0) {

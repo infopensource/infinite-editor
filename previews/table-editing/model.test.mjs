@@ -1,8 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTable, grid, normalizeRange, insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns, validateDocument } from './model.mjs';
+import { createTable, grid, normalizeRange, insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns, moveTable, validateDocument } from './model.mjs';
+import { toggleCell, boundsOf, isRectangle, selectedAxis } from './selection.mjs';
 
 const valid = table => assert.equal(validateDocument({ version: 1, tables: [table] }), true);
+
+test('disjoint selections toggle independently and cannot merge unselected cells', () => {
+  const table = createTable(4, 4), first = grid(table)[0][0], last = grid(table)[3][3];
+  let ids = toggleCell([first.id], last.id);
+  const chosen = table.cells.filter(item => ids.has(item.id));
+  assert.equal(isRectangle(table, chosen), false);
+  assert.deepEqual(selectedAxis(chosen, 'r'), [0, 3]);
+  assert.deepEqual(selectedAxis(chosen, 'c'), [0, 3]);
+  assert.deepEqual(boundsOf(table, chosen), { r0: 0, r1: 3, c0: 0, c1: 3 });
+  ids = toggleCell(ids, first.id);
+  assert.deepEqual([...ids], [last.id]);
+  assert.equal(isRectangle(table, [last]), true);
+  assert.equal(toggleCell(ids, last.id).size, 0);
+});
+
+test('moving tables changes placement and ordering without changing their contents', () => {
+  const first = createTable(2, 2), second = createTable(3, 3), third = createTable(1, 1);
+  const doc = { version: 1, tables: [first, second, third] };
+  first.cells[0].text = '保留内容';
+  assert.equal(moveTable(doc, third.id, 'plan', first.id), true);
+  assert.deepEqual(doc.tables.map(item => item.id), [third.id, first.id, second.id]);
+  assert.equal(moveTable(doc, first.id, 'notes'), true);
+  assert.equal(doc.tables.at(-1).placement, 'notes');
+  assert.equal(doc.tables.at(-1).cells[0].text, '保留内容');
+  assert.equal(moveTable(doc, first.id, 'notes'), false);
+  assert.equal(moveTable(doc, first.id, 'plan', first.id), false);
+  assert.equal(validateDocument(doc), true);
+});
 
 test('merging retains all text and splitting restores the rectangle', () => {
   const table = createTable(3, 3);
