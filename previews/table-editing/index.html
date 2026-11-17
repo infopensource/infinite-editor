@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>表格交互预览 · Infinite Editor</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23745a94'/%3E%3Cpath d='M5 6h14v12H5zM5 10h14M10 6v12' fill='none' stroke='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="titlebar">
+    <a class="brand" href="#" aria-label="Infinite Editor">∞ <span>Infinite Editor</span></a>
+    <span class="title-divider"></span><span class="document-name">课程论文写作计划</span>
+    <span class="preview-badge">表格交互预览</span>
+    <div class="title-actions"><span id="save-status">已保存到此浏览器</span><button id="reset" title="恢复初始示例，可撤销">重置示例</button></div>
+  </header>
+  <nav class="tabs" aria-label="功能区">
+    <div class="quick-actions"><button data-action="undo" aria-label="撤销" title="撤销 Ctrl+Z">↶</button><button data-action="redo" aria-label="重做" title="重做 Ctrl+Shift+Z">↷</button></div>
+    <button data-tab="home" class="tab active" aria-selected="true">开始</button>
+    <button data-tab="insert" class="tab" aria-selected="false">插入</button>
+    <button data-tab="table" class="tab table-tab" aria-selected="false">表格 <span class="context-dot"></span></button>
+    <span class="tab-hint">在表格里点一下，开始编辑</span>
+  </nav>
+  <section id="ribbon" class="ribbon" aria-label="编辑工具"></section>
+  <main class="workspace">
+    <aside class="outline">
+      <div class="outline-heading">文档导航 <span>⌘</span></div>
+      <a href="#paper" class="outline-item active">课程论文写作计划</a>
+      <a href="#table-container" class="outline-item">章节与写作安排</a>
+      <div class="outline-note"><span class="note-icon">▦</span><strong>直接在表格里操作</strong><p>边缘选行列，角标选多格。<br>文字区域照常输入和选择。</p></div>
+    </aside>
+    <section class="canvas" aria-label="文档工作区">
+      <div class="paper-wrap"><div class="ruler" aria-hidden="true"><span>0</span><span>2</span><span>4</span><span>6</span><span>8</span><span>10</span><span>12</span><span>14</span><span>16</span></div>
+        <article id="paper" class="paper">
+          <div class="paper-meta">ESSAY PLAN <span>课程工作文档</span></div>
+          <h1>课程论文写作计划</h1>
+          <p class="lead">从一个清晰的问题开始，逐步搭建论证。</p>
+          <div class="document-info"><span><b>课程</b> Contemporary Theories of Crime</span><span><b>提交</b> 期末论文</span></div>
+          <h2>章节与写作安排</h2>
+          <p class="body-copy">整理每个章节的核心问题、使用的材料和当前进度。点击单元格即可修改。</p>
+          <div id="table-container"></div>
+          <button id="document-add" class="document-add" aria-haspopup="dialog">＋ 插入一张表格</button>
+          <div class="paper-footer"><span>写作提示</span><p>每一节围绕一个主张展开。材料与论据应当支持分析，而不只是重复描述。</p></div>
+        </article>
+        <div class="below-paper">此页用于试用表格交互 · 修改仅保存在此浏览器</div>
+      </div>
+    </section>
+    <aside class="inspector" aria-label="表格属性">
+      <div class="inspector-title">表格属性 <span>▦</span></div>
+      <div id="inspector-content"></div>
+      <div class="inspector-tips"><strong>试一试</strong><ol><li>点击表格左侧或上方的选择柄。</li><li>从单元格左上角的小方块拖选多格。</li><li>拖动列分隔线，调整宽度。</li><li>右键选择插入、删除或合并。</li><li>按 Ctrl+Z 撤销刚才的操作。</li></ol><p>本预览包含合并拆分与本地保存；正式编辑器的文件格式、导出与跨页编辑尚未接入。</p></div>
+    </aside>
+  </main>
+  <footer class="statusbar"><span id="selection-status">尚未选择表格</span><span id="dimensions-status"></span><span class="status-right">本地预览 <i></i> 100%</span></footer>
+  <div id="popover" class="popover" hidden></div>
+  <div id="context-menu" class="context-menu" role="menu" aria-label="表格操作" hidden></div>
+  <dialog id="insert-dialog" aria-labelledby="insert-title">
+    <form id="insert-form">
+      <div class="dialog-heading"><h2 id="insert-title">插入表格</h2><button type="button" data-close-dialog aria-label="关闭">×</button></div>
+      <p>设置行列数，表格会适应正文宽度。</p>
+      <div class="dialog-fields"><label>列数<input id="insert-cols" name="cols" type="number" min="1" max="20" value="4" required></label><label>行数<input id="insert-rows" name="rows" type="number" min="1" max="100" value="3" required></label></div>
+      <label class="check-label"><input name="header" type="checkbox">首行为表头</label>
+      <div class="dialog-buttons"><button type="button" data-close-dialog>取消</button><button type="submit" class="primary">插入表格</button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>
