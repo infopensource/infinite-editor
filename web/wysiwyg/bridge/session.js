@@ -1,6 +1,7 @@
 import { toolbarCommands } from "../commands/toolbar.js";
 import { blockCommands } from "../commands/blocks.js";
 import { tableDimensions } from "../../table_insert.js";
+import { openTablePicker, closeTablePicker } from "../../table_picker.js";
 import { MinimalWysiwygEditor, wysiwygSchema } from "../editor.js";
 import { remarkReferenceBackend } from "../markdown/backend.js";
 import { assertInfiniteAst } from "../markdown/infinite_ast.js";
@@ -393,6 +394,17 @@ export class WysiwygBridgeSession {
 
   command(name) {
     if (this.destroyed) return { ok: false, changed: false, error: "WYSIWYG 会话已销毁" };
+    if (name === 'table_picker') {
+      if (this.editor.compositionActive || this.editor.view.composing) return { ok: true, changed: false, deferred: true };
+      this.flushChange('wysiwyg-before-table-picker');
+      const doc = this.editor.state.doc;
+      openTablePicker({ onInsert: (rows, columns, header) => {
+        if (this.destroyed || this.editor.state.doc !== doc) return;
+        blockCommands(wysiwygSchema).table(rows, columns, [], header)(this.editor.state, transaction => this.editor.view.dispatch(transaction.setMeta('infinite-structural-command', true)));
+        this.flushChange('wysiwyg-command', 'input', true); this.editor.focus();
+      }, onClose: () => { if (!this.destroyed) this.editor.focus(); } });
+      return { ok: true, changed: false, opened: true };
+    }
     if ((name === "undo" || name === "redo") && this.usesSharedHistory) {
       return this.historyCommand(name);
     }
@@ -531,6 +543,7 @@ export class WysiwygBridgeSession {
 
   destroy() {
     if (this.destroyed) return { ok: true, destroyed: false };
+    closeTablePicker();
     this.cancelScrollRestore?.();
     this.flushChange("wysiwyg-destroy");
     this.scope?.dispose();

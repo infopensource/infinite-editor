@@ -74,7 +74,12 @@ try {
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
   await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
-  if (process.argv.includes('--editor-modes') || process.argv.includes('--scheduler')) {
+  if (process.argv.includes('--tables')) {
+    const { testTableEditor } = await import('./table-editor-browser.mjs');
+    const result = await testTableEditor({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length) throw new Error(exceptions.join('\n'));
+    console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--editor-modes') || process.argv.includes('--scheduler')) {
     const sourceClick = `[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown')).click()`;
     const richClick = `[...document.querySelectorAll('.status-right button')].find(button => button.textContent === '所见即所得').click()`;
     const sourceReady = `!!document.querySelector('.cm-editor') && !document.querySelector('[data-slot="dialog-content"]')`;

@@ -129,6 +129,21 @@
 .table-insert-button { border-color: var(--ie-panel-border, #d1d5db); cursor: pointer; }
 .table-insert-button svg { width: 18px; height: 18px; color: var(--ie-accent, #3978ad); }
 .table-insert-button:hover { background: var(--ie-chrome-hover, #e9f0f6); }
+.infinite-table-picker { position: fixed; z-index: 1100; width: 255px; padding: 13px; border: 1px solid var(--ie-panel-border, #d7cce2); border-radius: 6px; background: var(--ie-panel-background, #fff); color: var(--ie-chrome-text, #334155); box-shadow: 0 8px 28px #24202d30; font: 12px system-ui, sans-serif; }
+.infinite-table-picker[hidden] { display: none; }
+.infinite-table-picker-title { display: flex; justify-content: space-between; margin-bottom: 12px; }
+.infinite-table-picker-grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.infinite-table-picker-grid button { height: 18px; padding: 0; border: 1px solid var(--ie-panel-border, #d7cce2); background: var(--ie-panel-background, #fff); border-radius: 2px; cursor: pointer; }
+.infinite-table-picker-grid button.active { background: var(--ie-accent-background, #dfd0ed); border-color: var(--ie-accent, #745a94); }
+.infinite-table-picker label { display: flex; align-items: center; gap: 7px; margin-top: 12px; }
+.infinite-table-picker > button { margin-top: 12px; padding: 8px; width: 100%; border: 0; border-top: 1px solid var(--ie-panel-border, #ddd); background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.infinite-table-insert-dialog { width: 330px; max-width: 90vw; padding: 22px; border: 1px solid #d7cce2; border-radius: 7px; background: var(--ie-panel-background, white); color: var(--ie-chrome-text, #334155); font: 13px system-ui, sans-serif; }
+.infinite-table-insert-dialog::backdrop { background: #24202d50; }
+.infinite-table-insert-dialog h2 { margin: 0 0 20px; font-size: 18px; }
+.infinite-table-insert-dialog label { display: flex; align-items: center; justify-content: space-between; margin: 14px 0; }
+.infinite-table-insert-dialog input[type="number"] { width: 100px; padding: 7px; border: 1px solid #ccc; border-radius: 4px; }
+.infinite-table-insert-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.infinite-table-insert-dialog button { padding: 7px 15px; border: 1px solid #ccc; background: transparent; color: inherit; border-radius: 4px; cursor: pointer; }
 .table-insert-button:focus-visible, .table-size-field input:focus-visible {
     outline: 2px solid var(--ie-accent, #3978ad);
     outline-offset: 1px;

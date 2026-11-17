@@ -1,5 +1,6 @@
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { PAGE_BREAK_SOURCE } from "./dialect.js";
+import { tableMetadata, cellMetadata } from "../tables/format.js";
 
 const EMPTY_PARAGRAPH_SOURCE = "&nbsp;";
 
@@ -15,7 +16,7 @@ function writeBlockMetadata(state, node, parent, index) {
 }
 
 function escapeTablePipes(value) {
-  return value.replace(/(^|[^\\])\|/gu, "$1\\|").replaceAll("\n", "<br>");
+  return value.replace(/(^|[^\\])\|/gu, "$1\\|").replace(/ {2}\n/gu, "<br>").replaceAll("\n", "<br>");
 }
 
 function alignmentMarker(value) {
@@ -121,6 +122,8 @@ const nodes = {
         if (cell.attrs.align && cell.attrs.align !== (node.attrs.align?.[cellIndex] ?? null)) {
           content += `<!-- infinite-editor:align=${cell.attrs.align} -->`;
         }
+        content += cellMetadata(cell.attrs);
+        if (rowIndex === 0 && cellIndex === 0) content += tableMetadata(node.attrs);
         cells.push(content);
       }
       rows.push(`| ${cells.join(" | ")} |`);

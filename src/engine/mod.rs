@@ -1,6 +1,7 @@
 mod infinite_ast;
 mod parser;
 mod table_alignment;
+mod table_format;
 mod word_count;
 
 pub use infinite_ast::InfiniteAstDocument;

@@ -1,5 +1,6 @@
 import { Fragment } from "prosemirror-model";
 import { Selection, TextSelection } from "prosemirror-state";
+import { tableAt } from "../tables/state.js";
 
 function insertNode(node) {
   return (state, dispatch) => {
@@ -11,7 +12,8 @@ function insertNode(node) {
 function insertTable(node) {
   return (state, dispatch) => {
     if (!dispatch) return true;
-    const tr = state.tr.replaceSelectionWith(node, false);
+    const context = tableAt(state.doc, state.selection.from);
+    const tr = context ? state.tr.insert(context.pos + context.node.nodeSize, node) : state.tr.replaceSelectionWith(node, false);
     let tablePosition = null;
     tr.steps[0]?.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
       tr.doc.nodesBetween(newStart, newEnd, (candidate, position) => {
@@ -61,14 +63,14 @@ export function blockCommands(schema) {
     blockMath: (value, meta = null) => insertNode(
       schema.nodes.math_block.create({ value, meta }),
     ),
-    table(rows = 2, columns = 2, align = []) {
+    table(rows = 2, columns = 2, align = [], header = true) {
       const rowNodes = Array.from({ length: Math.max(1, rows) }, (_, rowIndex) => {
-        const cellType = rowIndex === 0 ? schema.nodes.table_header : schema.nodes.table_cell;
+        const cellType = rowIndex === 0 && header ? schema.nodes.table_header : schema.nodes.table_cell;
         return schema.nodes.table_row.create(null, Fragment.fromArray(
           Array.from({ length: Math.max(1, columns) }, () => cellType.create()),
         ));
       });
-      return insertTable(schema.nodes.table.create({ align }, rowNodes));
+      return insertTable(schema.nodes.table.create({ align, header }, rowNodes));
     },
     setTaskChecked(checked) {
       return (state, dispatch) => {

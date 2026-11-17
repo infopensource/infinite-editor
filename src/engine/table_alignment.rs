@@ -33,8 +33,13 @@ pub(super) fn render_cell_alignment(html: &str) -> String {
             });
         if let Some((align, length)) = matched {
             output.replace_range(end - length..end, "");
-            let style = format!(" style=\"text-align:{align};text-align-last:auto;\"");
-            output.insert_str(open_end, &style);
+            let style = if let Some(offset) = output[start..open_end].find(" style=\"") {
+                let value = format!("text-align:{align};text-align-last:auto;");
+                output.insert_str(start + offset + 8, &value); value
+            } else {
+                let value = format!(" style=\"text-align:{align};text-align-last:auto;\"");
+                output.insert_str(open_end, &value); value
+            };
             cursor = end - length + style.len() + closing.len();
         } else {
             cursor = end + closing.len();

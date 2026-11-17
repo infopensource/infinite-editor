@@ -1,5 +1,6 @@
 import { Schema } from "prosemirror-model";
 import { bulletList, listItem, orderedList } from "prosemirror-schema-list";
+import { cellDOMAttrs, tableDOMAttrs, readDOMCell, readDOMTable } from "./tables/format.js";
 
 const alignmentAttrs = (node) => {
   const style = [];
@@ -12,8 +13,6 @@ const alignmentAttrs = (node) => {
 };
 const readIndent = (element) => Math.max(0, Number.parseInt(element.dataset.indent, 10) || 0);
 const readAlignment = (element) => ["left", "center", "right", "justify"].includes(element.style.textAlign) ? element.style.textAlign : null;
-const readCellAlignment = element => readAlignment(element)
-  ?? (["left", "center", "right", "justify"].includes(element.getAttribute("align")) ? element.getAttribute("align") : null);
 
 const blockDom = (tag) => [tag, 0];
 
@@ -195,9 +194,9 @@ const baseSchema = new Schema({
       group: "block",
       content: "table_row+",
       isolating: true,
-      attrs: { align: { default: [] } },
-      parseDOM: [{ tag: "table" }],
-      toDOM: () => ["table", ["tbody", 0]],
+      attrs: { align: { default: [] }, header: { default: true }, widths: { default: [] }, borders: { default: 'all' }, banded: { default: false } },
+      parseDOM: [{ tag: "table", getAttrs: readDOMTable }],
+      toDOM: node => ["table", tableDOMAttrs(node), ["colgroup", ...(node.attrs.widths || []).map(width => ["col", { style: `width:${width}%` }])], ["tbody", 0]],
     },
     table_row: {
       content: "(table_header | table_cell)+",
@@ -205,18 +204,18 @@ const baseSchema = new Schema({
       toDOM: () => ["tr", 0],
     },
     table_header: {
-      attrs: { align: { default: null } },
+      attrs: { align: { default: null }, rowspan: { default: 1 }, colspan: { default: 1 }, covered: { default: false }, fill: { default: null }, valign: { default: 'top' } },
       content: "inline*",
       isolating: true,
-      parseDOM: [{ tag: "th", getAttrs: element => ({ align: readCellAlignment(element) }) }],
-      toDOM: (node) => ["th", node.attrs.align ? { style: `text-align:${node.attrs.align};text-align-last:auto` } : {}, 0],
+      parseDOM: [{ tag: "th", getAttrs: readDOMCell }],
+      toDOM: node => ["th", cellDOMAttrs(node), 0],
     },
     table_cell: {
-      attrs: { align: { default: null } },
+      attrs: { align: { default: null }, rowspan: { default: 1 }, colspan: { default: 1 }, covered: { default: false }, fill: { default: null }, valign: { default: 'top' } },
       content: "inline*",
       isolating: true,
-      parseDOM: [{ tag: "td", getAttrs: element => ({ align: readCellAlignment(element) }) }],
-      toDOM: (node) => ["td", node.attrs.align ? { style: `text-align:${node.attrs.align};text-align-last:auto` } : {}, 0],
+      parseDOM: [{ tag: "td", getAttrs: readDOMCell }],
+      toDOM: node => ["td", cellDOMAttrs(node), 0],
     },
     opaque_block: {
       group: "block",

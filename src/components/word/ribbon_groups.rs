@@ -200,45 +200,20 @@ pub fn RibbonPanel(
 
 #[component]
 fn TableInsertGroup(on_action: EventHandler<String>) -> Element {
-    let mut rows = use_signal(|| "3".to_string());
-    let mut columns = use_signal(|| "3".to_string());
-
     rsx! {
         div { class: "ribbon-group table-insert-group", role: "group", aria_label: "插入表格",
             div { class: "group-main table-insert-main",
-                label { class: "table-size-field",
-                    span { "行" }
-                    input {
-                        r#type: "number", min: "2", max: "20", step: "1",
-                        aria_label: "表格行数，含表头", value: rows,
-                        oninput: move |event| rows.set(event.value()),
-                    }
-                }
-                span { class: "table-size-times", aria_hidden: "true", "×" }
-                label { class: "table-size-field",
-                    span { "列" }
-                    input {
-                        r#type: "number", min: "1", max: "12", step: "1",
-                        aria_label: "表格列数", value: columns,
-                        oninput: move |event| columns.set(event.value()),
-                    }
-                }
                 button {
-                    class: "ribbon-small table-insert-button", r#type: "button",
-                    title: "插入指定行列数的表格",
+                    class: "ribbon-large table-insert-button", r#type: "button",
+                    title: "展开网格插入表格", aria_haspopup: "dialog",
+                    "data-table-picker": "true",
                     onmousedown: move |event| event.prevent_default(),
-                    onclick: move |_| {
-                        let row_count = rows().parse::<usize>().unwrap_or(3).clamp(2, 20);
-                        let column_count = columns().parse::<usize>().unwrap_or(3).clamp(1, 12);
-                        rows.set(row_count.to_string());
-                        columns.set(column_count.to_string());
-                        on_action.call(format!("table:{row_count}x{column_count}"));
-                    },
+                    onclick: move |_| on_action.call("table_picker".into()),
                     {command_icon("table")}
-                    "插入表格"
+                    "表格 ▾"
                 }
             }
-            div { class: "group-title", "表格（首行为表头）" }
+            div { class: "group-title", "表格" }
         }
     }
 }

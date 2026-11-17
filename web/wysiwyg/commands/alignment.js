@@ -13,13 +13,15 @@ export function setTextAlignment(value) {
     if (!ALIGNMENTS.has(value)) return false;
     const transaction = state.tr;
     let applicable = false;
-    state.doc.nodesBetween(state.selection.from, state.selection.to, (node, position) => {
+    const apply = (node, position) => {
       const attribute = alignmentAttribute(node);
       if (!attribute) return;
       applicable = true;
       if (node.attrs[attribute] !== value) transaction.setNodeMarkup(position, undefined, { ...node.attrs, [attribute]: value });
       return false;
-    });
+    };
+    if (state.selection.forEachCell) state.selection.forEachCell(apply);
+    else state.doc.nodesBetween(state.selection.from, state.selection.to, apply);
     if (dispatch && transaction.docChanged) dispatch(transaction.scrollIntoView());
     return applicable;
   };
@@ -27,11 +29,13 @@ export function setTextAlignment(value) {
 
 export function selectionAlignments(state) {
   const values = new Set();
-  state.doc.nodesBetween(state.selection.from, state.selection.to, node => {
+  const collect = node => {
     const attribute = alignmentAttribute(node);
     if (!attribute) return;
     values.add(node.attrs[attribute] ?? 'left');
     return false;
-  });
+  };
+  if (state.selection.forEachCell) state.selection.forEachCell(collect);
+  else state.doc.nodesBetween(state.selection.from, state.selection.to, collect);
   return values;
 }

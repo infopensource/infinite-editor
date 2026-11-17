@@ -24,11 +24,13 @@ import { endOfDocumentPlugin } from "./plugins/end_of_document.js";
 import { selectionPlugin } from "./plugins/selection.js";
 import { handleLocalFileDrop } from "../local_file_drop.js";
 import { linkEditorPlugin } from "./commands/links.js";
+import { tableEditingPlugin } from "./tables/plugin.js";
 
 function editorPlugins(options = {}) {
   const sharedHistory = options.sharedHistory;
   return [
     ...(sharedHistory ? [] : [history()]),
+    tableEditingPlugin(),
     alignmentToolbarPlugin(),
     changesPlugin({ editor: options.changeEditor }),
     linkEditorPlugin({ onEdit: options.onLinkEdit }),

@@ -1,6 +1,8 @@
 import { Fragment } from "prosemirror-model";
 import { assertInfiniteAst } from "./infinite_ast.js";
 import { blockMetadata } from "./block_metadata.js";
+import { readTableMetadata } from "../tables/format.js";
+import { normalizeTable } from "../tables/state.js";
 
 function withMark(nodes, mark) {
   return nodes.map((node) => node.mark(mark.addToSet(node.marks)));
@@ -107,18 +109,22 @@ export function documentFromInfiniteAst(input, schema) {
           return schema.nodes.list_item.create({ checked: item.checked ?? null, indent: metadata.listIndent, continuation: metadata.continuation && content[0].content.size === 0 }, content);
         }))];
       }
-      case "table":
-        return [schema.nodes.table.create(
-          { align: node.align ?? [] },
+      case "table": {
+        const first = readTableMetadata(node.children[0]?.children[0]?.children || []);
+        const tableAttrs = first.table || {};
+        return [normalizeTable(schema.nodes.table.create(
+          { align: node.align ?? [], ...tableAttrs },
           node.children.map((row, rowIndex) => schema.nodes.table_row.create(
             null,
             row.children.map((cell, cellIndex) => {
-              const { children, attrs } = blockMetadata(cell.children);
-              return schema.nodes[rowIndex === 0 ? "table_header" : "table_cell"].create(
-                { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null }, inline(children));
+              const metadata = readTableMetadata(cell.children);
+              const { children, attrs } = blockMetadata(metadata.children);
+              return schema.nodes[rowIndex === 0 && tableAttrs.header !== false ? "table_header" : "table_cell"].create(
+                { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null, ...metadata.cell }, inline(children));
             }),
           )),
-        )];
+        ))];
+      }
       case "page_break":
         return [schema.nodes.page_break.create({ source: node.source })];
       case "definition":

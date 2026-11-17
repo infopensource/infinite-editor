@@ -156,6 +156,7 @@ impl RenderedDocument {
             const pages = [...document.querySelectorAll('.document-page-content')];
             return '<!doctype html><html><head><meta charset="utf-8"></head><body>' + pages.map(page => {
                 const copy = page.cloneNode(true);
+                for (const covered of copy.querySelectorAll('[data-table-covered="true"]')) covered.remove();
                 const images = [...page.querySelectorAll('img')];
                 [...copy.querySelectorAll('img')].forEach((image,index) => {
                     const rect = images[index].getBoundingClientRect();
@@ -172,7 +173,11 @@ impl RenderedDocument {
                 for (const element of copy.querySelectorAll('[style*="text-align"]')) {
                     const wrapper = document.createElement('div');
                     wrapper.setAttribute('custom-style', 'InfiniteAlign' + element.style.textAlign);
-                    element.replaceWith(wrapper); wrapper.appendChild(element);
+                    if (element.matches('td,th')) {
+                        wrapper.append(...element.childNodes); element.appendChild(wrapper);
+                    } else {
+                        element.replaceWith(wrapper); wrapper.appendChild(element);
+                    }
                 }
                 return copy.innerHTML;
             }).join('<div class="infinite-office-page-break"></div>') + '</body></html>';

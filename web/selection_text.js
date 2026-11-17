@@ -15,6 +15,10 @@ function leafText(node) {
 
 /** Extract visible selected content for the shared Rust counting engine. */
 export function selectedVisibleText(state) {
+  if (state.selection.forEachCell) {
+    const text = []; state.selection.forEachCell(node => text.push(node.textBetween(0, node.content.size, '\n', leafText)));
+    return text.join('\n').trim();
+  }
   const { from, to, empty } = state.selection;
   if (empty) return null;
 

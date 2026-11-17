@@ -1,3 +1,4 @@
+import { tableMetadata } from './wysiwyg/tables/format.js';
 // Keep the ribbon command format identical in the source and rich editors.
 export function tableDimensions(command) {
   if (command === "table") return { rows: 2, columns: 2 };
@@ -10,10 +11,10 @@ export function tableDimensions(command) {
     ? { rows, columns } : null;
 }
 
-export function tableMarkdown(rows, columns) {
+export function tableMarkdown(rows, columns, header = true) {
   const row = (cells) => `| ${cells.join(" | ")} |`;
   return [
-    row(Array.from({ length: columns }, (_, index) => `列 ${index + 1}`)),
+    row(Array.from({ length: columns }, (_, index) => `${header ? `列 ${index + 1}` : ''}${index === 0 && !header ? tableMetadata({ header: false }) : ''}`)),
     row(Array.from({ length: columns }, () => "---")),
     ...Array.from({ length: rows - 1 }, () => row(Array(columns).fill(""))),
   ].join("\n");

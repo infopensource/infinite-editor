@@ -6,6 +6,7 @@ import { readPageFurniture, publishPageFurniture } from "./page_furniture.js";
 import { openPageFurnitureDialog } from "./page_furniture_dialog.js";
 import { minimalTextChange } from "./text_change.js";
 import { tableDimensions, tableMarkdown } from "./table_insert.js";
+import { openTablePicker, closeTablePicker } from "./table_picker.js";
 import { handleLocalFileDrop } from "./local_file_drop.js";
 import { openLinkDialog } from "./link_dialog.js";
 import { markdownLink, sourceLinkContext } from "./markdown_links.js";
@@ -702,15 +703,15 @@ function insertMarkdownBlock(content) {
   } });
 }
 
-function insertMarkdownTable(rows, columns) {
+function insertMarkdownTable(rows, columns, header = true) {
   if (!controller) return { ok: false, changed: false, error: "Markdown 文档控制器尚未初始化" };
   const line = controller.state.doc.lineAt(controller.state.selection.main.from);
   const before = line.from === 0 ? "" : "\n";
   return applySourceTransaction({
-    changes: { from: line.from, insert: `${before}${tableMarkdown(rows, columns)}\n\n` },
+    changes: { from: line.from, insert: `${before}${tableMarkdown(rows, columns, header)}\n\n` },
     selection: {
       anchor: line.from + before.length + 2,
-      head: line.from + before.length + 5,
+      head: line.from + before.length + 2 + (header ? 3 : 0),
     },
   });
 }
@@ -762,6 +763,12 @@ function editMarkdownLink(remove = false) {
 }
 
 function sourceCommand(name) {
+  if (name === 'table_picker') {
+    const session = controller;
+    const sourceView = [...views.values()].find(entry => entry.view.hasFocus)?.view ?? views.values().next().value?.view;
+    openTablePicker({ onInsert: (rows, columns, header) => { if (controller === session) insertMarkdownTable(rows, columns, header); }, onClose: () => { if (controller === session) sourceView?.focus(); } });
+    return { ok: true, changed: false, opened: true };
+  }
   if (name === "undo" || name === "redo") {
     const changed = historyCommand(name === "undo" ? undo : redo, name);
     return { ok: true, changed, revision: controller?.editRevision ?? null };
@@ -1153,6 +1160,7 @@ window.InfiniteMarkdownEditor = {
   },
 
   detach(hostId) {
+    closeTablePicker();
     sourceLinkDialog?.close(false);
     sourceLinkDialog = null;
     disconnectScrollSync(hostId);

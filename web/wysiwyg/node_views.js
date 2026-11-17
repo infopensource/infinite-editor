@@ -1,6 +1,7 @@
 import { cancelMathRender } from "./math_render_queue.js";
 import { openMathEditor, renderMath } from "./math_editor.js";
 import { resolveResource } from "../resource_path.js";
+import { TableNodeView } from "./tables/format.js";
 
 class ImageNodeView {
   constructor(node, resources) {
@@ -139,6 +140,7 @@ class TaskListItemNodeView {
 
 export function createNodeViews(resourceProvider = () => ({})) {
   return {
+    table: node => new TableNodeView(node),
     image: (node) => new ImageNodeView(node, resourceProvider),
     math_inline: (node, view, getPos) => new MathNodeView(node, false, view, getPos),
     math_block: (node, view, getPos) => new MathNodeView(node, true, view, getPos),

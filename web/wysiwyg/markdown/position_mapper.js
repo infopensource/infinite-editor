@@ -1,4 +1,5 @@
 import { BLOCK_METADATA, blockMetadata } from "./block_metadata.js";
+import { isTableMetadata } from "../tables/format.js";
 
 const AST_LEAF_KINDS = new Set([
   "text", "code_inline", "math_inline", "hard_break", "image", "image_reference",
@@ -20,8 +21,8 @@ function astLeaves(documentNode) {
   const output = [];
   const visit = (nodes, parentPath = []) => nodes.forEach((node, index) => {
     const path = [...parentPath, index];
-    if (node.kind === "opaque_inline" && BLOCK_METADATA.test(node.source)
-      && nodes.slice(index + 1).every(next => next.kind === "opaque_inline" && BLOCK_METADATA.test(next.source))) return;
+    if (node.kind === "opaque_inline" && (BLOCK_METADATA.test(node.source) || isTableMetadata(node.source))
+      && nodes.slice(index + 1).every(next => next.kind === "opaque_inline" && (BLOCK_METADATA.test(next.source) || isTableMetadata(next.source)))) return;
     if (node.kind === "paragraph") {
       const content = blockMetadata(node.children).children;
       if (content.length === 1 && content[0].kind === "text" && content[0].value === "\u00a0") return;

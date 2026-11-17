@@ -172,6 +172,32 @@
     font-weight: 600;
 }
 
+/* Table editing chrome lives outside the document and never affects pagination. */
+.infinite-table-tools { position: fixed; inset: 0; z-index: 500; pointer-events: none; user-select: none; }
+.infinite-table-tools[hidden], .infinite-table-menu[hidden] { display: none !important; }
+.infinite-table-tool { position: fixed; pointer-events: auto; box-sizing: border-box; border: 1px solid transparent; border-radius: 3px; padding: 0; background: var(--ie-accent-background, #eee7f4); color: var(--ie-accent, #745a94); font: 11px system-ui, sans-serif; cursor: pointer; line-height: 1; }
+.infinite-table-tool:hover, .infinite-table-tool:focus-visible { background: var(--ie-accent, #745a94); color: #fff; outline: none; }
+.infinite-table-tool.infinite-table-plus { border-radius: 50%; border-color: var(--ie-accent, #745a94); background: var(--ie-panel-background, #fff); font-size: 15px; }
+.infinite-table-tool.infinite-table-plus:hover { background: var(--ie-accent, #745a94); }
+.infinite-table-handle { cursor: grab; touch-action: none; }
+.infinite-table-tool.infinite-table-resize { cursor: col-resize; background: transparent; border: 0; touch-action: none; }
+.infinite-table-resize:hover { box-shadow: inset 2px 0 var(--ie-accent, #745a94); }
+.infinite-pm-host .infinite-table-selected-cell { background-color: var(--ie-accent-background, #e7d9f4) !important; box-shadow: inset 0 0 0 1px var(--ie-accent, #745a94); }
+.infinite-pm-host .infinite-table-borders-outer td, .infinite-pm-host .infinite-table-borders-outer th { border-color: transparent; }
+.infinite-pm-host .infinite-table-borders-outer { border: 1px solid #94a3b8; }
+.infinite-pm-host .infinite-table-borders-none td, .infinite-pm-host .infinite-table-borders-none th { border-color: transparent; }
+.infinite-pm-host .infinite-table-banded tr:nth-child(even) td:not([style*="background-color"]) { background-color: #f5f3f8; }
+.infinite-table-menu { position: fixed; z-index: 1001; width: 215px; max-height: min(620px, 85vh); overflow: auto; padding: 5px; border: 1px solid var(--ie-panel-border, #d7cce2); border-radius: 6px; box-shadow: 0 7px 24px #24202d30; background: var(--ie-panel-background, #fff); color: var(--ie-chrome-text, #334155); font: 12px system-ui, sans-serif; }
+.infinite-table-menu button { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 3px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.infinite-table-menu button:hover { background: var(--ie-accent-background, #eee7f4); }
+.infinite-table-menu button:disabled { opacity: .4; cursor: default; }
+.infinite-table-menu label { display: flex; align-items: center; justify-content: space-between; padding: 6px 9px; }
+.infinite-table-menu input[type="color"] { width: 32px; height: 25px; padding: 1px; border: 1px solid #ccc; }
+.infinite-pm-host .infinite-table-moving { opacity: .4; }
+.infinite-table-moving-ghost { position: fixed; z-index: 1100; pointer-events: none; padding: 8px 13px; border-radius: 4px; background: #745a94; color: #fff; font: 12px system-ui, sans-serif; box-shadow: 0 3px 16px #3333; }
+.infinite-table-drop-marker { position: fixed; z-index: 1099; height: 3px; background: #9872bf; pointer-events: none; }
+@media print { .infinite-table-tools, .infinite-table-menu, .infinite-table-moving-ghost, .infinite-table-drop-marker { display: none !important; } }
+
 .infinite-pm-host ul,
 .infinite-pm-host ol {
     margin: 0 0 12px 24px;
