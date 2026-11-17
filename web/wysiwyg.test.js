@@ -10,7 +10,7 @@ import { toolbarCommands } from "./wysiwyg/commands/toolbar.js";
 import { installWysiwygBridge, WysiwygBridgeSession } from "./wysiwyg/bridge.js";
 import { remarkReferenceBackend } from "./wysiwyg/markdown/backend.js";
 import { MarkdownPositionMapper } from "./wysiwyg/markdown/position_mapper.js";
-import { selectedCharacterCount } from "./selection_character_count.js";
+import { selectedVisibleText } from "./selection_text.js";
 import {
   calculatePaginationBoundaries,
   calculatePaginationLayout,
@@ -132,14 +132,14 @@ function selectionListDepth(state) {
   return depth;
 }
 
-test("selected character count visits only visible selected rich-text content", () => {
+test("selected visible text excludes surrounding rich-text content", () => {
   const state = createEditorState("前 **选 中** ![图 片](view.png) $x + y$ 后");
   const from = textPosition(state.doc, "选 中");
   const mathPosition = nodePosition(state.doc, "math_inline");
   const selection = TextSelection.create(state.doc, from, mathPosition + 1);
 
-  assert.equal(selectedCharacterCount(state.apply(state.tr.setSelection(selection))), 7);
-  assert.equal(selectedCharacterCount(state), null);
+  assert.equal(selectedVisibleText(state.apply(state.tr.setSelection(selection))), "选 中 \n图 片\n \nx + y");
+  assert.equal(selectedVisibleText(state), null);
 });
 
 test("rich-text selection status is debounced independently of document snapshots", async () => {
@@ -158,7 +158,30 @@ test("rich-text selection status is debounced independently of document snapshot
   ));
 
   await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.deepEqual(statuses, [{ selected: true, character_count: 2 }]);
+  assert.deepEqual(statuses, [{ selected: true, text: "甲 乙" }]);
+});
+
+test("rich-text selection sends visible text to the shared counting engine", () => {
+  const statuses = [];
+  const markdown = "Hello, 世界! next";
+  const session = new WysiwygBridgeSession({
+    host: document.getElementById("host"),
+    ast: remarkReferenceBackend.parse(markdown),
+    markdown,
+    documentRevision: 1,
+    onSelectionChange: (status) => statuses.push(status),
+  });
+  activeEditor = session.editor;
+  session.editor.view.dispatch(session.editor.state.tr.setSelection(
+    TextSelection.create(session.editor.state.doc, 1, 11),
+  ));
+  session.publishSelectionChange();
+  assert.deepEqual(statuses, [{ selected: true, text: "Hello, 世界!" }]);
+  session.editor.view.dispatch(session.editor.state.tr.setSelection(
+    TextSelection.create(session.editor.state.doc, 1),
+  ));
+  session.publishSelectionChange();
+  assert.deepEqual(statuses.at(-1), { selected: false });
 });
 
 function harness(markdown) {

@@ -1,5 +1,6 @@
 use markdown::mdast::Node;
 
+use super::word_count::WordCounter;
 use super::InfiniteAstDocument;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,16 +43,21 @@ impl ParserGateway {
         InfiniteAstDocument::from_markdown_rs(source)
     }
 
-    /// Counts visible characters instead of Markdown source punctuation.
-    pub fn character_count(&self, source: &str) -> usize {
-        markdown::to_mdast(source, &math_parse_options())
-            .map(|root| visible_character_count(&root))
-            .unwrap_or_else(|_| {
-                source
-                    .chars()
-                    .filter(|character| !character.is_whitespace())
-                    .count()
-            })
+    /// Counts visible text with Word-style multilingual rules, excluding Markdown syntax.
+    pub fn word_count(&self, source: &str) -> usize {
+        let mut counter = WordCounter::default();
+        match markdown::to_mdast(source, &math_parse_options()) {
+            Ok(root) => count_visible_words(&root, &mut counter),
+            Err(_) => counter.push_str(source),
+        }
+        counter.finish()
+    }
+
+    /// Selected rich text is already visible text; never reinterpret it as Markdown.
+    pub fn plain_text_word_count(&self, text: &str) -> usize {
+        let mut counter = WordCounter::default();
+        counter.push_str(text);
+        counter.finish()
     }
 }
 
@@ -198,33 +204,100 @@ fn math_options() -> markdown::Options {
     }
 }
 
-fn count_non_whitespace(value: &str) -> usize {
-    value
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .count()
-}
-
-fn visible_character_count(node: &Node) -> usize {
+fn count_visible_words(node: &Node, counter: &mut WordCounter) {
     if let Some(children) = node.children() {
-        return children.iter().map(visible_character_count).sum();
+        // Inline marks and links preserve word continuity; blocks separate words.
+        let inline = matches!(
+            node,
+            Node::Emphasis(_)
+                | Node::Strong(_)
+                | Node::Delete(_)
+                | Node::Link(_)
+                | Node::LinkReference(_)
+        );
+        if !inline {
+            counter.boundary();
+        }
+        for child in children {
+            count_visible_words(child, counter);
+        }
+        if !inline {
+            counter.boundary();
+        }
+        return;
     }
 
     match node {
-        Node::Text(node) => count_non_whitespace(&node.value),
-        Node::InlineCode(node) => count_non_whitespace(&node.value),
-        Node::Code(node) => count_non_whitespace(&node.value),
-        Node::InlineMath(node) => count_non_whitespace(&node.value),
-        Node::Math(node) => count_non_whitespace(&node.value),
-        Node::Image(node) => count_non_whitespace(&node.alt),
-        Node::ImageReference(node) => count_non_whitespace(&node.alt),
-        _ => 0,
+        Node::Text(node) => counter.push_str(&node.value),
+        Node::InlineCode(node) => counter.push_str(&node.value),
+        Node::Code(node) => {
+            counter.boundary();
+            counter.push_str(&node.value);
+            counter.boundary();
+        }
+        Node::InlineMath(node) => count_atomic_words(&node.value, counter),
+        Node::Math(node) => count_atomic_words(&node.value, counter),
+        Node::Image(node) => count_atomic_words(&node.alt, counter),
+        Node::ImageReference(node) => count_atomic_words(&node.alt, counter),
+        Node::Break(_) => counter.boundary(),
+        Node::Html(node)
+            if matches!(node.value.trim().to_ascii_lowercase().as_str(), "<br>" | "<br/>" | "<br />") =>
+        {
+            counter.boundary();
+        }
+        _ => {}
     }
+}
+
+fn count_atomic_words(text: &str, counter: &mut WordCounter) {
+    counter.boundary();
+    counter.push_str(text);
+    counter.boundary();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_count_matches_shared_plain_text_cases() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/word_counts.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let source = case["text"].as_str().unwrap();
+            assert_eq!(
+                ParserGateway::markdown_rs().word_count(source),
+                case["count"].as_u64().unwrap() as usize,
+                "{source:?}"
+            );
+            assert_eq!(
+                ParserGateway::markdown_rs().plain_text_word_count(source),
+                case["count"].as_u64().unwrap() as usize,
+                "plain text: {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_count_preserves_inline_words_and_separates_blocks() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/word_count_documents.json"
+        )).unwrap();
+        for case in cases.as_array().unwrap() {
+            let source = case["markdown"].as_str().unwrap();
+            let expected = case["count"].as_u64().unwrap() as usize;
+            assert_eq!(
+                ParserGateway::markdown_rs().word_count(source),
+                expected,
+                "{source:?}"
+            );
+            assert_eq!(
+                ParserGateway::markdown_rs().plain_text_word_count(case["text"].as_str().unwrap()),
+                expected,
+                "selected text: {source:?}"
+            );
+        }
+    }
 
     #[test]
     fn renders_paragraph_alignment() {
@@ -272,7 +345,7 @@ mod tests {
         );
         assert!(!html.contains("infinite-editor:"), "{html}");
         assert_eq!(
-            parser.character_count("正文<!-- infinite-editor:indent=2 -->"),
+            parser.word_count("正文<!-- infinite-editor:indent=2 -->"),
             2
         );
     }
@@ -412,16 +485,16 @@ mod tests {
     }
 
     #[test]
-    fn counts_visible_characters_without_markdown_or_whitespace() {
+    fn counts_visible_words_without_markdown_or_whitespace() {
         let source = "# 标题\n\n这是 **粗体** 和 [链接](https://example.com)。\n\n```rust\nfn main() {}\n```";
 
-        assert_eq!(ParserGateway::markdown_rs().character_count(source), 20);
+        assert_eq!(ParserGateway::markdown_rs().word_count(source), 13);
     }
 
     #[test]
     fn counts_table_text_and_image_alt_text() {
         let source = "| 名称 | 值 |\n| --- | --- |\n| 图片 | ![风景](view.png) |";
 
-        assert_eq!(ParserGateway::markdown_rs().character_count(source), 7);
+        assert_eq!(ParserGateway::markdown_rs().word_count(source), 7);
     }
 }

@@ -1,0 +1,262 @@
+[
+  {
+    "text": "",
+    "count": 0
+  },
+  {
+    "text": " \t\n　 ",
+    "count": 0
+  },
+  {
+    "text": "Hello world",
+    "count": 2
+  },
+  {
+    "text": "Hello, world! This is a test.",
+    "count": 6
+  },
+  {
+    "text": "one\ttwo\nthree　four five",
+    "count": 5
+  },
+  {
+    "text": "don't can't we’re O’Neill",
+    "count": 4
+  },
+  {
+    "text": "state-of-the-art well‐known non‑breaking",
+    "count": 3
+  },
+  {
+    "text": "one--two three—four five/six",
+    "count": 4
+  },
+  {
+    "text": "你好世界",
+    "count": 4
+  },
+  {
+    "text": "你好，世界！这是中文。",
+    "count": 11
+  },
+  {
+    "text": "繁體中文，简体中文。",
+    "count": 10
+  },
+  {
+    "text": "中文English混排test",
+    "count": 6
+  },
+  {
+    "text": "你好 world，欢迎使用 Infinite Editor！",
+    "count": 11
+  },
+  {
+    "text": "𠮷𠀀𰀀〇",
+    "count": 4
+  },
+  {
+    "text": "禰󠄀好",
+    "count": 2
+  },
+  {
+    "text": "café café naïve naïve",
+    "count": 4
+  },
+  {
+    "text": "abc123 2026 中文123测试",
+    "count": 7
+  },
+  {
+    "text": "😀 👨‍👩‍👧‍👦 !!! ，。——",
+    "count": 5
+  },
+  {
+    "text": "Hi, this is a test",
+    "count": 5,
+    "source": "https://learn.microsoft.com/en-us/answers/questions/4999402/microsoft-pinyin-chinese-input-counts-punctuation"
+  },
+  {
+    "text": "Hi， this is a test",
+    "count": 6,
+    "source": "https://learn.microsoft.com/en-us/answers/questions/4999402/microsoft-pinyin-chinese-input-counts-punctuation"
+  },
+  {
+    "text": "Hello,world!",
+    "count": 1,
+    "source": "https://writing.stackexchange.com/questions/31234/does-microsoft-word-give-a-correct-word-count"
+  },
+  {
+    "text": "Hello，world！",
+    "count": 4
+  },
+  {
+    "text": "你好，世界！",
+    "count": 6
+  },
+  {
+    "text": "你好hello, 世界world!",
+    "count": 6
+  },
+  {
+    "text": "Hello你好, world世界!",
+    "count": 8
+  },
+  {
+    "text": "3.14 https://example.com/a/b user@example.com and/or",
+    "count": 4
+  },
+  {
+    "text": "alpha , beta !",
+    "count": 4
+  },
+  {
+    "text": "alpha - beta",
+    "count": 3
+  },
+  {
+    "text": "alpha – beta",
+    "count": 2
+  },
+  {
+    "text": "こんにちは",
+    "count": 5
+  },
+  {
+    "text": "カタカナ",
+    "count": 4
+  },
+  {
+    "text": "こんにちは、世界！",
+    "count": 9
+  },
+  {
+    "text": "日本語とEnglishの混在。",
+    "count": 9
+  },
+  {
+    "text": "が が ガ ガ",
+    "count": 4
+  },
+  {
+    "text": "スーパー",
+    "count": 4
+  },
+  {
+    "text": "𛀀𛀁",
+    "count": 2
+  },
+  {
+    "text": "ｶﾀｶﾅ",
+    "count": 4
+  },
+  {
+    "text": "ＡＢＣ１２３",
+    "count": 6
+  },
+  {
+    "text": "안녕하세요 세계",
+    "count": 7
+  },
+  {
+    "text": "مرحبا بالعالم",
+    "count": 2
+  },
+  {
+    "text": "مَرْحَبًا بِالْعَالَمِ",
+    "count": 2
+  },
+  {
+    "text": "السَّلَامُ عَلَيْكُمْ",
+    "count": 2
+  },
+  {
+    "text": "مرحبًا، بالعالم!",
+    "count": 2
+  },
+  {
+    "text": "مرحبا،بالعالم",
+    "count": 2
+  },
+  {
+    "text": "مرحبا؟كيف الحال؟",
+    "count": 3
+  },
+  {
+    "text": "⁧مَرْحَبًا⁩ بالعالم",
+    "count": 2
+  },
+  {
+    "text": "می‌روم",
+    "count": 1
+  },
+  {
+    "text": "مـرحـبا بالعالم",
+    "count": 2
+  },
+  {
+    "text": "नमस्ते दुनिया",
+    "count": 2
+  },
+  {
+    "text": "שָׁלוֹם עוֹלָם",
+    "count": 2
+  },
+  {
+    "text": "゙َّ‏⁧⁩",
+    "count": 0
+  },
+  {
+    "text": "alpha​beta",
+    "count": 2
+  },
+  {
+    "text": "alphabeta",
+    "count": 2
+  },
+  {
+    "text": "你好、こんにちは، مَرْحَبًا world!",
+    "count": 10
+  },
+  {
+    "text": "ทุกสองสัปดาห์",
+    "count": 3,
+    "source": "https://docs.rs/icu_segmenter/2.1.1/icu_segmenter/struct.WordSegmenter.html"
+  },
+  {
+    "text": "ภาษาไทยภาษาไทย",
+    "count": 4
+  },
+  {
+    "text": "aภาษาไทยภาษาไทยb",
+    "count": 6
+  },
+  {
+    "text": "မြန်မာစာမြန်မာစာမြန်မာစာ",
+    "count": 4
+  },
+  {
+    "text": "ქართული ენა",
+    "count": 2
+  },
+  {
+    "text": "Հայերեն լեզու",
+    "count": 2
+  },
+  {
+    "text": "Привет, мир!",
+    "count": 2
+  },
+  {
+    "text": "བོད་ཡིག",
+    "count": 2
+  },
+  {
+    "text": "አማርኛ፡ቋንቋ",
+    "count": 2
+  },
+  {
+    "text": "한글",
+    "count": 2
+  }
+]

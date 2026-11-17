@@ -1,5 +1,6 @@
 mod infinite_ast;
 mod parser;
+mod word_count;
 
 pub use infinite_ast::InfiniteAstDocument;
 pub(crate) use parser::math_parse_options;

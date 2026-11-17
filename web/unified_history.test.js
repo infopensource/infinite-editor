@@ -373,7 +373,7 @@ test('a shared rich commit cannot overwrite rich selection status with a delayed
     await new Promise(resolve => setTimeout(resolve, 180));
     const status = JSON.parse(document.getElementById('selection-status-bridge').value);
     assert.equal(status.selected, true);
-    assert.equal(typeof status.character_count, 'number');
+    assert.equal(typeof status.text, 'string');
     assert.equal(status.markdown, undefined);
   } finally { session.destroy(); }
 });

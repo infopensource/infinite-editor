@@ -1,0 +1,82 @@
+[
+  {
+    "markdown": "hel**lo** [world](https://example.com)",
+    "text": "hello world",
+    "count": 2
+  },
+  {
+    "markdown": "one\n\ntwo\n\n# three\n\n- four\n- five",
+    "text": "one\ntwo\nthree\n\n\nfour\n\nfive",
+    "count": 5
+  },
+  {
+    "markdown": "one  \ntwo",
+    "text": "one\ntwo",
+    "count": 2
+  },
+  {
+    "markdown": "one<br>two<br/>three<br />four",
+    "text": "one\ntwo\nthree\nfour",
+    "count": 4
+  },
+  {
+    "markdown": "| hello | world |\n| --- | --- |\n| 中文 | English |",
+    "text": "hello\nworld\n\n中文\nEnglish",
+    "count": 5
+  },
+  {
+    "markdown": "before![hello world](view.png)after",
+    "text": "before\nhello world\nafter",
+    "count": 4
+  },
+  {
+    "markdown": "hello`world` 中文",
+    "text": "helloworld 中文",
+    "count": 3
+  },
+  {
+    "markdown": "before$x + y$after",
+    "text": "before\nx + y\nafter",
+    "count": 5
+  },
+  {
+    "markdown": "```rust\nfn main() {}\n```",
+    "text": "fn main() {}",
+    "count": 3
+  },
+  {
+    "markdown": "你好，**世界**！Hello, world!",
+    "text": "你好，世界！Hello, world!",
+    "count": 8
+  },
+  {
+    "markdown": "こ**んに**ちは、世界！",
+    "text": "こんにちは、世界！",
+    "count": 9
+  },
+  {
+    "markdown": "مَ**رْ**حَبًا بِالْعَالَمِ",
+    "text": "مَرْحَبًا بِالْعَالَمِ",
+    "count": 2
+  },
+  {
+    "markdown": "ทุก**สอง**สัปดาห์",
+    "text": "ทุกสองสัปดาห์",
+    "count": 3
+  },
+  {
+    "markdown": "ᄒ**ᅡᆫ**글",
+    "text": "한글",
+    "count": 2
+  },
+  {
+    "markdown": "`**你好**`",
+    "text": "**你好**",
+    "count": 4
+  },
+  {
+    "markdown": "pre[^1]fix\n\n[^1]: note",
+    "text": "prefix\n\nnote",
+    "count": 2
+  }
+]

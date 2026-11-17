@@ -8,9 +8,9 @@ pub fn StatusBar(
     markdown_preview_open: bool,
     status_hint: String,
     current_file: Option<String>,
-    character_count: usize,
+    word_count: usize,
     selection_active: bool,
-    selected_character_count: Option<usize>,
+    selected_word_count: Option<usize>,
     current_page: usize,
     total_pages: usize,
     on_markdown_click: EventHandler<()>,
@@ -64,13 +64,13 @@ pub fn StatusBar(
                 span { class: "status-file", title: file_label.clone(), "{file_label}" }
                 span { class: "status-dot", "•" }
                 if selection_active {
-                    if let Some(selected_count) = selected_character_count {
+                    if let Some(selected_count) = selected_word_count {
                         span { class: "status-count", "字数：{selected_count}（已选）" }
                     } else {
                         span { class: "status-count", "字数：统计中（已选）" }
                     }
                 } else {
-                    span { class: "status-count", "字数：{character_count}" }
+                    span { class: "status-count", "字数：{word_count}" }
                 }
                 if editor_mode == EditorMode::Wysiwyg {
                     span { class: "status-dot", "•" }

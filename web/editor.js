@@ -95,7 +95,7 @@ function scheduleSelectionStatus() {
   if (selectionStatusTimer) clearTimeout(selectionStatusTimer);
   selectionStatusTimer = null;
   const scope = documentScheduler().scope;
-  // Rich selections use their own model and character count. A delayed source
+  // Rich selections send visible text from their own model. A delayed source
   // projection must not overwrite that status after a view handoff.
   if (scope) {
     if (scope.mode === 'source') scope.schedule('selection-status', emitSelectionStatus,

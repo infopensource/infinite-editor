@@ -1,16 +1,3 @@
-const WHITESPACE = /\s/u;
-
-function countNonWhitespace(value, from = 0, to = value.length) {
-  let count = 0;
-  for (let index = from; index < to;) {
-    const codePoint = value.codePointAt(index);
-    const character = String.fromCodePoint(codePoint);
-    if (!WHITESPACE.test(character)) count += 1;
-    index += character.length;
-  }
-  return count;
-}
-
 function leafText(node) {
   switch (node.type.name) {
     case "image":
@@ -22,24 +9,27 @@ function leafText(node) {
     case "opaque_block":
       return node.attrs.source ?? "";
     default:
-      return "";
+      return null;
   }
 }
 
-/** Count only visible, selected ProseMirror content without serializing the document. */
-export function selectedCharacterCount(state) {
+/** Extract visible selected content for the shared Rust counting engine. */
+export function selectedVisibleText(state) {
   const { from, to, empty } = state.selection;
   if (empty) return null;
 
-  let count = 0;
+  const chunks = [];
   state.doc.nodesBetween(from, to, (node, position) => {
+    if (node.isBlock) chunks.push("\n");
     if (node.isText) {
       const start = Math.max(0, from - position);
       const end = Math.min(node.text.length, to - position);
-      count += countNonWhitespace(node.text, start, end);
+      chunks.push(node.text.slice(start, end));
     } else if (node.isLeaf && from <= position && to >= position + node.nodeSize) {
-      count += countNonWhitespace(leafText(node));
+      const text = leafText(node);
+      if (text !== null) chunks.push("\n", text, "\n");
+      else if (node.type.name === "hard_break") chunks.push("\n");
     }
   });
-  return count;
+  return chunks.join("").trim();
 }

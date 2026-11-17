@@ -6,7 +6,7 @@ import { remarkReferenceBackend } from "../markdown/backend.js";
 import { assertInfiniteAst } from "../markdown/infinite_ast.js";
 import { resolveResource } from "../../resource_path.js";
 import { TextSelection } from "prosemirror-state";
-import { selectedCharacterCount } from "../../selection_character_count.js";
+import { selectedVisibleText } from "../../selection_text.js";
 import { readScrollProgress, restoreScrollProgress, isScrollBoundary, anchorScrollTop } from "../../scroll_progress.js";
 
 export const WYSIWYG_BRIDGE_VERSION = 1;
@@ -38,7 +38,7 @@ export class WysiwygBridgeSession {
     this.pendingDocumentTimer = null;
     this.changeTimer = null;
     this.selectionTimer = null;
-    this.lastSelectionCount = undefined;
+    this.lastSelectionText = undefined;
     this.changeDebounceMs = changeDebounceMs;
     this.dirty = false;
     this.destroyed = false;
@@ -155,10 +155,10 @@ export class WysiwygBridgeSession {
 
   publishSelectionChange() {
     if (this.destroyed) return;
-    const count = selectedCharacterCount(this.editor.state);
-    if (count === this.lastSelectionCount) return;
-    this.lastSelectionCount = count;
-    this.onSelectionChange?.(count === null ? { selected: false } : { selected: true, character_count: count });
+    const text = selectedVisibleText(this.editor.state);
+    if (text === this.lastSelectionText) return;
+    this.lastSelectionText = text;
+    this.onSelectionChange?.(text === null ? { selected: false } : { selected: true, text });
   }
 
   handlePaste(view, event) {

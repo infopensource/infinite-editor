@@ -49,7 +49,13 @@ struct SelectionStatus {
     #[serde(default)]
     markdown: Option<String>,
     #[serde(default)]
-    character_count: Option<usize>,
+    text: Option<String>,
+}
+
+#[derive(Clone, PartialEq)]
+enum SelectedCountText {
+    Markdown(String),
+    Plain(String),
 }
 
 #[cfg(feature = "desktop")]
@@ -329,10 +335,10 @@ pub fn WordWorkspace() -> Element {
     };
     let current_document = document();
     let count_source = use_memo(move || document.read().markdown.clone());
-    let mut character_count = use_signal(|| 0usize);
+    let mut word_count = use_signal(|| 0usize);
     let mut selection_active = use_signal(|| false);
-    let mut selected_source = use_signal(|| None::<String>);
-    let mut selected_character_count = use_signal(|| None::<usize>);
+    let mut selected_source = use_signal(|| None::<SelectedCountText>);
+    let mut selected_word_count = use_signal(|| None::<usize>);
     let mut page_status = use_signal(|| PageStatus {
         current: 1,
         total: 1,
@@ -341,11 +347,11 @@ pub fn WordWorkspace() -> Element {
         let source = count_source();
         async move {
             if let Ok(count) = super::background::run(move || {
-                ParserGateway::markdown_rs().character_count(&source)
+                ParserGateway::markdown_rs().word_count(&source)
             })
             .await
             {
-                character_count.set(count);
+                word_count.set(count);
             }
         }
     });
@@ -355,12 +361,16 @@ pub fn WordWorkspace() -> Element {
             let Some(source) = source else { return };
             let requested_source = source.clone();
             if let Ok(count) = super::background::run(move || {
-                ParserGateway::markdown_rs().character_count(&source)
+                let parser = ParserGateway::markdown_rs();
+                match source {
+                    SelectedCountText::Markdown(source) => parser.word_count(&source),
+                    SelectedCountText::Plain(text) => parser.plain_text_word_count(&text),
+                }
             })
             .await
             {
                 if selected_source.read().as_ref() == Some(&requested_source) {
-                    selected_character_count.set(Some(count));
+                    selected_word_count.set(Some(count));
                 }
             }
         }
@@ -384,7 +394,7 @@ pub fn WordWorkspace() -> Element {
         editor_revision.set(0);
         selection_active.set(false);
         selected_source.set(None);
-        selected_character_count.set(None);
+        selected_word_count.set(None);
         page_status.set(PageStatus {
             current: 1,
             total: 1,
@@ -409,7 +419,7 @@ pub fn WordWorkspace() -> Element {
         editor_revision.set(0);
         selection_active.set(false);
         selected_source.set(None);
-        selected_character_count.set(None);
+        selected_word_count.set(None);
         page_status.set(PageStatus {
             current: 1,
             total: 1,
@@ -1027,13 +1037,13 @@ pub fn WordWorkspace() -> Element {
                         selection_active.set(status.selected);
                         if !status.selected {
                             selected_source.set(None);
-                            selected_character_count.set(None);
-                        } else if let Some(count) = status.character_count {
-                            selected_source.set(None);
-                            selected_character_count.set(Some(count));
+                            selected_word_count.set(None);
+                        } else if let Some(text) = status.text {
+                            selected_word_count.set(None);
+                            selected_source.set(Some(SelectedCountText::Plain(text)));
                         } else if let Some(source) = status.markdown {
-                            selected_character_count.set(None);
-                            selected_source.set(Some(source));
+                            selected_word_count.set(None);
+                            selected_source.set(Some(SelectedCountText::Markdown(source)));
                         }
                     },
                     paper_mode: paper.mode,
@@ -1158,9 +1168,9 @@ pub fn WordWorkspace() -> Element {
                 markdown_preview_open: markdown_preview_open(),
                 status_hint: status_hint(),
                 current_file: Some(title_name),
-                character_count: character_count(),
+                word_count: word_count(),
                 selection_active: selection_active(),
-                selected_character_count: selected_character_count(),
+                selected_word_count: selected_word_count(),
                 current_page: page_status.read().current,
                 total_pages: page_status.read().total,
                 on_markdown_click: move |_| {
