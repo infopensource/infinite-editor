@@ -39,6 +39,7 @@ pub enum RibbonTab {
     File,
     Home,
     Insert,
+    Table,
     Draw,
     Layout,
     References,
@@ -47,11 +48,12 @@ pub enum RibbonTab {
 }
 
 impl RibbonTab {
-    pub fn all() -> [RibbonTab; 8] {
+    pub fn all() -> [RibbonTab; 9] {
         [
             RibbonTab::File,
             RibbonTab::Home,
             RibbonTab::Insert,
+            RibbonTab::Table,
             RibbonTab::Draw,
             RibbonTab::Layout,
             RibbonTab::References,
@@ -65,6 +67,7 @@ impl RibbonTab {
             RibbonTab::File => "文件",
             RibbonTab::Home => "开始",
             RibbonTab::Insert => "插入",
+            RibbonTab::Table => "表格",
             RibbonTab::Draw => "绘图",
             RibbonTab::Layout => "布局",
             RibbonTab::References => "引用",

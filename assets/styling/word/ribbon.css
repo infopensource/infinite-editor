@@ -129,6 +129,27 @@
 .table-insert-button { border-color: var(--ie-panel-border, #d1d5db); cursor: pointer; }
 .table-insert-button svg { width: 18px; height: 18px; color: var(--ie-accent, #3978ad); }
 .table-insert-button:hover { background: var(--ie-chrome-hover, #e9f0f6); }
+
+.table-ribbon-actions .ribbon-small,
+.table-ribbon-toggle { min-height: 28px; padding: 3px 5px; }
+.table-ribbon-alignments { grid-template-columns: repeat(4, max-content); }
+.table-ribbon-alignments .table-ribbon-icon { min-height: 28px; padding: 4px; }
+.table-ribbon-icon svg { width: 17px; height: 17px; color: var(--ie-accent, #3978ad); }
+.table-ribbon-vertical { grid-column: 1 / -1; }
+.table-ribbon-select, .table-ribbon-fill input {
+    min-height: 28px;
+    border: 1px solid var(--ie-panel-border, #d1d5db);
+    border-radius: 4px;
+    background: var(--ie-panel-background, #fff);
+    color: var(--ie-chrome-text, #334155);
+    font: inherit;
+    font-size: 12px;
+}
+.table-ribbon-fill { display: flex; align-items: center; gap: 4px; }
+.table-ribbon-fill input { width: 28px; padding: 2px; }
+.ribbon-panel [data-table-ribbon-command]:disabled,
+.ribbon-panel [data-table-ribbon-field]:disabled { opacity: .45; cursor: default; }
+
 .infinite-table-picker { position: fixed; z-index: 1100; width: 255px; padding: 13px; border: 1px solid var(--ie-panel-border, #d7cce2); border-radius: 6px; background: var(--ie-panel-background, #fff); color: var(--ie-chrome-text, #334155); box-shadow: 0 8px 28px #24202d30; font: 12px system-ui, sans-serif; }
 .infinite-table-picker[hidden] { display: none; }
 .infinite-table-picker-title { display: flex; justify-content: space-between; margin-bottom: 12px; }

@@ -4,19 +4,82 @@ import { closeHistory } from 'prosemirror-history';
 import { insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns } from './model.js';
 import { TableSelection, selectedTable, readTable, writeTable, completeRectangle } from './state.js';
 
+const ribbonButtons = new Set([
+  'row-before', 'row-after', 'col-before', 'col-after', 'delete-rows', 'delete-cols',
+  'merge', 'split', 'clear', 'delete-table', 'select-all', 'distribute', 'header', 'banded',
+]);
+const horizontalAlignments = ['left', 'center', 'right', 'justify'];
+const verticalAlignments = ['top', 'middle', 'bottom'];
+const borderStyles = ['all', 'outer', 'none'];
+
+export function parseTableRibbonCommand(command) {
+  const parts = command.split(':');
+  const [prefix, action, value] = parts;
+  if (prefix !== 'table_edit') return null;
+  if (parts.length === 2 && ribbonButtons.has(action)) return { action };
+  if (parts.length !== 3) return null;
+  if (action === 'fill' && (value === 'none' || /^#[\da-f]{6}$/i.test(value))) {
+    return { action, value: value === 'none' ? null : value };
+  }
+  if ((action === 'align' && horizontalAlignments.includes(value))
+    || (action === 'valign' && verticalAlignments.includes(value))
+    || (action === 'borders' && borderStyles.includes(value))) return { action, value };
+  return null;
+}
+
+export function tableRibbonContext(state) {
+  const context = selectedTable(state);
+  return context && state.selection.to <= context.pos + context.node.nodeSize ? context : null;
+}
+
+export function canEditTable(context, name) {
+  if (!context?.cells.length) return false;
+  const { model, cells } = context;
+  switch (name) {
+    case 'merge': return cells.length > 1 && !!completeRectangle(model, cells);
+    case 'split': return cells.some(item => item.rs > 1 || item.cs > 1);
+    case 'row-before':
+    case 'row-after': return model.rows < 100;
+    case 'col-before':
+    case 'col-after': return model.cols < 20;
+    case 'distribute': return model.cols > 1;
+    default: return true;
+  }
+}
+
+export function tableRibbonCommand(name) {
+  const command = parseTableRibbonCommand(name);
+  if (!command) return null;
+  return (state, dispatch) => tableRibbonContext(state) !== null
+    && tableCommand(command.action, command.value)(state, dispatch);
+}
+
 export function tableCommand(name, value) {
   return (state, dispatch) => {
     const context = selectedTable(state);
-    if (!context || !context.cells.length) return false;
+    if (!canEditTable(context, name)) return false;
     const { model, cells, node, pos } = context;
+    if (!dispatch) return true;
+    if (name === 'select-all') {
+      dispatch(state.tr.setSelection(new TableSelection(state.doc, pos, model.cells.map(cell => cell.pos))));
+      return true;
+    }
+    if (name === 'align' || name === 'valign' || name === 'fill') {
+      if (name === 'align' && !horizontalAlignments.includes(value)) return false;
+      if (name === 'valign' && !verticalAlignments.includes(value)) return false;
+      if (name === 'fill' && value !== null && !/^#[\da-f]{6}$/i.test(value)) return false;
+      const transaction = closeHistory(state.tr).setMeta('infinite-structural-command', true);
+      for (const cell of cells) {
+        const cellNode = state.doc.nodeAt(cell.pos);
+        if (cellNode.attrs[name] !== value) {
+          transaction.setNodeMarkup(cell.pos, undefined, { ...cellNode.attrs, [name]: value });
+        }
+      }
+      if (transaction.docChanged) dispatch(transaction.scrollIntoView());
+      return transaction.docChanged;
+    }
     const rowIds = [...new Set(cells.flatMap(item => Array.from({ length: item.rs }, (_, index) => item.r + index)))].sort((a, b) => a - b);
     const colIds = [...new Set(cells.flatMap(item => Array.from({ length: item.cs }, (_, index) => item.c + index)))].sort((a, b) => a - b);
-    const bounds = completeRectangle(model, cells);
-    if (name === 'merge' && (cells.length < 2 || !bounds)) return false;
-    if (name === 'split' && !cells.some(item => item.rs > 1 || item.cs > 1)) return false;
-    if (['row-before', 'row-after'].includes(name) && model.rows >= 100) return false;
-    if (['col-before', 'col-after'].includes(name) && model.cols >= 20) return false;
-    if (!dispatch) return true;
     const transaction = closeHistory(state.tr).setMeta('infinite-structural-command', true).setMeta('uiEvent', 'table');
     let focus = { r: cells[0].r, c: cells[0].c }, selectionCells = null, remove = name === 'delete-table';
     if (name === 'row-before' || name === 'row-after') {
@@ -35,6 +98,7 @@ export function tableCommand(name, value) {
       transaction.setSelection(selected.map(transaction.doc, transaction.mapping));
       dispatch(transaction.scrollIntoView()); return true;
     } else if (name === 'merge') {
+      const bounds = completeRectangle(model, cells);
       let content = Fragment.empty;
       for (const item of [...cells].sort((a, b) => a.r - b.r || a.c - b.c)) {
         if (!item.content.size) continue;
@@ -51,9 +115,7 @@ export function tableCommand(name, value) {
       resizeColumns(model, value.boundary, value.delta);
     } else if (name === 'header') model.header = value ?? !model.header;
     else if (name === 'banded') model.banded = value ?? !model.banded;
-    else if (name === 'borders') { if (!['all', 'outer', 'none'].includes(value)) return false; model.borders = value; }
-    else if (name === 'fill') { if (value !== null && !/^#[\da-fA-F]{6}$/.test(value)) return false; cells.forEach(item => { item.fill = value; }); }
-    else if (name === 'valign') { if (!['top', 'middle', 'bottom'].includes(value)) return false; cells.forEach(item => { item.valign = value; }); }
+    else if (name === 'borders') { if (!borderStyles.includes(value)) return false; model.borders = value; }
     else if (!remove) return false;
     if (remove) {
       transaction.delete(pos, pos + node.nodeSize);

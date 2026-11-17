@@ -93,6 +93,10 @@ pub fn RibbonPanel(
                         on_action: on_editor_command,
                     }
                 },
+                RibbonTab::Table => rsx! {
+                    TableInsertGroup { on_action: on_editor_command }
+                    TableEditingGroups { on_action: on_editor_command }
+                },
                 RibbonTab::View => rsx! {
                     Group {
                         title: "视图",
@@ -214,6 +218,130 @@ fn TableInsertGroup(on_action: EventHandler<String>) -> Element {
                 }
             }
             div { class: "group-title", "表格" }
+        }
+    }
+}
+
+#[component]
+fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
+    rsx! {
+        TableCommandGroup {
+            title: "行与列",
+            actions: vec![
+                ("上方插入行", "row-before", "↑"),
+                ("下方插入行", "row-after", "↓"),
+                ("左侧插入列", "col-before", "←"),
+                ("右侧插入列", "col-after", "→"),
+            ],
+            on_action,
+        }
+        TableCommandGroup {
+            title: "结构与列宽",
+            actions: vec![
+                ("选中整表", "select-all", "▦"),
+                ("平均列宽", "distribute", "↔"),
+                ("合并单元格", "merge", "⊞"),
+                ("拆分单元格", "split", "⊟"),
+            ],
+            on_action,
+        }
+        TableCommandGroup {
+            title: "清除与删除",
+            actions: vec![
+                ("清空内容", "clear", "⌫"),
+                ("删除表格", "delete-table", "×"),
+                ("删除所选行", "delete-rows", "−"),
+                ("删除所选列", "delete-cols", "−"),
+            ],
+            on_action,
+        }
+        div { class: "ribbon-group", role: "group", aria_label: "单元格对齐",
+            div { class: "group-actions table-ribbon-alignments",
+                for (label, side) in [("左对齐", "left"), ("居中", "center"), ("右对齐", "right"), ("两端对齐", "justify")] {
+                    button {
+                        class: "ribbon-small table-ribbon-icon", r#type: "button",
+                        disabled: true,
+                        title: label, aria_label: label, aria_pressed: "false",
+                        "data-table-ribbon-command": "table_edit:align:{side}",
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| on_action.call(format!("table_edit:align:{side}")),
+                        {command_icon(&format!("align_{side}"))}
+                    }
+                }
+                select {
+                    class: "table-ribbon-select table-ribbon-vertical", aria_label: "垂直对齐",
+                    disabled: true, "data-table-ribbon-field": "valign",
+                    onchange: move |event| on_action.call(format!("table_edit:valign:{}", event.value())),
+                    option { value: "", disabled: true, "垂直对齐" }
+                    option { value: "top", "顶部对齐" }
+                    option { value: "middle", "垂直居中" }
+                    option { value: "bottom", "底部对齐" }
+                }
+            }
+            div { class: "group-title", "单元格对齐" }
+        }
+        div { class: "ribbon-group", role: "group", aria_label: "表格样式",
+            div { class: "group-actions table-ribbon-styles",
+                for (label, action) in [("首行为表头", "header"), ("隔行底色", "banded")] {
+                    button {
+                        class: "ribbon-small table-ribbon-toggle", r#type: "button",
+                        disabled: true, aria_pressed: "false",
+                        "data-table-ribbon-command": "table_edit:{action}",
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| on_action.call(format!("table_edit:{action}")),
+                        "{label}"
+                    }
+                }
+                select {
+                    class: "table-ribbon-select", aria_label: "表格边框",
+                    disabled: true, "data-table-ribbon-field": "borders",
+                    onchange: move |event| on_action.call(format!("table_edit:borders:{}", event.value())),
+                    option { value: "all", "所有边框" }
+                    option { value: "outer", "仅外边框" }
+                    option { value: "none", "无边框" }
+                }
+                div { class: "table-ribbon-fill",
+                    input {
+                        r#type: "color", aria_label: "单元格底色", title: "单元格底色",
+                        disabled: true, "data-table-ribbon-field": "fill",
+                        onchange: move |event| on_action.call(format!("table_edit:fill:{}", event.value())),
+                    }
+                    button {
+                        class: "ribbon-small table-ribbon-toggle", r#type: "button",
+                        disabled: true, "data-table-ribbon-command": "table_edit:fill:none",
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| on_action.call("table_edit:fill:none".into()),
+                        "清除底色"
+                    }
+                }
+            }
+            div { class: "group-title", "表格样式" }
+        }
+    }
+}
+
+#[component]
+fn TableCommandGroup(
+    title: &'static str,
+    actions: Vec<(&'static str, &'static str, &'static str)>,
+    on_action: EventHandler<String>,
+) -> Element {
+    rsx! {
+        div { class: "ribbon-group", role: "group", aria_label: title,
+            div { class: "group-actions table-ribbon-actions",
+                for (label, action, icon) in actions {
+                    button {
+                        class: "ribbon-small", r#type: "button",
+                        disabled: true, title: label,
+                        "data-table-ribbon-command": "table_edit:{action}",
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| on_action.call(format!("table_edit:{action}")),
+                        span { class: "ribbon-command-icon", aria_hidden: "true", "{icon}" }
+                        "{label}"
+                    }
+                }
+            }
+            div { class: "group-title", "{title}" }
         }
     }
 }

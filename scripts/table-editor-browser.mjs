@@ -16,6 +16,14 @@ export async function testTableEditor({ send, evaluate, until, output }) {
     await pause(50);
   };
   const cell = (r, c) => `${table} tbody > tr:nth-child(${r + 1}) > :nth-child(${c + 1})`;
+  const ribbon = action => `[data-table-ribbon-command="table_edit:${action}"]`;
+  const switchTab = label => evaluate(`[...document.querySelectorAll('.tabs-row button')].find(button=>button.textContent.trim()===${JSON.stringify(label)}).click()`);
+  const setTableField = (field, value) => evaluate(`(() => {
+    const input = document.querySelector('[data-table-ribbon-field="${field}"]');
+    if (input.disabled) throw Error('Table field disabled: ${field}');
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
   const toSource = async () => {
     await evaluate(`[...document.querySelectorAll('.status-right button')].find(b=>b.textContent.startsWith('Markdown')).click()`);
     await until(`!!document.querySelector('.cm-editor') && !document.querySelector('[data-slot="dialog-content"]')`, 'Source mode not ready');
@@ -30,6 +38,9 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await toSource(); await click('.cm-content'); await key('a', 'KeyA', 2, 65); await send('Input.insertText', { text: fixture });
   await until(`window.InfiniteMarkdownEditor.getValue().includes('分析局限')`, 'Source fixture not committed'); await toRich();
   await click(`${rich} > p:first-child`);
+  await switchTab('表格');
+  await until(`document.querySelector(${JSON.stringify(ribbon('row-after'))})?.disabled`, 'Table editing controls should be disabled outside a table');
+  assert.equal(await evaluate(`document.querySelector('[data-table-picker]').disabled`), false);
   await until(`!document.querySelector('.infinite-table-tools:not([hidden])')`, 'Idle table chrome is visible');
   const idle = await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(table)}).getBoundingClientRect();return {w:r.width,h:r.height};})()`);
   await click(cell(1, 0));
@@ -41,28 +52,40 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   checks.push('production editor: idle chrome hidden; active chrome shown; body size unchanged; no cell grips');
 
   await click(cell(1, 0)); await click(cell(2, 1), 8);
+  await until(`!document.querySelector(${JSON.stringify(ribbon('merge'))}).disabled`, 'Merge should be enabled for a rectangular selection');
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 4);
   await click(cell(3, 2), 2); assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 5);
+  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(ribbon('merge'))}).disabled`));
   await click(cell(3, 2), 2); assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 4);
-  await context(1, 0, 'merge');
+  await click(ribbon('merge'));
   await until(`document.querySelector(${JSON.stringify(cell(1, 0))})?.rowSpan===2`, 'Merge did not update real document');
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0))}).colSpan`), 2);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0))}).querySelector('strong')?.textContent==='引言'`));
   await until(`window.InfiniteMarkdownEditor.getValue().includes('infinite-editor:cell=2;2')`, 'Merge was not committed to Markdown');
   const merged = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
   await toSource(); assert.equal(await evaluate(`document.querySelectorAll('.infinite-table-tools').length`), 0);
-  assert.ok(await evaluate(`document.querySelector('#markdown-math-preview td[rowspan="2"][colspan="2"]')`));
+  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`));
+  await until(`!!document.querySelector('#markdown-math-preview td[rowspan="2"][colspan="2"]')`, 'Source preview did not render the merged cell');
   await toRich(); await until(`document.querySelector(${JSON.stringify(cell(1, 0))})?.rowSpan===2`, 'Rust AST round trip lost merged cells');
   assert.equal(await evaluate(`window.InfiniteMarkdownEditor.getValue()`), merged);
   checks.push('Shift/Ctrl real cell selection; merge retains bold; Markdown and Rust mode round trip preserve spans');
 
-  await context(1, 0, 'split');
+  await click(cell(1, 0));
+  await until(`!document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`, 'Split should be enabled for a merged cell');
+  await click(ribbon('split'));
   await click(cell(1, 0)); await click(cell(3, 2), 2);
-  await evaluate(`[...document.querySelectorAll('.tabs-row button')].find(b=>b.textContent==='开始').click()`);
-  await click('[data-paragraph-alignment="center"]');
+  await click(ribbon('align:center'));
   await until(`getComputedStyle(document.querySelector(${JSON.stringify(cell(1, 0))})).textAlign==='center'`, 'Cell alignment failed');
   assert.equal(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(cell(3, 2))})).textAlign`), 'center');
   assert.notEqual(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(cell(2, 2))})).textAlign`), 'center');
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(ribbon('align:center'))}).getAttribute('aria-pressed')`), 'true');
+  await setTableField('valign', 'middle');
+  await until(`document.querySelector(${JSON.stringify(cell(1, 0))}).style.verticalAlign==='middle'`, 'Vertical alignment did not apply');
+  await setTableField('borders', 'outer');
+  await until(`document.querySelector(${JSON.stringify(table)}).classList.contains('infinite-table-borders-outer')`, 'Border control did not apply');
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(table)})).outlineStyle`), 'solid');
+  await setTableField('fill', '#ccbbee');
+  await until(`document.querySelector(${JSON.stringify(cell(1, 0))}).style.backgroundColor==='rgb(204, 187, 238)'`, 'Fill control did not apply');
   await click(cell(1, 0));
   await until(`!!document.querySelector('.infinite-table-tools:not([hidden]) [data-resize="0"]')`, 'Resize handle missing');
   const before = await evaluate(`[...document.querySelector(${JSON.stringify(table)}).querySelectorAll('col')].map(e=>parseFloat(e.style.width))`);
@@ -75,8 +98,11 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   assert.ok(Math.abs(after.reduce((a, b) => a + b, 0) - 100) < .01);
   await context(1, 0, 'header');
   await until(`document.querySelector(${JSON.stringify(table)}).querySelectorAll('th').length===0`, 'Header toggle failed');
-  await toSource(); assert.equal(await evaluate(`document.querySelectorAll('#markdown-math-preview th').length`), 0); await toRich();
+  await toSource();
+  await until(`!!document.querySelector('#markdown-math-preview td') && !document.querySelector('#markdown-math-preview th')`, 'Source preview did not remove the header');
+  await toRich();
   checks.push('noncontiguous selection alignment; real column dragging; optional header; source preview retains layout');
+  checks.push('Table ribbon tracks selection and mode; merge, split, alignment, borders and fill execute from controls');
 
   await click(cell(1, 0)); await until(`!!document.querySelector('.infinite-table-tools:not([hidden]) [data-table-select]')`, 'Whole-table handle missing');
   await click('.infinite-table-tools [data-table-select]');
@@ -97,15 +123,25 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click('.infinite-table-tools [data-table-add-row="4"]');
   await until(`document.querySelector(${JSON.stringify(table)}).rows.length===5`, 'Row insertion failed');
   await key('z', 'KeyZ', 2, 90); await until(`document.querySelector(${JSON.stringify(table)}).rows.length===4`, 'Row insertion undo failed');
+  await click(cell(1, 0));
+  await click(ribbon('row-after'));
+  await until(`document.querySelector(${JSON.stringify(table)}).rows.length===5`, 'Table ribbon insertion failed');
+  await click(ribbon('delete-rows'));
+  await until(`document.querySelector(${JSON.stringify(table)}).rows.length===4`, 'Table ribbon did not delete the inserted row');
+  await click('[data-table-picker]');
+  await until(`!!document.querySelector('.infinite-table-picker')`, 'Table tab did not open the grid');
+  await key('Escape', 'Escape', 0, 27);
   await evaluate(`[...document.querySelectorAll('.tabs-row button')].find(b=>b.textContent==='插入').click()`);
   await click('[data-table-picker]'); await until(`!!document.querySelector('.infinite-table-picker')`, 'Production table picker missing');
   await key('ArrowRight', 'ArrowRight', 0, 39); await key('Enter', 'Enter', 0, 13);
   await until(`document.querySelectorAll(${JSON.stringify(table)}).length===2`, 'Grid picker did not insert in real editor');
   await key('z', 'KeyZ', 2, 90); await until(`document.querySelectorAll(${JSON.stringify(table)}).length===1`, 'Table insertion undo failed');
   await click(`${rich} > p:last-child`); await until(`!document.querySelector('.infinite-table-tools:not([hidden])')`, 'Idle chrome visible after actions');
-  checks.push('real row insertion and undo; grid insertion via Dioxus ribbon; chrome hidden when editing ends');
+  checks.push('row insertion and deletion through the Table tab; both insertion entry points; chrome hidden when editing ends');
   const screenshot = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(output, 'table-editor-idle.png'), Buffer.from(screenshot.data, 'base64'));
   await click(cell(1, 0)); await until(`!!document.querySelector('.infinite-table-tools:not([hidden]) [data-table-select]')`, 'Active chrome not restored');
+  await switchTab('表格');
+  await until(`!document.querySelector(${JSON.stringify(ribbon('row-after'))}).disabled`, 'Table ribbon did not react when reopened');
   const active = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(output, 'table-editor-active.png'), Buffer.from(active.data, 'base64'));
   return { ok: true, checks, output };
 }

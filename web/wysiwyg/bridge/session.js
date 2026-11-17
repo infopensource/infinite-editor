@@ -2,6 +2,7 @@ import { toolbarCommands } from "../commands/toolbar.js";
 import { blockCommands } from "../commands/blocks.js";
 import { tableDimensions } from "../../table_insert.js";
 import { openTablePicker, closeTablePicker } from "../../table_picker.js";
+import { tableRibbonCommand } from "../tables/commands.js";
 import { MinimalWysiwygEditor, wysiwygSchema } from "../editor.js";
 import { remarkReferenceBackend } from "../markdown/backend.js";
 import { assertInfiniteAst } from "../markdown/infinite_ast.js";
@@ -409,7 +410,7 @@ export class WysiwygBridgeSession {
       return this.historyCommand(name);
     }
     const dimensions = tableDimensions(name);
-    const command = this.commands[name] ?? (dimensions
+    const command = this.commands[name] ?? tableRibbonCommand(name) ?? (dimensions
       ? blockCommands(wysiwygSchema).table(dimensions.rows, dimensions.columns)
       : null);
     if (!command) return { ok: false, changed: false, error: `未知 WYSIWYG 命令：${name}` };

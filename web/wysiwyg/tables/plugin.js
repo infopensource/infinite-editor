@@ -2,7 +2,7 @@ import { Plugin, TextSelection } from 'prosemirror-state';
 import { Fragment, Slice } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable } from './state.js';
-import { tableCommand, tableTab, moveTable } from './commands.js';
+import { canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable } from './commands.js';
 import { resizeColumns } from './model.js';
 
 const tools = new WeakMap();
@@ -66,6 +66,16 @@ class TableTools {
     });
     if (this.window.ResizeObserver) { this.resizeObserver = new this.window.ResizeObserver(() => this.schedule()); this.resizeObserver.observe(view.dom); }
     this.observer = new this.window.MutationObserver(() => this.schedule()); this.observer.observe(view.dom, { childList: true, subtree: true });
+    this.ribbonRoot = view.dom.closest('.word-shell');
+    if (this.ribbonRoot) {
+      this.ribbonObserver = new this.window.MutationObserver(records => {
+        const ribbonChanged = records.some(({ target, addedNodes }) => target.closest?.('.ribbon-panel')
+          || [...addedNodes].some(node => node.matches?.('.ribbon-panel')));
+        if (ribbonChanged) this.updateRibbon(this.view.state);
+      });
+      this.ribbonObserver.observe(this.ribbonRoot, { childList: true, subtree: true });
+      this.updateRibbon(view.state);
+    }
     this.schedule();
   }
   run(name, value) { const changed = tableCommand(name, value)(this.view.state, transaction => this.view.dispatch(transaction)); this.view.focus(); this.schedule(); return changed; }
@@ -73,9 +83,37 @@ class TableTools {
   update(previous) {
     if (previous.doc !== this.view.state.doc || !previous.selection.eq(this.view.state.selection)) {
       if (this.view.hasFocus()) this.engaged = !!selectedTable(this.view.state);
+      this.updateRibbon(this.view.state);
     }
     if (previous.doc !== this.view.state.doc && this.gesture && this.gesture.doc !== this.view.state.doc) this.cancelGesture();
     this.schedule();
+  }
+  updateRibbon(state) {
+    const ribbon = this.ribbonRoot?.querySelector('.ribbon-panel');
+    const buttons = ribbon?.querySelectorAll('[data-table-ribbon-command]');
+    if (!buttons?.length) return;
+    const context = state && tableRibbonContext(state);
+    const uniformCellValue = (field, fallback) => {
+      const cells = context?.cells ?? [];
+      const value = cells[0]?.[field] ?? fallback;
+      return cells.every(cell => (cell[field] ?? fallback) === value) ? value : '';
+    };
+    const align = uniformCellValue('align', 'left');
+    for (const button of buttons) {
+      const { action, value } = parseTableRibbonCommand(button.dataset.tableRibbonCommand);
+      button.disabled = !canEditTable(context, action);
+      if (!button.hasAttribute('aria-pressed')) continue;
+      const pressed = !button.disabled && (action === 'align' ? align === value : context.model[action]);
+      button.setAttribute('aria-pressed', String(!!pressed));
+      button.classList.toggle('active', !!pressed);
+    }
+    for (const input of ribbon.querySelectorAll('[data-table-ribbon-field]')) {
+      const field = input.dataset.tableRibbonField;
+      input.disabled = !context?.cells.length;
+      if (field === 'valign') input.value = context ? uniformCellValue(field, 'top') : '';
+      if (field === 'borders') input.value = context?.model.borders ?? 'all';
+      if (field === 'fill') input.value = uniformCellValue(field, '') || '#ffffff';
+    }
   }
   render() {
     const { view } = this, context = selectedTable(view.state);
@@ -218,6 +256,8 @@ class TableTools {
   }
   destroy() {
     this.cancelGesture(); this.disposed = true;
+    this.ribbonObserver?.disconnect();
+    this.updateRibbon(null);
     if (this.frame) this.window.cancelAnimationFrame(this.frame);
     this.listen.forEach(remove => remove()); this.observer.disconnect(); this.resizeObserver?.disconnect(); this.overlay.remove(); this.menu.remove();
   }
