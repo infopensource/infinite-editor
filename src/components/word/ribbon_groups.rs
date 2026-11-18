@@ -203,21 +203,44 @@ pub fn RibbonPanel(
 }
 
 #[component]
+fn RibbonPrimaryCommand(
+    label: String,
+    icon: Element,
+    #[props(default)] dropdown: bool,
+    onclick: EventHandler<MouseEvent>,
+    #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
+) -> Element {
+    rsx! {
+        button {
+            class: "ribbon-primary-command",
+            r#type: "button",
+            onmousedown: move |event| event.prevent_default(),
+            onauxclick: move |event| event.prevent_default(),
+            onclick: move |event| onclick.call(event),
+            ..attributes,
+            span { class: "ribbon-primary-icon", aria_hidden: "true", {icon} }
+            span { class: "ribbon-primary-label",
+                "{label}"
+                if dropdown {
+                    span { aria_hidden: "true", " ▾" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn TableInsertGroup(on_action: EventHandler<String>) -> Element {
     rsx! {
         div { class: "ribbon-group table-insert-group", role: "group", aria_label: "插入表格",
             div { class: "group-main table-insert-main",
-                button {
-                    class: "ribbon-small table-insert-button", r#type: "button",
+                RibbonPrimaryCommand {
+                    label: "表格",
+                    icon: command_icon("table"),
+                    dropdown: true,
                     title: "展开网格插入表格", aria_haspopup: "dialog",
                     "data-table-picker": "true",
-                    onmousedown: move |event| event.prevent_default(),
                     onclick: move |_| on_action.call("table_picker".into()),
-                    span { class: "ribbon-command-icon", aria_hidden: "true",
-                        {command_icon("table")}
-                    }
-                    "表格"
-                    span { aria_hidden: "true", "▾" }
                 }
             }
             div { class: "group-title", "表格" }
@@ -354,17 +377,15 @@ fn ClipboardGroup(on_action: EventHandler<String>) -> Element {
     rsx! {
         div { class: "ribbon-group clipboard-group", role: "group", aria_label: "剪贴板",
             div { class: "clipboard-main",
-                button {
-                    class: "clipboard-paste", r#type: "button", title: "粘贴剪贴板内容",
-                    onmousedown: move |event| event.prevent_default(),
-                    onauxclick: move |event| event.prevent_default(),
+                RibbonPrimaryCommand {
+                    label: "粘贴",
+                    title: "粘贴剪贴板内容",
                     "data-clipboard-action": "paste",
                     onclick: move |_| on_action.call("paste".into()),
-                    svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                    icon: rsx! { svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round",
                         path { d: "M8 4h2a2 2 0 0 1 4 0h2v3H8V4Z" }
                         path { d: "M7 6H5v15h14V6h-2M8 12h8M8 16h6" }
-                    }
-                    span { "粘贴" }
+                    } },
                 }
                 div { class: "clipboard-secondary",
                     button { class: "clipboard-small", r#type: "button", title: "剪切选中文本",

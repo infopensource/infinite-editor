@@ -126,10 +126,6 @@
 }
 
 .table-size-times { color: var(--ie-muted-text, #6b7280); }
-.table-insert-button { border-color: var(--ie-panel-border, #d1d5db); cursor: pointer; }
-.table-insert-button svg { width: 18px; height: 18px; color: var(--ie-accent, #3978ad); }
-.table-insert-button:hover { background: var(--ie-chrome-hover, #e9f0f6); }
-
 .table-ribbon-actions .ribbon-small,
 .table-ribbon-toggle { min-height: 28px; padding: 3px 5px; }
 .table-ribbon-alignments { grid-template-columns: repeat(4, max-content); }
@@ -165,7 +161,7 @@
 .infinite-table-insert-dialog input[type="number"] { width: 100px; padding: 7px; border: 1px solid #ccc; border-radius: 4px; }
 .infinite-table-insert-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
 .infinite-table-insert-dialog button { padding: 7px 15px; border: 1px solid #ccc; background: transparent; color: inherit; border-radius: 4px; cursor: pointer; }
-.table-insert-button:focus-visible, .table-size-field input:focus-visible {
+.table-size-field input:focus-visible {
     outline: 2px solid var(--ie-accent, #3978ad);
     outline-offset: 1px;
 }
@@ -268,7 +264,7 @@
 }
 
 .clipboard-main { display: flex; align-items: center; gap: 3px; }
-.clipboard-paste, .clipboard-small {
+.ribbon-primary-command, .clipboard-small {
     border: 1px solid transparent;
     border-radius: 4px;
     background: transparent;
@@ -276,14 +272,22 @@
     cursor: pointer;
     font: inherit;
 }
-.clipboard-paste { width: 70px; height: 76px; display: grid; place-content: center; justify-items: center; gap: 5px; font-size: 12px; }
-.clipboard-paste svg { width: 30px; height: 30px; color: var(--ie-accent, #3978ad); }
+.ribbon-primary-command {
+    width: 70px;
+    height: 76px;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 5px;
+    font-size: 12px;
+}
+.ribbon-primary-icon svg { display: block; width: 30px; height: 30px; color: var(--ie-accent, #3978ad); }
 .clipboard-secondary { display: grid; align-content: center; gap: 3px; }
 .clipboard-small { width: 70px; height: 32px; display: flex; align-items: center; gap: 7px; padding: 0 5px; text-align: left; font-size: 12px; }
 .clipboard-symbol { width: 17px; color: var(--ie-accent, #3978ad); font-size: 17px; text-align: center; }
 .clipboard-symbol svg { display: block; width: 17px; height: 17px; }
-.clipboard-paste:hover, .clipboard-small:hover { background: var(--ie-chrome-hover, #e9f0f6); border-color: var(--ie-panel-border, #d1d5db); }
-.clipboard-paste:focus-visible, .clipboard-small:focus-visible { outline: 2px solid var(--ie-accent, #3978ad); outline-offset: 1px; }
+.ribbon-primary-command:hover, .clipboard-small:hover { background: var(--ie-chrome-hover, #e9f0f6); border-color: var(--ie-panel-border, #d1d5db); }
+.ribbon-primary-command:focus-visible, .clipboard-small:focus-visible { outline: 2px solid var(--ie-accent, #3978ad); outline-offset: 1px; }
 
 .editor-surface {
     display: block;
