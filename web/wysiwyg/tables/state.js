@@ -1,8 +1,17 @@
-import { Fragment } from 'prosemirror-model';
+import { Fragment, Slice } from 'prosemirror-model';
 import { Selection, SelectionRange, TextSelection } from 'prosemirror-state';
 import { grid, normalizeRange, selectedCells } from './model.js';
 
 export const isCell = node => node && ['table_cell', 'table_header'].includes(node.type.name);
+
+export const cellCaret = (doc, pos, direction = 1) => {
+  const cell = doc.nodeAt(pos);
+  const inside = direction > 0 ? pos + 1 : pos + cell.nodeSize - 1;
+  const $inside = doc.resolve(inside);
+  const text = Selection.findFrom($inside, direction, true);
+  return text && text.from > pos && text.to < pos + cell.nodeSize
+    ? text : Selection.near($inside, direction);
+};
 
 export function tableAt(doc, position) {
   if (position < 0 || position > doc.content.size) return null;
@@ -20,11 +29,13 @@ export function readTable(node, pos = 0) {
   node.forEach((row, _offset, r) => {
     let cellPos = rowPos + 1;
     row.forEach((item, _offset, c) => {
-      if (!item.attrs.covered) result.cells.push({ id: `${r}:${c}`, r, c, rs: item.attrs.rowspan || 1, cs: item.attrs.colspan || 1, text: item.textContent, content: item.content, align: item.attrs.align, fill: item.attrs.fill, valign: item.attrs.valign, pos: cellPos });
+      if (!item.attrs.covered) result.cells.push({ id: `${r}:${c}`, r, c, rs: item.attrs.rowspan || 1, cs: item.attrs.colspan || 1, text: item.textContent, content: item.content, header: item.type.name === 'table_header', align: item.attrs.align, fill: item.attrs.fill, valign: item.attrs.valign, pos: cellPos });
       cellPos += item.nodeSize;
     });
     rowPos += row.nodeSize;
   });
+  result.customHeaders = result.cells.some(cell => cell.header !== (cell.r === 0 && result.header));
+  result.explicitWidths = Boolean(node.attrs.widths.length);
   return result;
 }
 
@@ -34,15 +45,17 @@ export function writeTable(schema, model) {
     const cells = [];
     for (let c = 0; c < model.cols; c++) {
       const item = slots[r][c], covered = item.r !== r || item.c !== c;
-      cells.push(schema.nodes[r === 0 && model.header ? 'table_header' : 'table_cell'].create({ align: covered ? model.node?.attrs.align?.[c] || null : item.align || null, rowspan: covered ? 1 : item.rs, colspan: covered ? 1 : item.cs, covered, fill: covered ? null : item.fill || null, valign: covered ? 'top' : item.valign || 'top' }, covered ? null : item.content || null));
+      const header = covered || !model.customHeaders ? r === 0 && model.header : item.header;
+      const type = schema.nodes[header ? 'table_header' : 'table_cell'];
+      cells.push(type.createAndFill({ align: covered ? model.node?.attrs.align?.[c] || null : item.align || null, rowspan: covered ? 1 : item.rs, colspan: covered ? 1 : item.cs, covered, fill: covered ? null : item.fill || null, valign: covered ? 'top' : item.valign || 'top' }, covered ? null : item.content || null));
     }
     rows.push(schema.nodes.table_row.create(null, cells));
   }
-  return schema.nodes.table.create({ ...model.node?.attrs, align: Array.from({ length: model.cols }, (_, index) => model.align?.[index] ?? null), header: model.header, widths: model.widths, borders: model.borders || 'all', banded: !!model.banded }, rows);
+  return schema.nodes.table.create({ ...model.node?.attrs, align: Array.from({ length: model.cols }, (_, index) => model.align?.[index] ?? null), header: model.header, widths: model.explicitWidths ? model.widths : [], borders: model.borders || 'all', banded: !!model.banded }, rows);
 }
 
 // Imported or manually edited GFM may have short rows or invalid span hints.
-// Keep every authored inline node visible and repair only the table structure.
+// Keep authored content visible and repair only the table structure.
 export function normalizeTable(node) {
   const schema = node.type.schema;
   const cols = Math.max(node.attrs.align?.length || 1, ...Array.from({ length: node.childCount }, (_, index) => node.child(index).childCount));
@@ -52,7 +65,7 @@ export function normalizeTable(node) {
     const cells = [];
     for (let c = 0; c < cols; c++) {
       const old = c < row.childCount ? row.child(c) : null;
-      cells.push(old || schema.nodes[r === 0 && node.attrs.header !== false ? 'table_header' : 'table_cell'].create({ align: node.attrs.align?.[c] ?? null }));
+      cells.push(old || schema.nodes[r === 0 && node.attrs.header !== false ? 'table_header' : 'table_cell'].createAndFill({ align: node.attrs.align?.[c] ?? null }));
       if (!old) changed = true;
     }
     rows.push(schema.nodes.table_row.create(row.attrs, cells));
@@ -63,7 +76,8 @@ export function normalizeTable(node) {
     const slots = grid(readTable(result));
     result.forEach((row, _offset, r) => row.forEach((cell, _offset, c) => {
       const owner = slots[r]?.[c];
-      if (!owner || cell.attrs.covered !== (owner.r !== r || owner.c !== c) || cell.attrs.covered && cell.content.size) valid = false;
+      const empty = cell.childCount === 1 && cell.firstChild.type === schema.nodes.paragraph && !cell.firstChild.content.size;
+      if (!owner || cell.attrs.covered !== (owner.r !== r || owner.c !== c) || cell.attrs.covered && !empty) valid = false;
     }));
   } catch { valid = false; }
   if (!valid) result = result.type.create(result.attrs, rows.map(row => row.type.create(row.attrs, Array.from({ length: row.childCount }, (_, index) => {
@@ -96,7 +110,7 @@ export class TableSelection extends Selection {
     cells = [...new Set(cells)].sort((a, b) => a - b).filter(pos => isCell(doc.nodeAt(pos)) && !doc.nodeAt(pos).attrs.covered && tableAt(doc, pos + 1)?.pos === tablePos);
     if (!cells.length) throw new RangeError('Table selection requires a cell');
     const ranges = cells.map(pos => new SelectionRange(doc.resolve(pos + 1), doc.resolve(pos + doc.nodeAt(pos).nodeSize - 1)));
-    super(doc.resolve((cells.includes(anchor) ? anchor : cells[0]) + 1), ranges.at(-1).$to, ranges);
+    super(cellCaret(doc, cells.includes(anchor) ? anchor : cells[0]).$from, cellCaret(doc, cells.at(-1), -1).$to, ranges);
     this.tablePos = tablePos; this.cells = cells; this.anchorCell = cells.includes(anchor) ? anchor : cells[0]; this.visible = false;
   }
   get empty() { return false; }
@@ -108,6 +122,14 @@ export class TableSelection extends Selection {
   toJSON() { return { type: 'infinite-table', tablePos: this.tablePos, cells: this.cells, anchorCell: this.anchorCell }; }
   static fromJSON(doc, json) { return new TableSelection(doc, json.tablePos, json.cells, json.anchorCell); }
   forEachCell(callback) { for (const pos of this.cells) callback(this.$anchor.doc.nodeAt(pos), pos); }
+  replace(transaction, content = Slice.empty) {
+    if (content.size) return super.replace(transaction, content);
+    for (const pos of [...this.cells].reverse()) {
+      const node = transaction.doc.nodeAt(pos);
+      transaction.replaceWith(pos + 1, pos + node.nodeSize - 1, node.type.schema.nodes.paragraph.create());
+    }
+    transaction.setSelection(this.map(transaction.doc, transaction.mapping));
+  }
   getBookmark() {
     const make = (tablePos, cells, anchor) => ({
       map: mapping => make(mapping.map(tablePos, 1), cells.map(pos => mapping.map(pos, 1)), mapping.map(anchor, 1)),

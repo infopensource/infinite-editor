@@ -13,10 +13,15 @@ function leafText(node) {
   }
 }
 
+const isTableCell = node => node.type.name === "table_cell" || node.type.name === "table_header";
+
 /** Extract visible selected content for the shared Rust counting engine. */
 export function selectedVisibleText(state) {
   if (state.selection.forEachCell) {
-    const text = []; state.selection.forEachCell(node => text.push(node.textBetween(0, node.content.size, '\n', leafText)));
+    const text = [];
+    state.selection.forEachCell(node => text.push(node.textBetween(0, node.content.size, "\n", leaf => (
+      leaf.type.name === "hard_break" ? "\n" : leafText(leaf)
+    ))));
     return text.join('\n').trim();
   }
   const { from, to, empty } = state.selection;
@@ -24,7 +29,8 @@ export function selectedVisibleText(state) {
 
   const chunks = [];
   state.doc.nodesBetween(from, to, (node, position) => {
-    if (node.isBlock) chunks.push("\n");
+    // Cell content has its own blocks, which already supply the boundary.
+    if (node.isBlock && !isTableCell(node)) chunks.push("\n");
     if (node.isText) {
       const start = Math.max(0, from - position);
       const end = Math.min(node.text.length, to - position);

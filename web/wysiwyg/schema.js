@@ -51,8 +51,8 @@ const baseSchema = new Schema({
       group: "block",
       code: true,
       defining: true,
-      parseDOM: [{ tag: "pre", preserveWhitespace: "full" }],
-      toDOM: () => ["pre", ["code", 0]],
+      parseDOM: [{ tag: "pre", preserveWhitespace: "full", getAttrs: element => ({ params: element.dataset.codeInfo || "" }) }],
+      toDOM: node => ["pre", node.attrs.params ? { "data-code-info": node.attrs.params } : {}, ["code", 0]],
     },
     horizontal_rule: {
       group: "block",
@@ -115,7 +115,7 @@ const baseSchema = new Schema({
       }],
       toDOM: (node) => [
         "div",
-        { "data-math-block": "true", "data-math-source": node.attrs.value },
+        { "data-math-block": "true", "data-math-source": node.attrs.value, ...(node.attrs.meta ? { "data-math-meta": node.attrs.meta } : {}) },
         `$$\n${node.attrs.value}\n$$`,
       ],
     },
@@ -205,14 +205,14 @@ const baseSchema = new Schema({
     },
     table_header: {
       attrs: { align: { default: null }, rowspan: { default: 1 }, colspan: { default: 1 }, covered: { default: false }, fill: { default: null }, valign: { default: 'top' } },
-      content: "inline*",
+      content: "block+",
       isolating: true,
       parseDOM: [{ tag: "th", getAttrs: readDOMCell }],
       toDOM: node => ["th", cellDOMAttrs(node), 0],
     },
     table_cell: {
       attrs: { align: { default: null }, rowspan: { default: 1 }, colspan: { default: 1 }, covered: { default: false }, fill: { default: null }, valign: { default: 'top' } },
-      content: "inline*",
+      content: "block+",
       isolating: true,
       parseDOM: [{ tag: "td", getAttrs: readDOMCell }],
       toDOM: node => ["td", cellDOMAttrs(node), 0],

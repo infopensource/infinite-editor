@@ -1,6 +1,6 @@
 import { Fragment } from "prosemirror-model";
-import { Selection, TextSelection } from "prosemirror-state";
-import { tableAt } from "../tables/state.js";
+import { Selection } from "prosemirror-state";
+import { tableAt, cellCaret } from "../tables/state.js";
 
 function insertNode(node) {
   return (state, dispatch) => {
@@ -22,7 +22,7 @@ function insertTable(node) {
         return false;
       });
     });
-    if (tablePosition !== null) tr.setSelection(TextSelection.create(tr.doc, tablePosition + 3));
+    if (tablePosition !== null) tr.setSelection(cellCaret(tr.doc, tablePosition + 2));
     dispatch(tr.scrollIntoView());
     return true;
   };
@@ -67,7 +67,7 @@ export function blockCommands(schema) {
       const rowNodes = Array.from({ length: Math.max(1, rows) }, (_, rowIndex) => {
         const cellType = rowIndex === 0 && header ? schema.nodes.table_header : schema.nodes.table_cell;
         return schema.nodes.table_row.create(null, Fragment.fromArray(
-          Array.from({ length: Math.max(1, columns) }, () => cellType.create()),
+          Array.from({ length: Math.max(1, columns) }, () => cellType.createAndFill()),
         ));
       });
       return insertTable(schema.nodes.table.create({ align, header }, rowNodes));

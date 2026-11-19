@@ -773,6 +773,18 @@ mod tests {
     }
 
     #[test]
+    fn package_round_trip_preserves_rich_table_source() {
+        let directory = test_directory();
+        let path = directory.join("table.infdoc");
+        let markdown = "<table><tbody>\n<tr><td rowspan=\"2\"><p>第一段</p><p>第二段</p><ul><li>条目</li></ul></td><td>本行</td></tr>\n<tr><td>下一行</td></tr>\n</tbody></table>";
+        let document = ProjectDocument::new(markdown.to_string());
+        save_package(&path, &document, None, None, None).unwrap();
+        let opened = open_document(&path).unwrap();
+        assert_eq!(opened.document.markdown, markdown);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn infdoc_round_trip_preserves_document_and_layout() {
         let directory = test_directory();
         let loose_path = directory.join("proposal.md");

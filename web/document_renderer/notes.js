@@ -1,4 +1,5 @@
 import { defaultNoteKind, noteKind, planNotePages } from '../notes.js';
+import { tableRowGroups } from '../table_layout.js';
 
 const before = node => ({ node: node.parentNode, offset: [...node.parentNode.childNodes].indexOf(node) });
 const end = node => ({ node, offset: node.childNodes.length });
@@ -28,10 +29,22 @@ function measureFlow(root) {
   function visit(element) {
     if (element.matches('.footnote-label')) return;
     const bounds = element.getBoundingClientRect();
-    if (element.matches('tr, img, hr, .infinite-math.math-display, .infinite-page-break')) {
-      const table = element.matches('tr') ? element.closest('table') : null;
+    if (element.matches('table')) {
+      const rows = [...element.rows];
+      for (const { from, to } of tableRowGroups(rows)) {
+        const first = rows[from], last = rows[to - 1];
+        units.push({ start: before(from ? first : element),
+          top: (from ? first.getBoundingClientRect().top : bounds.top) - origin,
+          bottom: (to < rows.length ? last.getBoundingClientRect().bottom : bounds.bottom) - origin,
+          table: from ? element : null,
+          repeatHeaderHeight: from && element.tHead && first.parentElement !== element.tHead
+            ? element.tHead.getBoundingClientRect().height : 0,
+        });
+      }
+      return;
+    }
+    if (element.matches('img, hr, .infinite-math.math-display, .infinite-page-break')) {
       units.push({ start: before(element), top: bounds.top - origin, bottom: bounds.bottom - origin,
-        ...(table?.tHead && element.parentElement !== table.tHead ? { repeatHeaderHeight: table.tHead.getBoundingClientRect().height, table } : {}),
         forcePageBreakAfter: element.matches('.infinite-page-break') });
       return;
     }
@@ -168,9 +181,12 @@ export function paginateNotes(nodes, pages, createPage, root) {
     if (page.end > page.start) {
       const copy = cloneRange(body, blocks[page.start].start, blocks[page.end]?.start ?? end(body));
       const table = blocks[page.start].table;
-      if (table?.tHead) {
+      if (table) {
         const continued = copy.querySelector('table');
-        if (continued && !continued.tHead) continued.prepend(table.tHead.cloneNode(true));
+        if (continued && !continued.tHead && table.tHead) continued.prepend(table.tHead.cloneNode(true));
+        if (continued && !continued.querySelector(':scope > colgroup')) {
+          continued.prepend(...Array.from(table.querySelectorAll(':scope > colgroup'), group => group.cloneNode(true)));
+        }
       }
       current.content.append(...copy.childNodes);
     }

@@ -23,17 +23,8 @@ export function readTableMetadata(children) {
   return { children, table, cell };
 }
 
-export function tableMetadata(attrs) {
-  if (attrs.header !== false && attrs.borders === 'all' && !attrs.banded && !attrs.widths?.length) return '';
-  return `<!-- infinite-editor:table=${attrs.header === false ? 0 : 1};${attrs.borders || 'all'};${attrs.banded ? 1 : 0};${(attrs.widths || []).join(',')} -->`;
-}
-export function cellMetadata(attrs) {
-  if (attrs.rowspan === 1 && attrs.colspan === 1 && !attrs.covered && !attrs.fill && attrs.valign === 'top') return '';
-  return `<!-- infinite-editor:cell=${attrs.rowspan || 1};${attrs.colspan || 1};${attrs.covered ? 1 : 0};${attrs.valign || 'top'};${attrs.fill || 'none'} -->`;
-}
-
 export function tableDOMAttrs(node) {
-  return { class: `infinite-editor-table infinite-table-borders-${node.attrs.borders || 'all'}${node.attrs.banded ? ' infinite-table-banded' : ''}`, 'data-table-header': String(node.attrs.header !== false) };
+  return { class: `infinite-editor-table infinite-table-borders-${node.attrs.borders || 'all'}${node.attrs.banded ? ' infinite-table-banded' : ''}`, 'data-table-header': String(node.attrs.header !== false), ...(node.attrs.align?.length ? { 'data-column-align': node.attrs.align.map(value => value || 'none').join(',') } : {}) };
 }
 export function cellDOMAttrs(node) {
   const attrs = node.attrs, style = [];
@@ -49,11 +40,12 @@ export function readDOMCell(element) {
   const color = element.style.backgroundColor;
   const rgb = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(color);
   const fill = /^#[\da-fA-F]{6}$/.test(color) ? color : rgb ? '#' + rgb.slice(1).map(value => Math.min(255, +value).toString(16).padStart(2, '0')).join('') : null;
-  return { align: ['left', 'center', 'right', 'justify'].includes(align) ? align : null, rowspan: Math.max(1, Math.min(100, element.rowSpan || 1)), colspan: Math.max(1, Math.min(20, element.colSpan || 1)), covered: element.dataset.tableCovered === 'true', valign: ['top', 'middle', 'bottom'].includes(element.style.verticalAlign) ? element.style.verticalAlign : 'top', fill };
+  return { align: ['left', 'center', 'right', 'justify'].includes(align) ? align : null, rowspan: Math.max(1, element.rowSpan), colspan: Math.max(1, element.colSpan), covered: element.dataset.tableCovered === 'true', valign: ['top', 'middle', 'bottom'].includes(element.style.verticalAlign) ? element.style.verticalAlign : 'top', fill };
 }
 export function readDOMTable(element) {
   const widths = [...element.querySelectorAll(':scope > colgroup > col')].map(column => parseFloat(column.style.width));
-  return { header: element.dataset.tableHeader !== 'false', widths: validWidths(widths) ? widths : [], borders: element.classList.contains('infinite-table-borders-none') ? 'none' : element.classList.contains('infinite-table-borders-outer') ? 'outer' : 'all', banded: element.classList.contains('infinite-table-banded') };
+  const align = element.dataset.columnAlign?.split(',').map(value => ['left', 'center', 'right', 'justify'].includes(value) ? value : null) || [];
+  return { align, header: element.dataset.tableHeader !== 'false', widths: validWidths(widths) ? widths : [], borders: element.classList.contains('infinite-table-borders-none') ? 'none' : element.classList.contains('infinite-table-borders-outer') ? 'outer' : 'all', banded: element.classList.contains('infinite-table-banded') };
 }
 
 export class TableNodeView {

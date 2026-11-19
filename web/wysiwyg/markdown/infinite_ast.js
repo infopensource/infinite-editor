@@ -148,7 +148,7 @@ export function infiniteAstFromRemark(root, source) {
         }
         return /^<!--\s*infinite-editor:page-break\s*-->$/u.test(raw.trim())
           ? { kind: "page_break", source: raw }
-          : { kind: "opaque_block", syntax: "html", source: raw };
+          : { kind: "opaque_block", syntax: "html", source: /^<table(?=[\s>])[\s\S]*<\/table>$/i.test(node.value.trim()) ? node.value : raw };
       }
       default: return {
         kind: "opaque_block",

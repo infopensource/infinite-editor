@@ -1,0 +1,269 @@
+import { parseFragment } from 'parse5';
+import { validWidths, tableDOMAttrs } from './format.js';
+
+const voidTags = new Set(['br', 'hr', 'img', 'col', 'input']);
+const discarded = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'svg', 'math', 'noscript', 'textarea']);
+const blocks = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'hr', 'table']);
+const children = node => node.childNodes || [];
+const attrs = node => Object.fromEntries((node.attrs || []).map(({ name, value }) => [name, value]));
+const text = node => node.nodeName === '#text' ? node.value : children(node).map(text).join('');
+const alignments = ['left', 'center', 'right', 'justify'];
+const asAlign = value => alignments.includes(value) ? value : null;
+const integer = (value, max) => /^\d+$/.test(value) ? Math.max(1, Math.min(max, Number(value))) : 1;
+const styleMap = value => Object.fromEntries((value || '').split(';').flatMap(declaration => {
+  const colon = declaration.indexOf(':');
+  return colon > 0 ? [[declaration.slice(0, colon).trim().toLowerCase(), declaration.slice(colon + 1).trim()]] : [];
+}));
+
+function safeUrl(value, image = false) {
+  if (!value || /[\u0000-\u0020\u007f]/u.test(value)) return null;
+  if (image && /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z\d+/=]+$/i.test(value)) return value;
+  const scheme = /^[a-z][a-z\d+.-]*:/i.exec(value)?.[0].toLowerCase();
+  return !scheme || (image ? ['http:', 'https:'] : ['http:', 'https:', 'mailto:']).includes(scheme) ? value : null;
+}
+
+function parseTable(source, sourceLocations = false) {
+  if (!/^\s*<table(?=[\s>])/i.test(source) || !/<\/table>\s*$/i.test(source)) return null;
+  const template = parseFragment(source, { sourceCodeLocationInfo: sourceLocations });
+  const elements = children(template).filter(node => node.nodeName !== '#comment' && (node.nodeName !== '#text' || node.value.trim()));
+  return elements.length === 1 && elements[0].tagName === 'table' ? elements[0] : null;
+}
+
+function readInline(node, schema, marks = []) {
+  if (node.nodeName === '#text') return node.value ? [schema.text(node.value, marks)] : [];
+  const tag = node.tagName;
+  if (!tag || discarded.has(tag)) return [];
+  const data = attrs(node), style = styleMap(data.style), types = schema.marks;
+  const paragraph = schema.nodes;
+  if (tag === 'br') return [paragraph.hard_break.create()];
+  if (tag === 'img') {
+    const src = safeUrl(data.src, true);
+    return src ? [paragraph.image.create({ src, alt: data.alt ?? null, title: data.title ?? null }, null, marks)] : [];
+  }
+  if (tag === 'span' && data['data-math-inline'] === 'true') return [paragraph.math_inline.create({ value: data['data-math-source'] || '' }, null, marks)];
+  if (tag === 'sup' && data['data-footnote-reference']) return [paragraph.footnote_reference.create({ identifier: data['data-footnote-reference'] })];
+  if (tag === 'code' && data['data-opaque-inline'] === 'true') return [paragraph.opaque_inline.create({ source: text(node), kind: data['data-opaque-kind'] || 'unknown' })];
+  const addMark = (type, attributes) => { if (type) marks = type.create(attributes).addToSet(marks); };
+  if (tag === 'strong' || tag === 'b' || /^(bold|[5-9]\d{2})$/.test(style['font-weight'])) addMark(types.strong);
+  if (tag === 'em' || tag === 'i' || style['font-style'] === 'italic') addMark(types.em);
+  if (['s', 'del', 'strike'].includes(tag)) addMark(types.strike);
+  if (tag === 'code') addMark(types.code);
+  if (tag === 'a' && safeUrl(data.href)) addMark(types.link, { href: data.href, title: data.title ?? null });
+  const family = style['font-family']?.replace(/^["']|["']$/g, '');
+  if (/^[\p{L}\p{N} _.-]{1,100}$/u.test(family || '')) addMark(types.font_family, { value: family });
+  const size = /^(\d+(?:\.\d+)?)(pt|px)$/.exec(style['font-size'] || '');
+  if (size) {
+    const value = +size[1] * (size[2] === 'px' ? .75 : 1);
+    if (value >= 1 && value <= 512) addMark(types.font_size, { value: String(value) });
+  }
+  return children(node).flatMap(child => readInline(child, schema, marks));
+}
+
+function readBlocks(nodes, schema) {
+  const output = [];
+  const types = schema.nodes;
+  let pending = [];
+  const flush = () => {
+    if (pending.some(node => !node.isText || node.text.trim())) output.push(types.paragraph.create(null, pending));
+    pending = [];
+  };
+  for (const node of nodes) {
+    const tag = node.tagName;
+    if (!blocks.has(tag)) {
+      pending.push(...readInline(node, schema));
+      continue;
+    }
+    flush();
+    const data = attrs(node), style = styleMap(data.style);
+    const format = { textAlign: asAlign(style['text-align'] || data.align), indent: Number(data['data-indent']) || 0 };
+    const inside = () => readBlocks(children(node), schema);
+    const inlines = () => children(node).flatMap(child => readInline(child, schema));
+    let block;
+    if (tag === 'table') block = readGrid(node, schema);
+    else if (tag === 'div' && data['data-math-block'] === 'true') block = types.math_block.create({ value: data['data-math-source'] || '', meta: data['data-math-meta'] ?? null });
+    else if (tag === 'div' && data['data-page-break'] === 'true') block = types.page_break.create();
+    else if (tag === 'div' && children(node).some(child => blocks.has(child.tagName))) output.push(...inside());
+    else if (tag === 'p' || tag === 'div') block = types.paragraph.create(format, inlines());
+    else if (/^h[1-6]$/.test(tag)) block = types.heading.create({ ...format, level: +tag[1] }, inlines());
+    else if (tag === 'blockquote') block = types.blockquote.createAndFill(null, inside());
+    else if (tag === 'ul' || tag === 'ol') {
+      const items = children(node).filter(child => child.tagName === 'li').map(child => {
+        const item = attrs(child), content = readBlocks(children(child), schema);
+        if (content[0]?.type !== types.paragraph) content.unshift(types.paragraph.create());
+        return types.list_item.create({
+          checked: item['data-task-checked'] === undefined ? null : item['data-task-checked'] === 'true',
+          indent: Number(item['data-indent']) || 0,
+          continuation: item['data-list-continuation'] === 'true',
+        }, content);
+      });
+      if (items.length) block = tag === 'ol'
+        ? types.ordered_list.create({ order: integer(data.start, Number.MAX_SAFE_INTEGER) }, items)
+        : types.bullet_list.create(null, items);
+    } else if (tag === 'pre') {
+      const value = text(node);
+      block = data['data-opaque-source'] === 'true'
+        ? types.opaque_block.create({ source: value, kind: data['data-opaque-kind'] || 'html' }, value ? schema.text(value) : null)
+        : types.code_block.create({ params: data['data-code-info'] || '' }, value ? schema.text(value) : null);
+    } else if (tag === 'hr') block = types.horizontal_rule.create();
+    if (block) output.push(block);
+  }
+  flush();
+  return output;
+}
+
+function readGrid(table, schema) {
+  const data = attrs(table), types = schema.nodes;
+  const rows = children(table).flatMap(node => node.tagName === 'tr' ? [node]
+    : ['thead', 'tbody', 'tfoot'].includes(node.tagName) ? children(node).filter(row => row.tagName === 'tr') : []);
+  if (!rows.length) return null;
+  const grid = rows.map(() => []);
+  const covered = Symbol('covered');
+  const header = data['data-table-header'] === 'true' || (data['data-table-header'] !== 'false'
+    && children(rows[0]).some(cell => cell.tagName === 'th'));
+  const align = data['data-column-align']?.split(',').map(asAlign) || [];
+  const groupEnds = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    groupEnds[i] = rows[i + 1]?.parentNode === rows[i].parentNode ? groupEnds[i + 1] : i + 1;
+  }
+  for (const [r, row] of rows.entries()) {
+    let column = 0;
+    for (const element of children(row).filter(cell => ['td', 'th'].includes(cell.tagName))) {
+      const attr = attrs(element);
+      if (attr['data-table-covered'] === 'true') continue;
+      const css = styleMap(attr.style), fill = css['background-color'] || attr.bgcolor;
+      const groupRows = groupEnds[r] - r;
+      const rowspan = attr.rowspan === '0' ? groupRows : integer(attr.rowspan, groupRows);
+      const colspan = integer(attr.colspan, 1000);
+      const vacant = c => Array.from({ length: colspan }, (_, offset) => !grid[r][c + offset]).every(Boolean);
+      while (!vacant(column)) column++;
+      if ((column + colspan) * rows.length > 100_000) return null;
+      const type = element.tagName === 'th' ? types.table_header : types.table_cell;
+      grid[r][column] = type.createAndFill({
+        align: asAlign(css['text-align'] || attr.align) ?? align[column] ?? null,
+        rowspan, colspan,
+        valign: ['top', 'middle', 'bottom'].includes(css['vertical-align'] || attr.valign) ? css['vertical-align'] || attr.valign : 'top',
+        fill: /^#[a-f\d]{6}$/i.test(fill || '') ? fill.toLowerCase() : null,
+      }, readBlocks(children(element), schema));
+      for (let dr = 0; dr < rowspan; dr++) for (let dc = 0; dc < colspan; dc++) {
+        if (dr || dc) grid[r + dr][column + dc] = covered;
+      }
+      column += colspan;
+    }
+  }
+  const count = grid.reduce((max, row) => Math.max(max, row.length), 0);
+  if (!count) return null;
+  const colgroups = children(table).filter(node => node.tagName === 'colgroup');
+  const widths = colgroups.flatMap(group => children(group).filter(node => node.tagName === 'col').map(col => {
+    const data = attrs(col), width = styleMap(data.style).width || data.width || '';
+    return /^\d+(?:\.\d+)?%$/.test(width) ? parseFloat(width) : NaN;
+  }));
+  const borders = (data.class || '').split(/\s+/);
+  return types.table.create({
+    align, header,
+    widths: widths.length === count && validWidths(widths) ? widths : [],
+    borders: borders.includes('infinite-table-borders-none') ? 'none' : borders.includes('infinite-table-borders-outer') ? 'outer' : 'all',
+    banded: borders.includes('infinite-table-banded'),
+  }, grid.map((row, r) => types.table_row.create(null, Array.from({ length: count }, (_, c) => {
+    const item = row[c];
+    if (item && item !== covered) return item;
+    return types[r === 0 && header ? 'table_header' : 'table_cell'].createAndFill({
+      covered: item === covered, align: align[c] ?? null,
+    });
+  }))));
+}
+
+export function readHtmlTable(source, schema) {
+  const table = parseTable(source);
+  return table && readGrid(table, schema);
+}
+
+const escapeHtml = value => String(value).replace(/[&<>"\n\r]/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\n': '&#10;', '\r': '&#13;',
+})[char]);
+const openTag = (tag, attrs = {}) => `<${tag}${Object.entries(attrs).map(([key, value]) =>
+  value === null || value === undefined ? '' : ` ${key}="${escapeHtml(value)}"`).join('')}>`;
+
+function serializeSpec(spec, content) {
+  if (spec === 0) return content;
+  if (typeof spec === 'string') return escapeHtml(spec);
+  const [tag, ...parts] = spec;
+  const attrs = parts[0] && typeof parts[0] === 'object' && !Array.isArray(parts[0]) ? parts.shift() : {};
+  return openTag(tag, attrs) + (voidTags.has(tag) ? '' : parts.map(child => serializeSpec(child, content)).join('') + `</${tag}>`);
+}
+
+function serializeNode(node) {
+  let content = '';
+  node.forEach(child => { content += serializeNode(child); });
+  if (node.type.name === 'table') return serializeHtmlTable(node).replaceAll('\n', '');
+  const body = node.isText ? escapeHtml(node.text) : serializeSpec(node.type.spec.toDOM(node), content);
+  return node.marks.reduceRight((html, mark) => serializeSpec(mark.type.spec.toDOM(mark), html), body);
+}
+
+export function isSimpleTable(table) {
+  if (!table.attrs.header || table.attrs.widths.length || table.attrs.borders !== 'all' || table.attrs.banded) return false;
+  for (let r = 0; r < table.childCount; r++) {
+    const row = table.child(r);
+    for (let c = 0; c < row.childCount; c++) {
+      const cell = row.child(c);
+      const { rowspan, colspan, covered, fill, valign, align } = cell.attrs;
+      if (cell.type.name !== (r === 0 ? 'table_header' : 'table_cell') || rowspan !== 1 || colspan !== 1
+        || covered || fill || valign !== 'top' || (align && align !== table.attrs.align[c])
+        || cell.childCount !== 1 || cell.firstChild.type.name !== 'paragraph'
+        || cell.firstChild.attrs.textAlign || cell.firstChild.attrs.indent) return false;
+    }
+  }
+  return true;
+}
+
+export function serializeHtmlTable(node) {
+  const lines = [openTag('table', tableDOMAttrs(node))];
+  if (node.attrs.widths?.length) lines.push('<colgroup>' + node.attrs.widths.map(width => openTag('col', { style: `width:${width}%` })).join('') + '</colgroup>');
+  let headerRows = 0;
+  if (node.attrs.header) {
+    for (let index = 0; index < node.childCount; index++) {
+      const row = node.child(index);
+      if (!Array.from({ length: row.childCount }, (_, c) => row.child(c)).every(cell => cell.type.name === 'table_header')) break;
+      headerRows++;
+    }
+    for (let r = 0; r < headerRows; r++) node.child(r).forEach(cell => {
+      if (r + cell.attrs.rowspan > headerRows) headerRows = 0;
+    });
+  }
+  node.forEach((row, _offset, r) => {
+    if (r === 0 && headerRows) lines.push('<thead>');
+    if (r === headerRows) {
+      if (r) lines.push('</thead>');
+      lines.push('<tbody>');
+    }
+    let cells = '';
+    row.forEach(cell => { if (!cell.attrs.covered) cells += serializeNode(cell); });
+    lines.push(`<tr>${cells}</tr>`);
+  });
+  lines.push(headerRows === node.childCount ? '</thead>' : '</tbody>', '</table>');
+  return lines.join('\n');
+}
+
+export function tableTextRanges(source) {
+  const root = parseTable(source, true);
+  const result = [];
+  if (!root) return result;
+  const visit = node => {
+    if (discarded.has(node.tagName)) return;
+    const location = node.sourceCodeLocation;
+    if (node.nodeName === '#text' && location) {
+      result.push({ value: node.value, from: location.startOffset, to: location.endOffset });
+      return;
+    }
+    const data = attrs(node);
+    const type = ({ br: 'hard_break', img: 'image', hr: 'horizontal_rule' })[node.tagName]
+      || (data['data-math-inline'] === 'true' ? 'math_inline' : data['data-math-block'] === 'true' ? 'math_block' : null)
+      || (data['data-footnote-reference'] ? 'footnote_reference' : null);
+    if (type && location) {
+      result.push({ type, from: location.startOffset, to: location.endOffset });
+    } else if (node.tagName === 'p' && !children(node).length && location?.startTag) {
+      result.push({ type: 'paragraph', from: location.startTag.endOffset, to: location.startTag.endOffset });
+    } else children(node).forEach(visit);
+  };
+  visit(root);
+  return result;
+}

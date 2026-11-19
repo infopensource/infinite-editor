@@ -61,7 +61,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await until(`document.querySelector(${JSON.stringify(cell(1, 0))})?.rowSpan===2`, 'Merge did not update real document');
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0))}).colSpan`), 2);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0))}).querySelector('strong')?.textContent==='引言'`));
-  await until(`window.InfiniteMarkdownEditor.getValue().includes('infinite-editor:cell=2;2')`, 'Merge was not committed to Markdown');
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('rowspan="2" colspan="2"')`, 'Merge was not committed as an HTML table');
   const merged = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
   await toSource(); assert.equal(await evaluate(`document.querySelectorAll('.infinite-table-tools').length`), 0);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`));
@@ -143,5 +143,20 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await switchTab('表格');
   await until(`!document.querySelector(${JSON.stringify(ribbon('row-after'))}).disabled`, 'Table ribbon did not react when reopened');
   const active = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(output, 'table-editor-active.png'), Buffer.from(active.data, 'base64'));
+  await click(cell(1, 0) + ' > p:last-child');
+  await key('End', 'End', 0, 35);
+  await key('Enter', 'Enter', 0, 13);
+  await send('Input.insertText', { text: '补充说明' });
+  await key('Enter', 'Enter', 0, 13);
+  await switchTab('开始');
+  await click('button[title="无序列表"]');
+  await send('Input.insertText', { text: '核对资料' });
+  await until(`document.querySelector(${JSON.stringify(cell(1, 0) + ' > ul')})?.textContent.includes('核对资料')`, 'List could not be edited inside a table cell');
+  await toSource();
+  await until(`!!document.querySelector('#markdown-math-preview td > ul')`, 'Source preview lost the rich cell list');
+  await toRich();
+  assert.ok(await evaluate(`[...document.querySelectorAll(${JSON.stringify(cell(1, 0) + ' > p')})].some(p=>p.textContent==='补充说明')`));
+  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0) + ' > ul')})?.textContent.includes('核对资料')`));
+  checks.push('Enter creates editable cell paragraphs; ribbon list stays inside the cell through source and preview');
   return { ok: true, checks, output };
 }

@@ -368,6 +368,7 @@ fn block_node(node: Node, source: &str) -> InfiniteAstNode {
             children: block_nodes(footnote.children, source),
         },
         Node::Html(html) => {
+            let normalized_table = super::html_table::looks_like_table(&html.value).then(|| html.value.clone());
             let raw = source_slice(&Node::Html(html), source);
             if is_page_break(&raw) {
                 InfiniteAstNode::PageBreak { source: raw }
@@ -376,7 +377,7 @@ fn block_node(node: Node, source: &str) -> InfiniteAstNode {
             } else {
                 InfiniteAstNode::OpaqueBlock {
                     syntax: "html".to_string(),
-                    source: raw,
+                    source: normalized_table.unwrap_or(raw),
                 }
             }
         }

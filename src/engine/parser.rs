@@ -1,5 +1,6 @@
 use markdown::mdast::Node;
 
+use super::html_table;
 use super::table_alignment::render_cell_alignment;
 use super::table_format::render_table_format;
 use super::word_count::WordCounter;
@@ -34,9 +35,17 @@ impl ParserGateway {
     }
 
     pub fn render_html(&self, source: &str) -> Result<String, ParseError> {
-        markdown::to_html_with_options(source, &math_options())
+        let tables = html_table::prepare(source);
+        let markdown = tables.as_ref().map_or(source, |(markdown, _)| markdown);
+        markdown::to_html_with_options(markdown, &math_options())
             .map(|html| {
-                render_cell_alignment(&render_table_format(&render_paragraph_metadata(&render_explicit_line_breaks(&html))))
+                let mut html = render_cell_alignment(&render_table_format(&render_paragraph_metadata(&render_explicit_line_breaks(&html))));
+                if let Some((_, replacements)) = tables {
+                    for (marker, table) in replacements {
+                        html = html.replace(&marker, &table);
+                    }
+                }
+                html
             })
             .map_err(|error| ParseError {
                 message: error.to_string(),
@@ -249,6 +258,7 @@ fn count_visible_words(node: &Node, counter: &mut WordCounter) {
         {
             counter.boundary();
         }
+        Node::Html(node) => html_table::count_words(&node.value, counter),
         _ => {}
     }
 }
@@ -449,6 +459,39 @@ mod tests {
 
         assert!(html.contains("<table>"), "{html}");
         assert!(html.contains("<td>值</td>"), "{html}");
+    }
+
+    #[test]
+    fn renders_complex_tables_and_keeps_unrelated_html_escaped() {
+        let source = r#"<table onclick="ignore()"><colgroup><col style="width:40%"><col style="width:60%"></colgroup>
+<tbody><tr><td rowspan="2" style="text-align:center;position:absolute"><p>First <strong>paragraph</strong></p><p>Second paragraph</p><ul><li>List item</li></ul><script>hidden</script></td><td><a href="javascript:ignore()">Unsafe link</a></td></tr>
+<tr><td><img src="document.assets/logo.png" alt="Logo" onerror="ignore()"></td></tr></tbody></table>
+
+<div>Raw markup</div>
+
+```html
+<table><tr><td>Code example</td></tr></table>
+```"#;
+        let parser = ParserGateway::markdown_rs();
+        let html = parser.render_html(source).unwrap();
+        assert!(html.contains(r#"<td rowspan="2" style="text-align:center"><p>First <strong>paragraph</strong></p><p>Second paragraph</p><ul><li>List item</li></ul></td>"#), "{html}");
+        assert!(html.contains(r#"<col style="width:40%">"#), "{html}");
+        assert!(html.contains(r#"<img src="document.assets/logo.png" alt="Logo">"#), "{html}");
+        assert!(html.contains("&lt;div&gt;Raw markup&lt;/div&gt;"), "{html}");
+        assert!(html.contains("&lt;table&gt;&lt;tr&gt;&lt;td&gt;Code example"), "{html}");
+        for removed in ["onclick", "onerror", "javascript:", "position:absolute", "hidden"] {
+            assert!(!html.contains(removed), "{removed}: {html}");
+        }
+        assert_eq!(parser.word_count(source), 11);
+    }
+
+    #[test]
+    fn renders_a_table_inside_a_quote_and_keeps_following_markdown() {
+        let html = ParserGateway::markdown_rs()
+            .render_html("> <table>\n> <tr><td><p>Inside</p></td></tr>\n> </table>\n\nOutside")
+            .unwrap();
+        assert!(html.contains("<table>"), "{html}");
+        assert!(html.contains("</blockquote>\n<p>Outside</p>"), "{html}");
     }
 
     #[test]

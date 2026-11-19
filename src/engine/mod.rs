@@ -1,3 +1,4 @@
+mod html_table;
 mod infinite_ast;
 mod parser;
 mod table_alignment;

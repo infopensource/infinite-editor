@@ -1,5 +1,6 @@
 import { BLOCK_METADATA, blockMetadata } from "./block_metadata.js";
 import { isTableMetadata } from "../tables/format.js";
+import { tableTextRanges } from "../tables/html.js";
 
 const AST_LEAF_KINDS = new Set([
   "text", "code_inline", "math_inline", "hard_break", "image", "image_reference",
@@ -19,28 +20,41 @@ function astLeaves(documentNode) {
     entry.path.join("."), entry,
   ]));
   const output = [];
-  const visit = (nodes, parentPath = []) => nodes.forEach((node, index) => {
-    const path = [...parentPath, index];
-    if (node.kind === "opaque_inline" && (BLOCK_METADATA.test(node.source) || isTableMetadata(node.source))
-      && nodes.slice(index + 1).every(next => next.kind === "opaque_inline" && (BLOCK_METADATA.test(next.source) || isTableMetadata(next.source)))) return;
-    if (node.kind === "paragraph") {
-      const content = blockMetadata(node.children).children;
-      if (content.length === 1 && content[0].kind === "text" && content[0].value === "\u00a0") return;
-    }
-    if (AST_LEAF_KINDS.has(node.kind)) {
-      const range = ranges.get(path.join("."));
-      if (range) output.push({ node, range });
-      return;
-    }
-    if (Array.isArray(node.children)) visit(node.children, path);
-  });
+  const visit = (nodes, parentPath = []) => {
+    nodes.forEach((node, index) => {
+      const path = [...parentPath, index];
+      if (node.kind === "opaque_inline" && (BLOCK_METADATA.test(node.source) || isTableMetadata(node.source))
+        && nodes.slice(index + 1).every(next => next.kind === "opaque_inline" && (BLOCK_METADATA.test(next.source) || isTableMetadata(next.source)))) return;
+      if (node.kind === "paragraph") {
+        const content = blockMetadata(node.children).children;
+        if (content.length === 1 && content[0].kind === "text" && content[0].value === "\u00a0") return;
+      }
+      if (node.kind === "table") {
+        const range = ranges.get(path.join("."));
+        if (range) output.push({ node, range });
+      }
+      if (AST_LEAF_KINDS.has(node.kind)) {
+        const range = ranges.get(path.join("."));
+        if (range) output.push({ node, range });
+        return;
+      }
+      if (Array.isArray(node.children)) visit(node.children, path);
+    });
+  };
   visit(documentNode.children);
   return output;
 }
 
 function proseMirrorLeaves(documentNode) {
   const output = [];
-  const visit = (node, position) => {
+  const visit = (node, position, inTable = false) => {
+    if (node.type.name === "table") {
+      output.push({ node, from: position, to: position + node.nodeSize });
+      inTable = true;
+    }
+    if (inTable && node.type.name === "paragraph" && !node.content.size) {
+      output.push({ node, from: position + 1, to: position + 1 });
+    }
     if (node.isText) {
       output.push({ node, from: position, to: position + node.nodeSize });
       return;
@@ -54,7 +68,7 @@ function proseMirrorLeaves(documentNode) {
       return;
     }
     node.forEach((child, offset) => {
-      visit(child, position + offset + (node.type.name === "doc" ? 0 : 1));
+      visit(child, position + offset + (node.type.name === "doc" ? 0 : 1), inTable);
     });
   };
   visit(documentNode, 0);
@@ -89,6 +103,7 @@ function compatible(astNode, pmNode) {
     page_break: "page_break",
     definition: "link_definition",
     footnote_reference: "footnote_reference",
+    table: "table",
     opaque_block: "opaque_block",
     opaque_inline: "opaque_inline",
   }[astNode.kind];
@@ -101,6 +116,39 @@ function interpolate(value, fromStart, fromEnd, toStart, toEnd) {
   return Math.round(toStart + ratio * (toEnd - toStart));
 }
 
+function mapTableText(ast, table, leaves, markdown) {
+  const source = markdown.slice(ast.range.from, ast.range.to);
+  const html = tableTextRanges(ast.node.source);
+  let index = 0;
+  let offset = 0;
+  let cursor = 0;
+  const segments = [];
+  for (const leaf of leaves) {
+    const type = leaf.node.type.name;
+    const value = leaf.node.isText ? leaf.node.text : type === "code_block" ? leaf.node.textContent : null;
+    for (let next = index; next < html.length; next++) {
+      const range = html[next];
+      const start = value ? range.value?.indexOf(value, next === index ? offset : 0) : type === range.type ? 0 : -1;
+      if (start === undefined || start < 0) continue;
+      const raw = ast.node.source.slice(range.from, range.to);
+      const location = source === ast.node.source ? range.from : source.indexOf(raw, cursor);
+      if (location < 0) continue;
+      const length = range.value?.length ?? 0;
+      const end = start + (value?.length ?? 0);
+      const complete = end >= length;
+      index = complete ? next + 1 : next;
+      offset = complete ? 0 : end;
+      if (complete) cursor = location + raw.length;
+      const sourceAt = position => ast.range.from + location + interpolate(position, 0, length, 0, raw.length);
+      segments.push({ sourceFrom: sourceAt(start), sourceTo: value ? sourceAt(end) : ast.range.from + location + raw.length, pmFrom: leaf.from, pmTo: leaf.to, html: true });
+      break;
+    }
+  }
+  if (segments.length) return segments;
+  const fallback = leaves[0]?.from ?? table.from;
+  return [{ sourceFrom: ast.range.from, sourceTo: ast.range.to, pmFrom: fallback, pmTo: fallback }];
+}
+
 export class MarkdownPositionMapper {
   constructor(ast, documentNode, markdown) {
     const astItems = astLeaves(ast);
@@ -108,11 +156,23 @@ export class MarkdownPositionMapper {
     this.segments = [];
     let pmIndex = 0;
     for (const astItem of astItems) {
-      while (pmIndex < pmItems.length && !compatible(astItem.node, pmItems[pmIndex].node)) {
+      const html = astItem.node.kind === "opaque_block" && astItem.node.syntax === "html"
+        && /^\s*<table(?=[\s>])/i.test(astItem.node.source);
+      while (pmIndex < pmItems.length && !compatible(astItem.node, pmItems[pmIndex].node)
+        && !(html && pmItems[pmIndex].node.type.name === "table")) {
         pmIndex += 1;
       }
       if (pmIndex >= pmItems.length) break;
       const pmItem = pmItems[pmIndex];
+      if (pmItem.node.type.name === "table") {
+        pmIndex++;
+        if (html) {
+          const start = pmIndex;
+          while (pmIndex < pmItems.length && pmItems[pmIndex].from < pmItem.to) pmIndex++;
+          this.segments.push(...mapTableText(astItem, pmItem, pmItems.slice(start, pmIndex), markdown));
+        }
+        continue;
+      }
       const source = sourceContentRange(markdown, astItem);
       this.segments.push({
         sourceFrom: source.from,
@@ -141,7 +201,8 @@ export class MarkdownPositionMapper {
 
   proseMirrorToSource(position) {
     const value = Math.max(0, Math.min(Number(position) || 0, this.pmLength));
-    const containing = this.segments.find((segment) => value >= segment.pmFrom && value <= segment.pmTo);
+    const containing = this.segments.find(segment => segment.html && value === segment.pmFrom)
+      ?? this.segments.find(segment => value >= segment.pmFrom && value <= segment.pmTo);
     if (containing) {
       return interpolate(value, containing.pmFrom, containing.pmTo, containing.sourceFrom, containing.sourceTo);
     }

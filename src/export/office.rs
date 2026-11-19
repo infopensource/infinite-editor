@@ -188,6 +188,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a locally installed Pandoc and Chromium"]
+    fn exports_merged_tables_as_editable_docx_and_odt_cells() {
+        let directory = temporary_directory().unwrap();
+        let document = ProjectDocument::new(r#"<table><tbody>
+<tr><td rowspan="2" colspan="2"><p>First paragraph</p><p>Second paragraph</p><ul><li>List item</li></ul></td><td>Right</td></tr>
+<tr><td>Below</td></tr>
+</tbody></table>"#.into());
+        for (extension, format, part, markup) in [
+            ("docx", OfficeFormat::Docx, "word/document.xml", ["<w:vMerge", "<w:gridSpan", "<w:numPr"]),
+            ("odt", OfficeFormat::Odt, "content.xml", ["table:number-rows-spanned", "table:number-columns-spanned", "<text:list"]),
+        ] {
+            let target = directory.join(format!("table.{extension}"));
+            export_office(&target, &document, &ResourceBundle::default(), format).unwrap();
+            let mut archive = zip::ZipArchive::new(std::fs::File::open(target).unwrap()).unwrap();
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut archive.by_name(part).unwrap(), &mut xml).unwrap();
+            for token in markup.into_iter().chain(["First paragraph", "Second paragraph", "List item", "Below"]) {
+                assert!(xml.contains(token), "{extension} missing {token}: {xml}");
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires Chromium, Pandoc, LibreOffice, pdfinfo and pdftotext"]
     fn office_round_trip_preserves_native_furniture_and_physical_pages() {
         let directory = temporary_directory().unwrap();

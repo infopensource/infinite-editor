@@ -1,6 +1,6 @@
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { PAGE_BREAK_SOURCE } from "./dialect.js";
-import { tableMetadata, cellMetadata } from "../tables/format.js";
+import { isSimpleTable, serializeHtmlTable } from "../tables/html.js";
 
 const EMPTY_PARAGRAPH_SOURCE = "&nbsp;";
 
@@ -108,23 +108,20 @@ const nodes = {
   },
   table(state, node) {
     state.flushClose();
+    if (!isSimpleTable(node)) {
+      state.text(serializeHtmlTable(node), false);
+      state.closeBlock(node);
+      return;
+    }
     const rows = [];
     for (let rowIndex = 0; rowIndex < node.childCount; rowIndex += 1) {
       const row = node.child(rowIndex);
       const cells = [];
       for (let cellIndex = 0; cellIndex < row.childCount; cellIndex += 1) {
         const cell = row.child(cellIndex);
-        const paragraph = node.type.schema.nodes.paragraph.create(null, cell.content);
+        const paragraph = cell.firstChild;
         const documentNode = node.type.schema.nodes.doc.create(null, [paragraph]);
-        let content = cell.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()) : "";
-        // GFM markers describe a whole column. Keep per-cell overrides in
-        // the same trailing metadata used for paragraph alignment.
-        if (cell.attrs.align && cell.attrs.align !== (node.attrs.align?.[cellIndex] ?? null)) {
-          content += `<!-- infinite-editor:align=${cell.attrs.align} -->`;
-        }
-        content += cellMetadata(cell.attrs);
-        if (rowIndex === 0 && cellIndex === 0) content += tableMetadata(node.attrs);
-        cells.push(content);
+        cells.push(paragraph.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()) : "");
       }
       rows.push(`| ${cells.join(" | ")} |`);
       if (rowIndex === 0) {
@@ -132,7 +129,7 @@ const nodes = {
         rows.push(`| ${cells.map((_, index) => alignmentMarker(align[index])).join(" | ")} |`);
       }
     }
-    state.write(rows.join("\n"));
+    state.text(rows.join("\n"), false);
     state.closeBlock(node);
   },
   table_row() {

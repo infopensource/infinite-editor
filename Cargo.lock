@@ -3138,6 +3138,7 @@ dependencies = [
  "icu_properties",
  "icu_segmenter",
  "keyring",
+ "kuchikiki",
  "markdown",
  "objc2-app-kit",
  "objc2-foundation",

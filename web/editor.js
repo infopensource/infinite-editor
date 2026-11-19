@@ -707,11 +707,13 @@ function insertMarkdownTable(rows, columns, header = true) {
   if (!controller) return { ok: false, changed: false, error: "Markdown 文档控制器尚未初始化" };
   const line = controller.state.doc.lineAt(controller.state.selection.main.from);
   const before = line.from === 0 ? "" : "\n";
+  const markdown = tableMarkdown(rows, columns, header);
+  const anchor = line.from + before.length + (header ? 2 : markdown.indexOf("<p>") + 3);
   return applySourceTransaction({
-    changes: { from: line.from, insert: `${before}${tableMarkdown(rows, columns, header)}\n\n` },
+    changes: { from: line.from, insert: `${before}${markdown}\n\n` },
     selection: {
-      anchor: line.from + before.length + 2,
-      head: line.from + before.length + 2 + (header ? 3 : 0),
+      anchor,
+      head: anchor + (header ? 3 : 0),
     },
   });
 }

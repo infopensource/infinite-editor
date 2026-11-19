@@ -9,6 +9,10 @@ import { setTextAlignment } from './wysiwyg/commands/alignment.js';
 import { selectedVisibleText } from './selection_text.js';
 import { MarkdownPositionMapper } from './wysiwyg/markdown/position_mapper.js';
 import { remarkReferenceBackend } from './wysiwyg/markdown/backend.js';
+import { wysiwygSchema } from './wysiwyg/schema.js';
+import { tableEditingPlugin } from './wysiwyg/tables/plugin.js';
+import { DOMParser } from 'prosemirror-model';
+import { JSDOM } from 'jsdom';
 
 const markdown = '前面的段落\n\n| 标题甲 | 标题乙 | 标题丙 |\n| --- | --- | --- |\n| **甲** | 乙 | 丙 |\n| 丁 | 戊 | 己 |\n| 庚 | 辛 | 壬 |\n\n后面的段落';
 function context(state) { let result; state.doc.forEach((node, pos) => { if (node.type.name === 'table' && !result) result = readTable(node, pos); }); return result; }
@@ -47,7 +51,7 @@ test('merge retains rich marks; split, header, width and cell formatting persist
   editor.dispatch(editor.state.tr.setSelection(new TableSelection(editor.state.doc, model.pos, rectangle(model, model.cells[3], model.cells[7]).map(item => item.pos))));
   assert.equal(editor.run('merge'), true);
   let merged = context(editor.state).cells.find(item => item.r === 1 && item.c === 0);
-  assert.equal(merged.rs, 2); assert.equal(merged.cs, 2); assert.equal(merged.content.firstChild.marks[0].type.name, 'strong');
+  assert.equal(merged.rs, 2); assert.equal(merged.cs, 2); assert.equal(merged.content.firstChild.firstChild.marks[0].type.name, 'strong');
   roundTrip(editor.state);
   editor.run('fill', '#eeddff'); editor.run('valign', 'middle'); editor.run('header', false); editor.run('banded', true); editor.run('borders', 'outer'); editor.run('resize', { boundary: 0, delta: 6 });
   roundTrip(editor.state);
@@ -81,9 +85,54 @@ test('whole table movement preserves all content, marks and undo', () => {
 
 test('Tab visits visible cells, adds a final row, and deleting all rows retains document caret', () => {
   const editor = session(); const model = context(editor.state);
-  editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, model.cells.at(-1).pos + 1)));
-  tableTab(1)(editor.state, editor.dispatch); assert.equal(context(editor.state).rows, 5); assert.equal(editor.state.selection.$from.parent.type.name, 'table_cell');
+  editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, model.cells.at(-1).pos + 2)));
+  tableTab(1)(editor.state, editor.dispatch); assert.equal(context(editor.state).rows, 5); assert.equal(editor.state.selection.$from.node(-1).type.name, 'table_cell');
   editor.select(context(editor.state).cells.map((_, index) => index)); editor.run('delete-rows');
   assert.equal(context(editor.state), undefined); assert.equal(editor.state.doc.childCount, 2);
   assert.ok(editor.state.selection instanceof TextSelection);
+});
+
+test('rich HTML keeps independent cell blocks, spans, and source positions after reopening', () => {
+  const source = [
+    '| 普通表格 |', '| --- |', '| 纯文字 |', '',
+    '<table><colgroup><col style="width:40%"><col style="width:60%"></colgroup><tbody>',
+    '<tr><td rowspan="2" style="text-align:center"><p>先读第一段</p><p>A &amp; B<strong>重点说明</strong></p><ul><li><p>下一步</p></li></ul></td><td><p>同一行</p></td></tr>',
+    '<tr><td><p>第二行</p></td></tr></tbody></table>',
+    '', '表格之后',
+  ].join('\n');
+  const doc = parseMarkdown(source);
+  const markdown = serializeMarkdown(doc);
+  assert.match(markdown, /^\| 普通表格 \|/);
+  assert.match(markdown, /<td [^>]*rowspan="2"/);
+  assert.doesNotMatch(markdown, /data-table-covered/);
+  const roundTrip = parseMarkdown(markdown);
+  roundTrip.check();
+  assert.ok(roundTrip.eq(doc));
+  const model = readTable(doc.child(1));
+  assert.deepEqual(model.widths, [40, 60]);
+  assert.deepEqual(model.cells[0].content.toJSON().map(node => node.type), ['paragraph', 'paragraph', 'bullet_list']);
+  const mapper = new MarkdownPositionMapper(remarkReferenceBackend.parse(markdown), doc, markdown);
+  for (const text of ['纯文字', '先读第一段', '重点说明', '下一步', '第二行', '表格之后']) {
+    let position;
+    doc.descendants((node, pos) => { if (node.isText && node.text === text) position = pos; });
+    assert.equal(mapper.sourceToProseMirror(markdown.indexOf(text)), position, text);
+    assert.equal(mapper.proseMirrorToSource(position), markdown.indexOf(text), text);
+  }
+});
+
+test('external HTML paste keeps spans and block structure in the editor grid', () => {
+  const { window } = new JSDOM('<main></main>');
+  const { document } = window;
+  const editor = document.querySelector('main');
+  const html = '<table><tr><td rowspan="2"><p>一段</p><p>两段</p></td><td>第一行</td></tr><tr><td><ol><li>第二行</li></ol></td></tr></table>';
+  editor.innerHTML = tableEditingPlugin().props.transformPastedHTML(html, { dom: editor, state: { schema: wysiwygSchema } });
+  const doc = DOMParser.fromSchema(wysiwygSchema).parse(editor);
+  assert.equal(doc.firstChild.attrs.header, false);
+  assert.equal(doc.firstChild.child(1).firstChild.attrs.covered, true);
+  const cells = readTable(doc.firstChild).cells;
+  assert.equal(cells[0].rs, 2);
+  assert.equal(cells[0].content.childCount, 2);
+  assert.equal(cells[2].content.firstChild.type.name, 'ordered_list');
+  assert.ok(parseMarkdown(serializeMarkdown(doc)).eq(doc));
+  window.close();
 });

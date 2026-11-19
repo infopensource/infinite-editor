@@ -30,7 +30,7 @@ try {
   document.body.append(buttons);
   const tableEditor = new MinimalWysiwygEditor(document.getElementById('host'), '| 标题甲 | 标题乙 |\n| :--- | ---: |\n| 测试正文 | 保留对齐 |');
   let target;
-  tableEditor.state.doc.descendants((node, position) => { if (node.type.name === 'table_cell' && target === undefined) target = position + 1; });
+  tableEditor.state.doc.descendants((node, position) => { if (node.type.name === 'table_cell' && target === undefined) target = position + 2; });
   tableEditor.view.dispatch(tableEditor.state.tr.setSelection(TextSelection.create(tableEditor.state.doc, target)));
   for (const align of ['center', 'right', 'left', 'justify']) {
     const command = toolbarCommands(tableEditor.state.schema)[`align_${align}`];

@@ -45,7 +45,7 @@ test('table cell alignment works at a caret, preserves other cells and survives 
 test('a range aligns only the touched cells, including the header', () => {
   let state = stateFor(source);
   const all = cells(state.doc);
-  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, all[1].position + 1, all[2].position + 2)));
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, all[1].position + 2, all[2].position + 3)));
   toolbarCommands(wysiwygSchema).align_center(state, transaction => { state = state.apply(transaction); });
   assert.deepEqual(cells(state.doc).map(item => item.node.attrs.align), ['left', 'center', 'center', 'right', 'left', 'right']);
   assert.deepEqual(parseMarkdown(serializeMarkdown(state.doc)).toJSON(), state.doc.toJSON());
@@ -56,13 +56,13 @@ test('whole-table alignment and empty cells round trip without adding visible te
   state = state.apply(state.tr.setSelection(NodeSelection.create(state.doc, 0)));
   toolbarCommands(wysiwygSchema).align_justify(state, transaction => { state = state.apply(transaction); });
   assert.ok(cells(state.doc).every(item => item.node.attrs.align === 'justify'));
-  assert.equal(cells(state.doc)[2].node.content.size, 0);
+  assert.equal(cells(state.doc)[2].node.firstChild.content.size, 0);
   assert.deepEqual(parseMarkdown(serializeMarkdown(state.doc)).toJSON(), state.doc.toJSON());
 });
 
 test('mixed table and paragraph selection reports mixed alignment and aligns both', () => {
   let state = stateFor(source);
-  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, cells(state.doc)[0].position + 1, state.doc.content.size - 1)));
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, cells(state.doc)[0].position + 2, state.doc.content.size - 1)));
   assert.deepEqual([...selectionAlignments(state)].sort(), ['left', 'right']);
   toolbarCommands(wysiwygSchema).align_center(state, transaction => { state = state.apply(transaction); });
   assert.ok(cells(state.doc).every(item => item.node.attrs.align === 'center'));

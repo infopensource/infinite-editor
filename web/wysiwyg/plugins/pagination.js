@@ -6,6 +6,7 @@ import { Plugin, PluginKey } from "prosemirror-state";
 import { DocumentScheduler } from "../../document_scheduler.js";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { defaultNoteKind, noteKind, planNotePages } from "../../notes.js";
+import { tableRowGroups } from "../../table_layout.js";
 
 export const paginationKey = new PluginKey("infinite-pagination");
 
@@ -305,31 +306,38 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     });
     const viewTop = view.dom.getBoundingClientRect().top;
     let measuringNote = null;
-    const visit = async (node, offset) => {
-      await checkpoint();
-      if (node.type.name === "link_definition") return;
-      if (node.type.name === "footnote_definition" && definitions.has(node.attrs.identifier) && measuringNote !== node) return;
-      const dom = view.nodeDOM(offset);
-      if (!(dom instanceof HTMLElement)) return;
-      const bounds = dom.getBoundingClientRect();
-      const block = {
-        position: offset,
-        endPosition: offset + node.nodeSize,
-        top: bounds.top - viewTop,
-        bottom: bounds.bottom - viewTop,
-        forcePageBreakAfter: node.type.name === "page_break",
-      };
-      if (node.type.name === "table_row" && block.bottom - block.top > contentHeight) {
+    const visitTable = async (table, offset, dom) => {
+      const rows = [...dom.rows];
+      let position = offset + 1;
+      for (const { from, to } of tableRowGroups(rows)) {
+        await checkpoint();
+        const start = position;
+        const top = rows[from].getBoundingClientRect().top - viewTop;
+        const bottom = rows[to - 1].getBoundingClientRect().bottom - viewTop;
+        const cells = [];
+        const tall = bottom - top > contentHeight;
+        for (let r = from; r < to; r++) {
+          const row = table.child(r);
+          if (tall) {
+            let cellOffset = position + 1;
+            for (let c = 0; c < row.childCount; c++) {
+              const cell = row.child(c);
+              const start = blocks.length;
+              await visit(cell, cellOffset);
+              const measured = blocks.splice(start);
+              if (measured.length) cells.push(measured);
+              cellOffset += cell.nodeSize;
+            }
+          }
+          position += row.nodeSize;
+        }
+        const block = { position: start, endPosition: position, top, bottom, placement: "row", columns: table.child(from).childCount };
+        if (!cells.length) {
+          blocks.push(block);
+          continue;
+        }
         // Measure each cell independently, then paginate shared horizontal bands.
         // Every continuing cell receives a spacer at the same physical break.
-        const cells = [];
-        let cellOffset = offset + 1;
-        for (let i = 0; i < node.childCount; i++) {
-          const start = blocks.length;
-          await visit(node.child(i), cellOffset);
-          cells.push(blocks.splice(start));
-          cellOffset += node.child(i).nodeSize;
-        }
         const lines = cells.flat().sort((a, b) => a.top - b.top);
         const bands = [];
         for (const line of lines) {
@@ -358,9 +366,27 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
           bands.at(-1).bottom = Math.max(bands.at(-1).bottom, block.bottom);
           blocks.push(...bands);
         }
-      } else if (node.type.name === "table_row") {
-        blocks.push({ ...block, placement: "row", columns: node.childCount });
-      } else if (node.isTextblock && node.content.size > 0) {
+      }
+    };
+    const visit = async (node, offset) => {
+      await checkpoint();
+      if (node.type.name === "link_definition" || node.attrs.covered) return;
+      if (node.type.name === "footnote_definition" && definitions.has(node.attrs.identifier) && measuringNote !== node) return;
+      const dom = view.nodeDOM(offset);
+      if (!(dom instanceof HTMLElement)) return;
+      if (node.type.name === "table") {
+        await visitTable(node, offset, dom);
+        return;
+      }
+      const bounds = dom.getBoundingClientRect();
+      const block = {
+        position: offset,
+        endPosition: offset + node.nodeSize,
+        top: bounds.top - viewTop,
+        bottom: bounds.bottom - viewTop,
+        forcePageBreakAfter: node.type.name === "page_break",
+      };
+      if (node.isTextblock && node.content.size > 0) {
         const textStyle = getComputedStyle(dom);
         const key = [bounds.width, textStyle.font, textStyle.lineHeight,
           textStyle.letterSpacing, textStyle.whiteSpace, textStyle.wordBreak].join("|");

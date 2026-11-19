@@ -1,8 +1,8 @@
 import { Fragment } from 'prosemirror-model';
-import { TextSelection, Selection } from 'prosemirror-state';
+import { Selection } from 'prosemirror-state';
 import { closeHistory } from 'prosemirror-history';
 import { insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns } from './model.js';
-import { TableSelection, selectedTable, readTable, writeTable, completeRectangle } from './state.js';
+import { TableSelection, selectedTable, readTable, writeTable, completeRectangle, cellCaret } from './state.js';
 
 const ribbonButtons = new Set([
   'row-before', 'row-after', 'col-before', 'col-after', 'delete-rows', 'delete-cols',
@@ -95,14 +95,13 @@ export function tableCommand(name, value) {
     } else if (name === 'clear') {
       const selected = state.selection instanceof TableSelection ? state.selection : new TableSelection(state.doc, pos, cells.map(item => item.pos));
       selected.replace(transaction);
-      transaction.setSelection(selected.map(transaction.doc, transaction.mapping));
       dispatch(transaction.scrollIntoView()); return true;
     } else if (name === 'merge') {
       const bounds = completeRectangle(model, cells);
       let content = Fragment.empty;
       for (const item of [...cells].sort((a, b) => a.r - b.r || a.c - b.c)) {
-        if (!item.content.size) continue;
-        if (content.size) content = content.append(Fragment.from(state.schema.nodes.hard_break.create()));
+        if (item.content.childCount === 1 && item.content.firstChild.type === state.schema.nodes.paragraph
+          && !item.content.firstChild.content.size) continue;
         content = content.append(item.content);
       }
       const first = model.cells.find(item => item.r === bounds.r0 && item.c === bounds.c0);
@@ -113,7 +112,11 @@ export function tableCommand(name, value) {
     else if (name === 'resize') {
       if (!value || !Number.isInteger(value.boundary) || value.boundary < 0 || value.boundary >= model.cols - 1 || !Number.isFinite(value.delta)) return false;
       resizeColumns(model, value.boundary, value.delta);
-    } else if (name === 'header') model.header = value ?? !model.header;
+      model.explicitWidths = true;
+    } else if (name === 'header') {
+      model.header = value ?? !model.header;
+      for (const item of model.cells) if (item.r === 0) item.header = model.header;
+    }
     else if (name === 'banded') model.banded = value ?? !model.banded;
     else if (name === 'borders') { if (!borderStyles.includes(value)) return false; model.borders = value; }
     else if (!remove) return false;
@@ -130,7 +133,7 @@ export function tableCommand(name, value) {
       if (select.length && (selectionCells || state.selection instanceof TableSelection)) transaction.setSelection(new TableSelection(transaction.doc, pos, select.map(item => item.pos)));
       else {
         const item = updated.cells.find(item => item.r === Math.min(focus.r, model.rows - 1) && item.c === Math.min(focus.c, model.cols - 1)) || updated.cells[0];
-        transaction.setSelection(TextSelection.create(transaction.doc, item.pos + 1));
+        transaction.setSelection(cellCaret(transaction.doc, item.pos));
       }
     }
     dispatch(transaction.scrollIntoView()); return true;
@@ -157,11 +160,11 @@ export function tableTab(direction) {
     const context = selectedTable(state); if (!context) return false;
     const { model, cells } = context, index = model.cells.findIndex(item => item.id === cells[0]?.id);
     const next = model.cells[index + direction];
-    if (next) { dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, next.pos + 1)).scrollIntoView()); return true; }
+    if (next) { dispatch?.(state.tr.setSelection(cellCaret(state.doc, next.pos)).scrollIntoView()); return true; }
     if (direction > 0) {
       return tableCommand('row-after')(state, dispatch && (transaction => {
         const updated = selectedTable({ doc: transaction.doc, selection: transaction.selection });
-        const first = updated?.cells[0]; if (first) transaction.setSelection(TextSelection.create(transaction.doc, first.pos + 1));
+        const first = updated?.cells[0]; if (first) transaction.setSelection(cellCaret(transaction.doc, first.pos));
         dispatch(transaction);
       }));
     }

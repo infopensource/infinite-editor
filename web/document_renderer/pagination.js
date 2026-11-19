@@ -1,5 +1,6 @@
 import { normalizeBlockWhitespace } from "./whitespace.js";
 import { paginateNotes } from "./notes.js";
+import { tableRowGroups } from "../table_layout.js";
 import { pageMetrics, pageGeometry, readPageFurniture, renderPageFurniture } from "../page_furniture.js";
 function createPage(pages, seamless) {
   const page = document.createElement("article");
@@ -46,26 +47,26 @@ function cloneTextRange(element, start, end) {
 
 function splitTableToFit(table, content) {
   const rows = [...table.rows].filter((row) => row.parentElement.tagName !== "THEAD");
-  if (rows.length < 2) return null;
+  const breaks = tableRowGroups(rows).slice(0, -1).map(group => group.to);
+  if (!breaks.length) return null;
   const fragment = (start, end) => {
     const clone = table.cloneNode(true);
     const clonedRows = [...clone.rows].filter((row) => row.parentElement.tagName !== "THEAD");
     clonedRows.forEach((row, index) => {
       if (index < start || index >= end) row.remove();
     });
-    if (end < rows.length) clone.querySelectorAll("tfoot").forEach((foot) => foot.remove());
-    if (start > 0) clone.querySelectorAll("caption").forEach((caption) => caption.remove());
+    if (start > 0) clone.caption?.remove();
     return clone;
   };
-  let low = 1;
-  let high = rows.length - 1;
+  let low = 0;
+  let high = breaks.length - 1;
   let best = 0;
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
-    const candidate = fragment(0, middle);
+    const candidate = fragment(0, breaks[middle]);
     content.appendChild(candidate);
     if (isOverflowing(content)) high = middle - 1;
-    else { best = middle; low = middle + 1; }
+    else { best = breaks[middle]; low = middle + 1; }
     candidate.remove();
   }
   return best ? { head: fragment(0, best), tail: fragment(best, rows.length) } : null;

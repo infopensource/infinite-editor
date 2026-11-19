@@ -759,8 +759,8 @@ test("rich table insertion uses requested dimensions and places the caret in its
   for (let index = 0; index < table.childCount; index += 1) {
     assert.equal(table.child(index).childCount, 3);
   }
-  assert.equal(editor.state.selection.$from.parent.type.name, "table_header");
-  assert.equal(editor.state.selection.from, 3);
+  assert.equal(editor.state.selection.$from.node(-1).type.name, "table_header");
+  assert.equal(editor.state.selection.from, 4);
   const markdown = serializeMarkdown(editor.state.doc);
   assert.equal(parseMarkdown(markdown).firstChild.childCount, 4);
 });

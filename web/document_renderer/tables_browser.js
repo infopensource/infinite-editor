@@ -50,7 +50,24 @@ try {
   }
   document.getElementById('preview').style.width = '640px';
   document.getElementById('rich').style.width = '640px';
-  document.getElementById('renderer').style.setProperty('--page-width', '640px');
+  const renderer = document.getElementById('renderer');
+  renderer.style.setProperty('--page-width', '640px');
+  renderer.style.setProperty('--page-height', '190px');
+  renderer.querySelector('.document-pagination-source').innerHTML = `<table>
+    <colgroup><col style="width:40%"><col style="width:60%"></colgroup>
+    <thead><tr><th>Column A</th><th>Column B</th></tr></thead>
+    <tbody><tr style="height:65px"><td colspan="2">Opening row</td></tr>
+    <tr style="height:60px"><td rowspan="2"><p>Merged cell</p><p>Second paragraph</p><ul><li>List item</li></ul></td><td>Span starts</td></tr>
+    <tr style="height:60px"><td>Span ends</td></tr>
+    <tr style="height:60px"><td colspan="2">Closing row</td></tr></tbody></table>`;
+  const pagination = window.InfiniteDocumentRenderer.paginate(renderer, false);
+  const laidOut = [...renderer.querySelectorAll('[data-document-pages] table')];
+  const withSpan = laidOut.find(table => table.querySelector('[rowspan="2"]'));
+  checks.push(pagination.pages > 1 && pagination.oversized === 0);
+  checks.push(withSpan?.textContent.includes('Span starts') && withSpan?.textContent.includes('Span ends'));
+  checks.push(withSpan?.querySelector('[rowspan] > ul')?.textContent === 'List item');
+  checks.push(laidOut.every(table => table.tHead?.textContent.includes('Column A') && table.querySelector('col')?.style.width === '40%'));
+  checks.push(laidOut.filter(table => table.textContent.includes('Closing row')).length === 1);
   document.getElementById('result').textContent = JSON.stringify({ ok: checks.every(Boolean), checks: checks.length, failed: checks.map((ok, i) => ok ? null : i).filter(i => i !== null) });
 } catch (error) {
   document.getElementById('result').textContent = JSON.stringify({ ok: false, error: String(error) });

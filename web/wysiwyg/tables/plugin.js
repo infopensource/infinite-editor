@@ -1,9 +1,10 @@
-import { Plugin, TextSelection } from 'prosemirror-state';
-import { Fragment, Slice } from 'prosemirror-model';
+import { Plugin } from 'prosemirror-state';
+import { DOMSerializer, Fragment, Slice } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
-import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable } from './state.js';
+import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable, cellCaret } from './state.js';
 import { canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable } from './commands.js';
 import { resizeColumns } from './model.js';
+import { readHtmlTable } from './html.js';
 
 const tools = new WeakMap();
 export const tableToolsFor = view => tools.get(view);
@@ -266,6 +267,22 @@ class TableTools {
 export function tableEditingPlugin() {
   return new Plugin({
     props: {
+      transformPastedHTML(html, view) {
+        if (!/<table(?=[\s>])/i.test(html)) return html;
+        const document = view.dom.ownerDocument;
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        const serializer = DOMSerializer.fromSchema(view.state.schema);
+        for (const original of template.content.querySelectorAll('table')) {
+          if (original.parentElement?.closest('table')) continue;
+          const table = readHtmlTable(original.outerHTML, view.state.schema);
+          if (!table) continue;
+          const replacement = serializer.serializeNode(table, { document });
+          if (original.dataset.pmSlice) replacement.dataset.pmSlice = original.dataset.pmSlice;
+          original.replaceWith(replacement);
+        }
+        return template.innerHTML;
+      },
       transformPasted(slice) {
         const visit = node => node.type.name === 'table' ? normalizeTable(node) : node.isLeaf ? node : node.copy(Fragment.fromArray(Array.from({ length: node.childCount }, (_, index) => visit(node.child(index)))));
         return new Slice(Fragment.fromArray(Array.from({ length: slice.content.childCount }, (_, index) => visit(slice.content.child(index)))), slice.openStart, slice.openEnd);
@@ -291,7 +308,7 @@ export function tableEditingPlugin() {
             setCellSelection(view, model, rectangle(model, anchor, item), anchor.pos); return true;
           }
           if (helper) helper.anchor = { tablePos: model.pos, cellPos: item.pos };
-          if (view.state.selection instanceof TableSelection) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, item.pos + 1)));
+          if (view.state.selection instanceof TableSelection) view.dispatch(view.state.tr.setSelection(cellCaret(view.state.doc, item.pos)));
           return false;
         },
         contextmenu(view, event) { const target = targetCell(view, event.target); if (!target) return false; tools.get(view)?.contextMenu(event, target); return true; },
@@ -304,7 +321,7 @@ export function tableEditingPlugin() {
         if (event.isComposing || event.keyCode === 229) return false;
         if (event.key === 'Tab' && selectedTable(view.state)) { event.preventDefault(); return tableTab(event.shiftKey ? -1 : 1)(view.state, transaction => view.dispatch(transaction)); }
         if ((event.key === 'Delete' || event.key === 'Backspace') && view.state.selection instanceof TableSelection) { event.preventDefault(); return tableCommand('clear')(view.state, transaction => view.dispatch(transaction)); }
-        if (event.key === 'Escape' && view.state.selection instanceof TableSelection) { view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, view.state.selection.anchorCell + 1))); return true; }
+        if (event.key === 'Escape' && view.state.selection instanceof TableSelection) { view.dispatch(view.state.tr.setSelection(cellCaret(view.state.doc, view.state.selection.anchorCell))); return true; }
         return false;
       },
     },

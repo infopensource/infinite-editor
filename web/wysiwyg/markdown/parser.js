@@ -3,6 +3,7 @@ import { assertInfiniteAst } from "./infinite_ast.js";
 import { blockMetadata } from "./block_metadata.js";
 import { readTableMetadata } from "../tables/format.js";
 import { normalizeTable } from "../tables/state.js";
+import { readHtmlTable } from "../tables/html.js";
 
 function withMark(nodes, mark) {
   return nodes.map((node) => node.mark(mark.addToSet(node.marks)));
@@ -120,7 +121,9 @@ export function documentFromInfiniteAst(input, schema) {
               const metadata = readTableMetadata(cell.children);
               const { children, attrs } = blockMetadata(metadata.children);
               return schema.nodes[rowIndex === 0 && tableAttrs.header !== false ? "table_header" : "table_cell"].create(
-                { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null, ...metadata.cell }, inline(children));
+                { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null, ...metadata.cell },
+                schema.nodes.paragraph.create(null, inline(children)),
+              );
             }),
           )),
         ))];
@@ -142,6 +145,11 @@ export function documentFromInfiniteAst(input, schema) {
         )];
       }
       case "opaque_block":
+        if (node.syntax === "html") {
+          const table = readHtmlTable(node.source, schema);
+          if (table) return [table];
+        }
+        return [opaque("opaque_block", node)];
       default:
         return [opaque("opaque_block", node)];
     }

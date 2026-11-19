@@ -196,7 +196,7 @@
 .document-footnotes { background: #fff; }
 .document-footnotes [data-note-continuation] { padding-top: 0; border-top: 0; }
 
-.document-renderer .markdown-rendered-html p {
+.document-renderer .markdown-rendered-html p:not(:where(td > p, th > p)) {
     margin-bottom: var(--document-paragraph-spacing, 8pt);
 }
 
