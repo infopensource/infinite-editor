@@ -278,6 +278,9 @@ fn render(node: &NodeRef, output: &mut String) {
             attribute(output, name, value);
         }
     }
+    if tag == "tr" && attrs.get("data-table-page-break-before") == Some("true") {
+        attribute(output, "data-table-page-break-before", "true");
+    }
     if tag == "table" {
         let classes: Vec<_> = attrs
             .get("class")

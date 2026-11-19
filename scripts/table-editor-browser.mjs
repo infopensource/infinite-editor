@@ -158,5 +158,25 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   assert.ok(await evaluate(`[...document.querySelectorAll(${JSON.stringify(cell(1, 0) + ' > p')})].some(p=>p.textContent==='补充说明')`));
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0) + ' > ul')})?.textContent.includes('核对资料')`));
   checks.push('Enter creates editable cell paragraphs; ribbon list stays inside the cell through source and preview');
+  const rowBreak = ribbon('page-break');
+  const marker = 'data-table-page-break-before';
+  const markedRow = `${table} tr[${marker}="true"]`;
+  const pageGap = `${table} tr.infinite-pm-table-gap[data-pagination-kind="explicit"]`;
+  await switchTab('表格');
+  await click(cell(0, 0));
+  await until(`document.querySelector(${JSON.stringify(rowBreak)}).disabled`, 'First row should not allow an internal break');
+  await click(cell(2, 2));
+  await click(rowBreak);
+  await until(`document.querySelector(${JSON.stringify(pageGap)})?.nextElementSibling === document.querySelector(${JSON.stringify(markedRow)}) && !!document.querySelector(${JSON.stringify(markedRow)})`, 'Missing page break before the selected row');
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(rowBreak)}).getAttribute('aria-pressed')`), 'true');
+  assert.match(await evaluate('window.InfiniteMarkdownEditor.getValue()'), /<tr data-table-page-break-before="true">/);
+  await toSource();
+  await until(`!!document.querySelector('#markdown-math-preview tr[${marker}]')`, 'Rust preview omitted the row break');
+  await toRich();
+  await until(`!!document.querySelector(${JSON.stringify(pageGap)})`, 'The requested break disappeared after reloading the rich projection');
+  await click(markedRow + ' > td:last-child');
+  await click(rowBreak);
+  await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('${marker}')`, 'Removing the break did not restore automatic pagination');
+  checks.push('manual row break from the Table tab; source round trip; toggle restores automatic pagination');
   return { ok: true, checks, output };
 }

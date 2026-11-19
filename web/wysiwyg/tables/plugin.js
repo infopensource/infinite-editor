@@ -2,7 +2,7 @@ import { Plugin } from 'prosemirror-state';
 import { DOMSerializer, Fragment, Slice } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable, cellCaret } from './state.js';
-import { canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable } from './commands.js';
+import { canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable, tablePageBreakRow } from './commands.js';
 import { resizeColumns } from './model.js';
 import { readHtmlTable } from './html.js';
 
@@ -104,7 +104,8 @@ class TableTools {
       const { action, value } = parseTableRibbonCommand(button.dataset.tableRibbonCommand);
       button.disabled = !canEditTable(context, action);
       if (!button.hasAttribute('aria-pressed')) continue;
-      const pressed = !button.disabled && (action === 'align' ? align === value : context.model[action]);
+      const pressed = !button.disabled && (action === 'align' ? align === value
+        : action === 'page-break' ? context.model.pageBreaks[tablePageBreakRow(context)] : context.model[action]);
       button.setAttribute('aria-pressed', String(!!pressed));
       button.classList.toggle('active', !!pressed);
     }
@@ -148,7 +149,10 @@ class TableTools {
     rows.forEach((row, r) => {
       const rect = row.getBoundingClientRect();
       const top = Math.max(rect.top, surface.top), height = Math.min(rect.bottom, surface.bottom) - top;
-      if (height > 0) add(`选择第 ${r + 1} 行`, String(r + 1), bounds.left - 25, top, 21, height, { tableRow: String(r) }, 'infinite-table-row');
+      const marked = model.pageBreaks[r];
+      if (height > 0) add(`选择第 ${r + 1} 行${marked ? '（行前分页）' : ''}`,
+        marked ? `↥${r + 1}` : String(r + 1), bounds.left - 25, top, 21, height,
+        { tableRow: String(r) }, 'infinite-table-row');
       add(`在第 ${r + 1} 行前插入一行`, '+', bounds.left - 43, rect.top - 8, 17, 17, { tableAddRow: String(r) }, 'infinite-table-plus');
     });
     add('在表格末尾插入一行', '+', bounds.left - 43, bounds.bottom - 8, 17, 17, { tableAddRow: String(model.rows) }, 'infinite-table-plus');
@@ -243,8 +247,10 @@ class TableTools {
       if (value !== undefined) button.dataset.value = String(value); button.disabled = disabled; button.textContent = label; return button;
     };
     const { state } = this.view;
+    const pageBreakRow = tablePageBreakRow(selectedTable(state));
     this.menu.replaceChildren(
       entry('row-before', '在上方插入一行'), entry('row-after', '在下方插入一行'), entry('col-before', '在左侧插入一列'), entry('col-after', '在右侧插入一列'),
+      entry('page-break', target.model.pageBreaks[pageBreakRow] ? '取消行前分页' : '在本行前分页', undefined, pageBreakRow === null),
       entry('merge', '合并所选单元格', undefined, !tableCommand('merge')(state)), entry('split', '拆分为单格', undefined, !tableCommand('split')(state)), entry('distribute', '平均分布列宽'),
       entry('header', `${target.model.header ? '✓ ' : ''}首行为表头`), entry('banded', `${target.model.banded ? '✓ ' : ''}隔行底色`), entry('borders', '所有边框', 'all'), entry('borders', '仅外边框', 'outer'), entry('borders', '无边框', 'none'),
       entry('valign', '垂直居中', 'middle'), entry('valign', '顶部对齐', 'top'), entry('valign', '底部对齐', 'bottom'),

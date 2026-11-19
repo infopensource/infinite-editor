@@ -1,4 +1,5 @@
 import { parseFragment } from 'parse5';
+import { tablePageBreakAttribute } from '../../table_layout.js';
 import { validWidths, tableDOMAttrs } from './format.js';
 
 const voidTags = new Set(['br', 'hr', 'img', 'col', 'input']);
@@ -122,10 +123,12 @@ function readGrid(table, schema) {
     && children(rows[0]).some(cell => cell.tagName === 'th'));
   const align = data['data-column-align']?.split(',').map(asAlign) || [];
   const groupEnds = [];
+  const pageBreaks = [];
   for (let i = rows.length - 1; i >= 0; i--) {
     groupEnds[i] = rows[i + 1]?.parentNode === rows[i].parentNode ? groupEnds[i + 1] : i + 1;
   }
   for (const [r, row] of rows.entries()) {
+    pageBreaks[r] = r > 0 && !grid[r].includes(covered) && attrs(row)[tablePageBreakAttribute] === 'true';
     let column = 0;
     for (const element of children(row).filter(cell => ['td', 'th'].includes(cell.tagName))) {
       const attr = attrs(element);
@@ -163,7 +166,7 @@ function readGrid(table, schema) {
     widths: widths.length === count && validWidths(widths) ? widths : [],
     borders: borders.includes('infinite-table-borders-none') ? 'none' : borders.includes('infinite-table-borders-outer') ? 'outer' : 'all',
     banded: borders.includes('infinite-table-banded'),
-  }, grid.map((row, r) => types.table_row.create(null, Array.from({ length: count }, (_, c) => {
+  }, grid.map((row, r) => types.table_row.create({ pageBreakBefore: pageBreaks[r] }, Array.from({ length: count }, (_, c) => {
     const item = row[c];
     if (item && item !== covered) return item;
     return types[r === 0 && header ? 'table_header' : 'table_cell'].createAndFill({
@@ -203,6 +206,7 @@ export function isSimpleTable(table) {
   if (!table.attrs.header || table.attrs.widths.length || table.attrs.borders !== 'all' || table.attrs.banded) return false;
   for (let r = 0; r < table.childCount; r++) {
     const row = table.child(r);
+    if (row.attrs.pageBreakBefore) return false;
     for (let c = 0; c < row.childCount; c++) {
       const cell = row.child(c);
       const { rowspan, colspan, covered, fill, valign, align } = cell.attrs;
@@ -222,7 +226,7 @@ export function serializeHtmlTable(node) {
   if (node.attrs.header) {
     for (let index = 0; index < node.childCount; index++) {
       const row = node.child(index);
-      if (!Array.from({ length: row.childCount }, (_, c) => row.child(c)).every(cell => cell.type.name === 'table_header')) break;
+      if (row.attrs.pageBreakBefore || !Array.from({ length: row.childCount }, (_, c) => row.child(c)).every(cell => cell.type.name === 'table_header')) break;
       headerRows++;
     }
     for (let r = 0; r < headerRows; r++) node.child(r).forEach(cell => {
@@ -237,7 +241,8 @@ export function serializeHtmlTable(node) {
     }
     let cells = '';
     row.forEach(cell => { if (!cell.attrs.covered) cells += serializeNode(cell); });
-    lines.push(`<tr>${cells}</tr>`);
+    const [, attributes] = row.type.spec.toDOM(row);
+    lines.push(`${openTag('tr', attributes)}${cells}</tr>`);
   });
   lines.push(headerRows === node.childCount ? '</thead>' : '</tbody>', '</table>');
   return lines.join('\n');

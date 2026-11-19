@@ -1,6 +1,6 @@
 import { normalizeBlockWhitespace } from "./whitespace.js";
 import { paginateNotes } from "./notes.js";
-import { tableRowGroups } from "../table_layout.js";
+import { tablePageBreakAttribute, tableRowGroups } from "../table_layout.js";
 import { pageMetrics, pageGeometry, readPageFurniture, renderPageFurniture } from "../page_furniture.js";
 function createPage(pages, seamless) {
   const page = document.createElement("article");
@@ -45,31 +45,57 @@ function cloneTextRange(element, start, end) {
   return clone;
 }
 
+function tableFragment(table, start, end, keepHeader = false) {
+  const clone = table.cloneNode(true);
+  const rows = [...clone.rows].filter(row => !keepHeader || row.parentElement.tagName !== "THEAD");
+  rows.forEach((row, index) => {
+    if (index < start || index >= end) row.remove();
+  });
+  if (start > 0) clone.caption?.remove();
+  for (const section of [...clone.tBodies, clone.tHead, clone.tFoot]) {
+    if (section && !section.rows.length) section.remove();
+  }
+  return clone;
+}
+
+function splitAtManualTableBreaks(node) {
+  if (!node.matches("table")) return [node];
+  const rows = [...node.rows];
+  const breaks = tableRowGroups(rows).filter(group => group.pageBreakBefore).map(group => group.from);
+  if (!breaks.length) return [node];
+  const parts = [];
+  let start = 0;
+  for (const end of [...breaks, rows.length]) {
+    const fragment = tableFragment(node, start, end);
+    if (start > 0) {
+      fragment.dataset.explicitPageBreak = "true";
+      fragment.rows[0].removeAttribute(tablePageBreakAttribute);
+    }
+    parts.push(fragment);
+    start = end;
+  }
+  return parts;
+}
+
 function splitTableToFit(table, content) {
   const rows = [...table.rows].filter((row) => row.parentElement.tagName !== "THEAD");
   const breaks = tableRowGroups(rows).slice(0, -1).map(group => group.to);
   if (!breaks.length) return null;
-  const fragment = (start, end) => {
-    const clone = table.cloneNode(true);
-    const clonedRows = [...clone.rows].filter((row) => row.parentElement.tagName !== "THEAD");
-    clonedRows.forEach((row, index) => {
-      if (index < start || index >= end) row.remove();
-    });
-    if (start > 0) clone.caption?.remove();
-    return clone;
-  };
   let low = 0;
   let high = breaks.length - 1;
   let best = 0;
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
-    const candidate = fragment(0, breaks[middle]);
+    const candidate = tableFragment(table, 0, breaks[middle], true);
     content.appendChild(candidate);
     if (isOverflowing(content)) high = middle - 1;
     else { best = breaks[middle]; low = middle + 1; }
     candidate.remove();
   }
-  return best ? { head: fragment(0, best), tail: fragment(best, rows.length) } : null;
+  return best ? {
+    head: tableFragment(table, 0, best, true),
+    tail: tableFragment(table, best, rows.length, true),
+  } : null;
 }
 
 function splitToFit(node, content) {
@@ -131,7 +157,7 @@ export function paginate(root, seamless) {
   if (!source || !pages) return { ok: false, error: "缺少分页源节点或页面容器" };
 
   window.InfiniteMathRenderer?.render(source);
-  const nodes = sourceNodes(source);
+  const nodes = sourceNodes(source).flatMap(node => seamless ? [node] : splitAtManualTableBreaks(node));
   pages.replaceChildren();
   pages.className = seamless ? "document-flow seamless" : "document-flow paged";
 

@@ -6,7 +6,7 @@ import { TableSelection, selectedTable, readTable, writeTable, completeRectangle
 
 const ribbonButtons = new Set([
   'row-before', 'row-after', 'col-before', 'col-after', 'delete-rows', 'delete-cols',
-  'merge', 'split', 'clear', 'delete-table', 'select-all', 'distribute', 'header', 'banded',
+  'merge', 'split', 'clear', 'delete-table', 'select-all', 'distribute', 'header', 'banded', 'page-break',
 ]);
 const horizontalAlignments = ['left', 'center', 'right', 'justify'];
 const verticalAlignments = ['top', 'middle', 'bottom'];
@@ -32,11 +32,21 @@ export function tableRibbonContext(state) {
   return context && state.selection.to <= context.pos + context.node.nodeSize ? context : null;
 }
 
+export function tablePageBreakRow(context) {
+  const row = context?.cells[0]?.r;
+  if (!context?.topLevel || !row || !context.cells.every(cell => cell.r === row)) return null;
+  return context.model.cells.some(cell => cell.r < row && cell.r + cell.rs > row) ? null : row;
+}
+
 export function canEditTable(context, name) {
   if (!context?.cells.length) return false;
   const { model, cells } = context;
   switch (name) {
-    case 'merge': return cells.length > 1 && !!completeRectangle(model, cells);
+    case 'page-break': return tablePageBreakRow(context) !== null;
+    case 'merge': {
+      const bounds = cells.length > 1 && completeRectangle(model, cells);
+      return !!bounds && !model.pageBreaks.slice(bounds.r0 + 1, bounds.r1 + 1).includes(true);
+    }
     case 'split': return cells.some(item => item.rs > 1 || item.cs > 1);
     case 'row-before':
     case 'row-after': return model.rows < 100;
@@ -64,6 +74,12 @@ export function tableCommand(name, value) {
       dispatch(state.tr.setSelection(new TableSelection(state.doc, pos, model.cells.map(cell => cell.pos))));
       return true;
     }
+    if (name === 'page-break') {
+      const row = tablePageBreakRow(context);
+      const transaction = closeHistory(state.tr).setMeta('infinite-structural-command', true);
+      dispatch(transaction.setNodeAttribute(model.rowPositions[row], 'pageBreakBefore', !model.pageBreaks[row]).scrollIntoView());
+      return true;
+    }
     if (name === 'align' || name === 'valign' || name === 'fill') {
       if (name === 'align' && !horizontalAlignments.includes(value)) return false;
       if (name === 'valign' && !verticalAlignments.includes(value)) return false;
@@ -83,13 +99,19 @@ export function tableCommand(name, value) {
     const transaction = closeHistory(state.tr).setMeta('infinite-structural-command', true).setMeta('uiEvent', 'table');
     let focus = { r: cells[0].r, c: cells[0].c }, selectionCells = null, remove = name === 'delete-table';
     if (name === 'row-before' || name === 'row-after') {
-      const at = name === 'row-before' ? rowIds[0] : rowIds.at(-1) + 1; insertRows(model, at); focus.r = at;
+      const at = name === 'row-before' ? rowIds[0] : rowIds.at(-1) + 1;
+      insertRows(model, at);
+      model.pageBreaks.splice(at, 0, false);
+      focus.r = at;
       selectionCells = model.cells.filter(item => item.r === at);
     } else if (name === 'col-before' || name === 'col-after') {
       const at = name === 'col-before' ? colIds[0] : colIds.at(-1) + 1; insertColumns(model, at); model.align.splice(at, 0, null); focus.c = at;
       selectionCells = model.cells.filter(item => item.c === at);
     } else if (name === 'delete-rows') {
-      for (const row of [...rowIds].reverse()) if (!deleteRows(model, row)) { remove = true; break; }
+      for (const row of [...rowIds].reverse()) {
+        if (!deleteRows(model, row)) { remove = true; break; }
+        model.pageBreaks.splice(row, 1);
+      }
     } else if (name === 'delete-cols') {
       for (const col of [...colIds].reverse()) { if (!deleteColumns(model, col)) { remove = true; break; } model.align.splice(col, 1); }
     } else if (name === 'clear') {

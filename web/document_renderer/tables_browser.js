@@ -68,6 +68,17 @@ try {
   checks.push(withSpan?.querySelector('[rowspan] > ul')?.textContent === 'List item');
   checks.push(laidOut.every(table => table.tHead?.textContent.includes('Column A') && table.querySelector('col')?.style.width === '40%'));
   checks.push(laidOut.filter(table => table.textContent.includes('Closing row')).length === 1);
+  renderer.style.setProperty('--page-height', '400px');
+  const source = renderer.querySelector('.document-pagination-source');
+  source.innerHTML = '<table><colgroup><col style="width:100%"></colgroup><tbody>'
+    + '<tr><td>First section</td></tr>'
+    + '<tr data-table-page-break-before="true"><td>Second section</td></tr>'
+    + '<tr data-table-page-break-before="true"><td>Third section</td></tr></tbody></table>';
+  checks.push(window.InfiniteDocumentRenderer.paginate(renderer, false).pages === 3);
+  checks.push([...renderer.querySelectorAll('[data-document-pages] table')]
+    .map(fragment => fragment.textContent).join('|') === 'First section|Second section|Third section');
+  checks.push([...renderer.querySelectorAll('[data-document-pages] col')].every(col => col.style.width === '100%'));
+  checks.push(window.InfiniteDocumentRenderer.paginate(renderer, true).pages === 1);
   document.getElementById('result').textContent = JSON.stringify({ ok: checks.every(Boolean), checks: checks.length, failed: checks.map((ok, i) => ok ? null : i).filter(i => i !== null) });
 } catch (error) {
   document.getElementById('result').textContent = JSON.stringify({ ok: false, error: String(error) });

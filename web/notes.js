@@ -55,6 +55,7 @@ export function planNotePages(blocks, notes, contentHeight) {
     }
     while (index < blocks.length) {
       const block = blocks[index];
+      if (index > start && block.pageBreakBefore) { explicit = true; break; }
       const newIds = [...new Set(block.notes ?? [])].filter(id => notes.has(id) && !seen.has(id));
       let candidates = [...active, ...newIds.map(id => ({ note: notes.get(id), from: 0 }))];
       const height = Math.max(0, Math.max(block.bottom, blocks[index + 1]?.top ?? block.bottom) - top);

@@ -25,8 +25,12 @@ export function readTable(node, pos = 0) {
   const result = { node, pos, rows: node.childCount, cols: node.firstChild?.childCount || 1, header: node.attrs.header !== false, widths: [], cells: [], ...node.attrs };
   result.widths = result.widths?.length === result.cols ? [...result.widths] : Array(result.cols).fill(100 / result.cols);
   result.align = Array.from({ length: result.cols }, (_, index) => node.attrs.align?.[index] ?? null);
+  result.pageBreaks = [];
+  result.rowPositions = [];
   let rowPos = pos + 1;
   node.forEach((row, _offset, r) => {
+    result.pageBreaks.push(row.attrs.pageBreakBefore);
+    result.rowPositions.push(rowPos);
     let cellPos = rowPos + 1;
     row.forEach((item, _offset, c) => {
       if (!item.attrs.covered) result.cells.push({ id: `${r}:${c}`, r, c, rs: item.attrs.rowspan || 1, cs: item.attrs.colspan || 1, text: item.textContent, content: item.content, header: item.type.name === 'table_header', align: item.attrs.align, fill: item.attrs.fill, valign: item.attrs.valign, pos: cellPos });
@@ -49,7 +53,7 @@ export function writeTable(schema, model) {
       const type = schema.nodes[header ? 'table_header' : 'table_cell'];
       cells.push(type.createAndFill({ align: covered ? model.node?.attrs.align?.[c] || null : item.align || null, rowspan: covered ? 1 : item.rs, colspan: covered ? 1 : item.cs, covered, fill: covered ? null : item.fill || null, valign: covered ? 'top' : item.valign || 'top' }, covered ? null : item.content || null));
     }
-    rows.push(schema.nodes.table_row.create(null, cells));
+    rows.push(schema.nodes.table_row.create({ pageBreakBefore: r > 0 && model.pageBreaks[r] === true }, cells));
   }
   return schema.nodes.table.create({ ...model.node?.attrs, align: Array.from({ length: model.cols }, (_, index) => model.align?.[index] ?? null), header: model.header, widths: model.explicitWidths ? model.widths : [], borders: model.borders || 'all', banded: !!model.banded }, rows);
 }
@@ -94,7 +98,7 @@ export function selectedTable(state) {
   const cells = state.selection instanceof TableSelection
     ? model.cells.filter(item => state.selection.cells.includes(item.pos))
     : model.cells.filter(item => state.selection.empty ? state.selection.from >= item.pos && state.selection.from < item.pos + state.doc.nodeAt(item.pos).nodeSize : item.pos < state.selection.to && item.pos + state.doc.nodeAt(item.pos).nodeSize > state.selection.from);
-  return { ...context, model, cells };
+  return { ...context, model, cells, topLevel: state.doc.resolve(context.pos).depth === 0 };
 }
 
 export function rectangle(model, a, b = a) { return selectedCells(model, normalizeRange(model, a, b)); }
@@ -144,7 +148,7 @@ export class TableSelection extends Selection {
     // Copy as a full rectangular table; unselected gaps stay empty.
     const rs = cells.flatMap(item => [item.r, item.r + item.rs - 1]), cs = cells.flatMap(item => [item.c, item.c + item.cs - 1]);
     const r0 = Math.min(...rs), c0 = Math.min(...cs), rows = Math.max(...rs) - r0 + 1, cols = Math.max(...cs) - c0 + 1;
-    const copy = { ...model, rows, cols, header: r0 === 0 && model.header, widths: Array(cols).fill(100 / cols), cells: [] };
+    const copy = { ...model, rows, cols, pageBreaks: model.pageBreaks.slice(r0, r0 + rows), header: r0 === 0 && model.header, widths: Array(cols).fill(100 / cols), cells: [] };
     const slots = grid(model);
     for (let r = r0; r < r0 + rows; r++) for (let c = c0; c < c0 + cols; c++) {
       const item = slots[r][c];

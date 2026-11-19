@@ -281,6 +281,12 @@ fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
             ],
             on_action,
         }
+        TableCommandGroup {
+            title: "分页",
+            actions: vec![("行前分页", "page-break", "↥")],
+            toggle: true,
+            on_action,
+        }
         div { class: "ribbon-group", role: "group", aria_label: "单元格对齐",
             div { class: "group-actions table-ribbon-alignments",
                 for (label, side) in [("左对齐", "left"), ("居中", "center"), ("右对齐", "right"), ("两端对齐", "justify")] {
@@ -350,6 +356,7 @@ fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
 fn TableCommandGroup(
     title: &'static str,
     actions: Vec<(&'static str, &'static str, &'static str)>,
+    #[props(default)] toggle: bool,
     on_action: EventHandler<String>,
 ) -> Element {
     rsx! {
@@ -358,7 +365,7 @@ fn TableCommandGroup(
                 for (label, action, icon) in actions {
                     button {
                         class: "ribbon-small", r#type: "button",
-                        disabled: true, title: label,
+                        disabled: true, title: label, aria_pressed: toggle.then_some("false"),
                         "data-table-ribbon-command": "table_edit:{action}",
                         onmousedown: move |event| event.prevent_default(),
                         onclick: move |_| on_action.call(format!("table_edit:{action}")),

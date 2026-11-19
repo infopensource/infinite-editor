@@ -136,3 +136,29 @@ test('external HTML paste keeps spans and block structure in the editor grid', (
   assert.ok(parseMarkdown(serializeMarkdown(doc)).eq(doc));
   window.close();
 });
+
+test('a manual break follows its row through editing and Markdown, and keeps merges on one page', () => {
+  const editor = session();
+  editor.select([0]);
+  assert.equal(editor.run('page-break'), false);
+  editor.select([6, 7]);
+  assert.equal(editor.run('page-break'), true);
+  assert.deepEqual(context(editor.state).pageBreaks, [false, false, true, false]);
+  assert.match(serializeMarkdown(editor.state.doc), /<tr data-table-page-break-before="true">/);
+  roundTrip(editor.state);
+  editor.select([3, 6]);
+  assert.equal(editor.run('merge'), false);
+  editor.select([6]);
+  assert.equal(editor.run('row-before'), true);
+  assert.deepEqual(context(editor.state).pageBreaks, [false, false, false, true, false]);
+  undo(editor.state, editor.dispatch);
+  assert.deepEqual(context(editor.state).pageBreaks, [false, false, true, false]);
+  editor.select([6]);
+  assert.equal(editor.run('page-break'), true);
+  assert.match(serializeMarkdown(editor.state.doc), /\| 标题甲/);
+  editor.select([3, 6]);
+  assert.equal(editor.run('merge'), true);
+  editor.select([7]);
+  assert.equal(context(editor.state).cells[7].r, 2);
+  assert.equal(editor.run('page-break'), false);
+});

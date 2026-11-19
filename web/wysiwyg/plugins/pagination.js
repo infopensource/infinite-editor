@@ -140,18 +140,21 @@ export function calculatePaginationLayout(blocks, contentHeight, pageChromeHeigh
   let pageTop = blocks[0].top;
   for (let index = 0; index < blocks.length; index += 1) {
     const block = blocks[index];
+    const manual = block.pageBreakBefore;
     if (
       index > 0
       && !block.forcePageBreakAfter
-      && block.bottom - pageTop > contentHeight
+      && (manual || block.bottom - pageTop > contentHeight)
     ) {
       const usedHeight = Math.max(0, block.top - pageTop);
+      const height = Math.max(0, contentHeight - usedHeight) + pageChromeHeight;
       boundaries.push({
-        position: block.resolvePosition ? block.resolvePosition() : block.position,
-        height: Math.max(0, contentHeight - usedHeight) + pageChromeHeight,
-        kind: "automatic",
-        ...(block.placement ? { placement: block.placement, columns: block.columns } : {}),
-        ...(block.resolvePeers ? { peers: block.resolvePeers(Math.max(0, contentHeight - usedHeight) + pageChromeHeight) } : {}),
+        position: manual?.position ?? (block.resolvePosition ? block.resolvePosition() : block.position),
+        height,
+        kind: manual ? "explicit" : "automatic",
+        ...(manual ? { placement: "row", columns: manual.columns }
+          : block.placement ? { placement: block.placement, columns: block.columns } : {}),
+        ...(!manual && block.resolvePeers ? { peers: block.resolvePeers(height) } : {}),
       });
       pageTop = block.top;
     }
@@ -309,7 +312,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     const visitTable = async (table, offset, dom) => {
       const rows = [...dom.rows];
       let position = offset + 1;
-      for (const { from, to } of tableRowGroups(rows)) {
+      for (const { from, to, pageBreakBefore } of tableRowGroups(rows)) {
         await checkpoint();
         const start = position;
         const top = rows[from].getBoundingClientRect().top - viewTop;
@@ -331,7 +334,9 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
           }
           position += row.nodeSize;
         }
-        const block = { position: start, endPosition: position, top, bottom, placement: "row", columns: table.child(from).childCount };
+        const columns = table.child(from).childCount;
+        const manual = pageBreakBefore && { position: start, columns };
+        const block = { position: start, endPosition: position, top, bottom, placement: "row", columns, pageBreakBefore: manual };
         if (!cells.length) {
           blocks.push(block);
           continue;
@@ -363,6 +368,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
         }
         if (bands.length) {
           bands[0].top = block.top;
+          bands[0].pageBreakBefore = manual;
           bands.at(-1).bottom = Math.max(bands.at(-1).bottom, block.bottom);
           blocks.push(...bands);
         }
@@ -483,11 +489,14 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
       if (index === pages.length - 1) continue;
       const next = blocks[page.end];
       const previous = blocks[page.end - 1];
-      const position = page.explicit ? previous.endPosition : next ? (next.resolvePosition ? next.resolvePosition() : next.position) : view.state.doc.content.size;
+      const manual = next?.pageBreakBefore;
+      const position = manual?.position ?? (page.explicit ? previous.endPosition
+        : next ? (next.resolvePosition ? next.resolvePosition() : next.position) : view.state.doc.content.size);
       const height = Math.max(0, contentHeight - page.bodyHeight) + chrome;
-      boundaries.push({ position, height, kind: page.explicit ? "explicit" : "automatic", noteReserve: true, pageIndex: index,
-        ...(next?.placement ? { placement: next.placement, columns: next.columns } : {}),
-        ...(next?.resolvePeers ? { peers: next.resolvePeers(height) } : {}),
+      boundaries.push({ position, height, kind: manual || page.explicit ? "explicit" : "automatic", noteReserve: true, pageIndex: index,
+        ...(manual ? { placement: "row", columns: manual.columns }
+          : next?.placement ? { placement: next.placement, columns: next.columns } : {}),
+        ...(!manual && next?.resolvePeers ? { peers: next.resolvePeers(height) } : {}),
       });
     }
     return { boundaries, notes: [...notes.values()].map(({ end, ...note }) => note), tailHeight: Math.max(0, contentHeight - pages.at(-1).bodyHeight) };

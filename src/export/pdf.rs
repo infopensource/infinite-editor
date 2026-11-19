@@ -193,6 +193,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Chromium and pdftotext"]
+    fn pdf_uses_the_manual_break_before_a_table_row() {
+        let directory = super::super::render::ExportDirectory::new("table-page-break").unwrap();
+        let document = ProjectDocument::new(
+            "<table><tbody>\n<tr><td>BEFORE TABLE BREAK</td></tr>\n<tr data-table-page-break-before=\"true\"><td>AFTER TABLE BREAK</td></tr>\n</tbody></table>".into(),
+        );
+        let target = directory.0.join("table.pdf");
+        export_pdf(&target, &document, &ResourceBundle::default()).unwrap();
+        let output = std::process::Command::new("pdftotext")
+            .args([target.as_os_str(), std::ffi::OsStr::new("-")])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let pages: Vec<_> = text.split_terminator('\x0c').collect();
+        assert_eq!(pages.len(), 2, "{text}");
+        assert!(pages[0].contains("BEFORE TABLE BREAK"), "{text}");
+        assert!(pages[1].contains("AFTER TABLE BREAK"), "{text}");
+    }
+
+    #[test]
     #[ignore = "requires a locally installed Chromium-compatible browser"]
     fn chromium_export_creates_a_real_pdf() {
         let mut document = ProjectDocument::new("# PDF 验证\n\n这是导出测试。".into());

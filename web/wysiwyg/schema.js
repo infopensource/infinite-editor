@@ -1,4 +1,5 @@
 import { Schema } from "prosemirror-model";
+import { tablePageBreakAttribute } from "../table_layout.js";
 import { bulletList, listItem, orderedList } from "prosemirror-schema-list";
 import { cellDOMAttrs, tableDOMAttrs, readDOMCell, readDOMTable } from "./tables/format.js";
 
@@ -200,8 +201,11 @@ const baseSchema = new Schema({
     },
     table_row: {
       content: "(table_header | table_cell)+",
-      parseDOM: [{ tag: "tr" }],
-      toDOM: () => ["tr", 0],
+      attrs: { pageBreakBefore: { default: false } },
+      parseDOM: [{ tag: "tr", getAttrs: element => ({
+        pageBreakBefore: element.getAttribute(tablePageBreakAttribute) === "true",
+      }) }],
+      toDOM: node => ["tr", node.attrs.pageBreakBefore ? { [tablePageBreakAttribute]: "true" } : {}, 0],
     },
     table_header: {
       attrs: { align: { default: null }, rowspan: { default: 1 }, colspan: { default: 1 }, covered: { default: false }, fill: { default: null }, valign: { default: 'top' } },
