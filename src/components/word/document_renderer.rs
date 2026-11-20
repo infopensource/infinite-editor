@@ -2,6 +2,7 @@ use crate::document::{LayoutDocument, ResourceBundle};
 use crate::engine::{math_parse_options, ParserGateway};
 use dioxus::document;
 use markdown::mdast::Node;
+use std::collections::HashSet;
 
 const PAGE_BREAK_MARKER: &str = "<!-- infinite-editor:page-break -->";
 
@@ -25,7 +26,7 @@ pub(crate) fn escape_css_string(value: &str) -> String {
 
 pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, String> {
     let parser = ParserGateway::markdown_rs();
-    let (reference_definitions, note_definitions) = definition_sources(source)?;
+    let definitions = definition_sources(source)?;
     let mut output = String::new();
     let mut section_start = 0usize;
 
@@ -37,7 +38,7 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
         if section.trim().is_empty() {
             output.push_str("<p><br></p>");
         } else {
-            let parse_source = format!("{section}\n\n{note_definitions}");
+            let parse_source = format!("{section}\n\n{}", definitions.note_source);
             let tree = markdown::to_mdast(&parse_source, &math_parse_options())
                 .map_err(|error| error.to_string())?;
             let Node::Root(root) = tree else {
@@ -57,7 +58,7 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
                             &parser,
                             section,
                             child,
-                            &reference_definitions,
+                            &definitions,
                             true,
                         )?);
                     }
@@ -70,7 +71,7 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
                         &parser,
                         section,
                         &child,
-                        &reference_definitions,
+                        &definitions,
                         false,
                     )?
                 };
@@ -112,7 +113,7 @@ fn render_note_aware_block(
     parser: &ParserGateway,
     source: &str,
     node: &Node,
-    definitions: &str,
+    definitions: &DefinitionSources,
     in_note: bool,
 ) -> Result<String, String> {
     let Some(position) = node.position() else {
@@ -177,18 +178,26 @@ fn render_note_aware_block(
             .collect::<Vec<_>>()
             .join("\n");
     }
-    if !definitions.is_empty() && !matches!(node, Node::Definition(_)) {
+    if !definitions.link_source.is_empty() && !matches!(node, Node::Definition(_)) {
         block.push_str("\n\n");
-        block.push_str(definitions);
+        block.push_str(&definitions.link_source);
     }
-    let mut html = parser.render_html(&block).map_err(|error| error.message)?;
+    let mut html = parser
+        .render_html_with_table_notes(&block, Some(&definitions.note_identifiers))
+        .map_err(|error| error.message)?;
     for (token, reference) in replacements {
         html = html.replace(&token, &reference);
     }
     Ok(html)
 }
 
-fn definition_sources(source: &str) -> Result<(String, String), String> {
+struct DefinitionSources {
+    link_source: String,
+    note_source: String,
+    note_identifiers: HashSet<String>,
+}
+
+fn definition_sources(source: &str) -> Result<DefinitionSources, String> {
     let tree =
         markdown::to_mdast(source, &math_parse_options()).map_err(|error| error.to_string())?;
     let Node::Root(root) = tree else {
@@ -197,6 +206,7 @@ fn definition_sources(source: &str) -> Result<(String, String), String> {
 
     let mut links = Vec::new();
     let mut notes = Vec::new();
+    let mut note_identifiers = HashSet::new();
     for node in &root.children {
         let Some(position) = node.position() else {
             continue;
@@ -204,11 +214,18 @@ fn definition_sources(source: &str) -> Result<(String, String), String> {
         let block = &source[position.start.offset..position.end.offset];
         match node {
             Node::Definition(_) => links.push(block),
-            Node::FootnoteDefinition(_) => notes.push(block),
+            Node::FootnoteDefinition(note) => {
+                notes.push(block);
+                note_identifiers.insert(note.identifier.clone());
+            }
             _ => {}
         }
     }
-    Ok((links.join("\n"), notes.join("\n\n")))
+    Ok(DefinitionSources {
+        link_source: links.join("\n"),
+        note_source: notes.join("\n\n"),
+        note_identifiers,
+    })
 }
 
 fn byte_offset_to_utf16(source: &str, offset: usize) -> usize {
@@ -303,6 +320,25 @@ mod tests {
         assert_eq!(html.matches("data-footnote-reference").count(), 1, "{html}");
         assert!(!html.contains("<script>"), "{html}");
         assert!(html.contains("&lt;script&gt;"), "{html}");
+    }
+
+    #[test]
+    fn renders_legacy_and_structured_table_notes_with_definitions_across_pages() {
+        let source = format!(
+            r#"<table><tbody><tr><td><ol><li>Imported[^1] and <sup data-footnote-reference="e2">[e2]</sup>. <code>[^1]</code> [^unknown] \[^1]</li></ol></td></tr></tbody></table>
+
+{PAGE_BREAK_MARKER}
+
+[^1]: Imported endnote.
+
+[^e2]: Wrapped endnote."#
+        );
+        let html = render_html_with_page_breaks(&source).unwrap();
+        assert_eq!(html.matches("data-footnote-reference").count(), 2, "{html}");
+        assert!(html.contains(r#"Imported<sup data-footnote-reference="1" class="footnote-reference">[1]</sup>"#), "{html}");
+        assert!(html.contains(r#"<sup data-footnote-reference="e2" class="footnote-reference">[e2]</sup>"#), "{html}");
+        assert!(html.contains(r#"<code>[^1]</code> [^unknown] \[^1]"#), "{html}");
+        assert_eq!(html.matches("data-footnote-definition").count(), 2, "{html}");
     }
 
     #[test]

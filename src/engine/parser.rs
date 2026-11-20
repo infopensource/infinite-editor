@@ -1,4 +1,5 @@
 use markdown::mdast::Node;
+use std::collections::HashSet;
 
 use super::html_table;
 use super::table_alignment::render_cell_alignment;
@@ -35,7 +36,15 @@ impl ParserGateway {
     }
 
     pub fn render_html(&self, source: &str) -> Result<String, ParseError> {
-        let tables = html_table::prepare(source);
+        self.render_html_with_table_notes(source, None)
+    }
+
+    pub(crate) fn render_html_with_table_notes(
+        &self,
+        source: &str,
+        identifiers: Option<&HashSet<String>>,
+    ) -> Result<String, ParseError> {
+        let tables = html_table::prepare(source, identifiers);
         let markdown = tables.as_ref().map_or(source, |(markdown, _)| markdown);
         markdown::to_html_with_options(markdown, &math_options())
             .map(|html| {

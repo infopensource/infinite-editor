@@ -1,6 +1,6 @@
 import { BLOCK_METADATA, blockMetadata } from "./block_metadata.js";
 import { isTableMetadata } from "../tables/format.js";
-import { tableTextRanges } from "../tables/html.js";
+import { tableNoteDefinitions, tableTextRanges } from "../tables/html.js";
 
 const AST_LEAF_KINDS = new Set([
   "text", "code_inline", "math_inline", "hard_break", "image", "image_reference",
@@ -116,13 +116,14 @@ function interpolate(value, fromStart, fromEnd, toStart, toEnd) {
   return Math.round(toStart + ratio * (toEnd - toStart));
 }
 
-function mapTableText(ast, table, leaves, markdown) {
+function* mapTableText(ast, table, leaves, markdown, noteDefinitions) {
   const source = markdown.slice(ast.range.from, ast.range.to);
-  const html = tableTextRanges(ast.node.source);
+  const html = tableTextRanges(ast.node.source, noteDefinitions);
+  const sameSource = source === ast.node.source;
   let index = 0;
   let offset = 0;
   let cursor = 0;
-  const segments = [];
+  let mapped = false;
   for (const leaf of leaves) {
     const type = leaf.node.type.name;
     const value = leaf.node.isText ? leaf.node.text : type === "code_block" ? leaf.node.textContent : null;
@@ -131,7 +132,7 @@ function mapTableText(ast, table, leaves, markdown) {
       const start = value ? range.value?.indexOf(value, next === index ? offset : 0) : type === range.type ? 0 : -1;
       if (start === undefined || start < 0) continue;
       const raw = ast.node.source.slice(range.from, range.to);
-      const location = source === ast.node.source ? range.from : source.indexOf(raw, cursor);
+      const location = sameSource ? range.from : source.indexOf(raw, cursor);
       if (location < 0) continue;
       const length = range.value?.length ?? 0;
       const end = start + (value?.length ?? 0);
@@ -140,13 +141,14 @@ function mapTableText(ast, table, leaves, markdown) {
       offset = complete ? 0 : end;
       if (complete) cursor = location + raw.length;
       const sourceAt = position => ast.range.from + location + interpolate(position, 0, length, 0, raw.length);
-      segments.push({ sourceFrom: sourceAt(start), sourceTo: value ? sourceAt(end) : ast.range.from + location + raw.length, pmFrom: leaf.from, pmTo: leaf.to, html: true });
+      mapped = true;
+      yield { sourceFrom: sourceAt(start), sourceTo: value ? sourceAt(end) : ast.range.from + location + raw.length, pmFrom: leaf.from, pmTo: leaf.to, html: true };
       break;
     }
   }
-  if (segments.length) return segments;
+  if (mapped) return;
   const fallback = leaves[0]?.from ?? table.from;
-  return [{ sourceFrom: ast.range.from, sourceTo: ast.range.to, pmFrom: fallback, pmTo: fallback }];
+  yield { sourceFrom: ast.range.from, sourceTo: ast.range.to, pmFrom: fallback, pmTo: fallback };
 }
 
 export class MarkdownPositionMapper {
@@ -155,6 +157,7 @@ export class MarkdownPositionMapper {
     const pmItems = proseMirrorLeaves(documentNode);
     this.segments = [];
     let pmIndex = 0;
+    let noteDefinitions;
     for (const astItem of astItems) {
       const html = astItem.node.kind === "opaque_block" && astItem.node.syntax === "html"
         && /^\s*<table(?=[\s>])/i.test(astItem.node.source);
@@ -169,7 +172,10 @@ export class MarkdownPositionMapper {
         if (html) {
           const start = pmIndex;
           while (pmIndex < pmItems.length && pmItems[pmIndex].from < pmItem.to) pmIndex++;
-          this.segments.push(...mapTableText(astItem, pmItem, pmItems.slice(start, pmIndex), markdown));
+          noteDefinitions ??= tableNoteDefinitions(ast);
+          for (const segment of mapTableText(astItem, pmItem, pmItems.slice(start, pmIndex), markdown, noteDefinitions)) {
+            this.segments.push(segment);
+          }
         }
         continue;
       }

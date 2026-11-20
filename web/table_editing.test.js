@@ -162,3 +162,29 @@ test('a manual break follows its row through editing and Markdown, and keeps mer
   assert.equal(context(editor.state).cells[7].r, 2);
   assert.equal(editor.run('page-break'), false);
 });
+
+test('complex table notes recover from legacy text and round trip with their definitions', () => {
+  const source = '<table><tr><td><ol><li><strong>正文[^1]</strong> <code>[^1]</code> \\[^1] [^missing] '
+    + '<sup data-footnote-reference="e2">[e2]</sup></li></ol></td></tr></table>\n\n[^1]: 原位尾注。\n\n[^e2]: 第二条。';
+  const doc = parseMarkdown(source);
+  const notes = [];
+  doc.firstChild.descendants((node, pos) => {
+    if (node.type.name === 'footnote_reference') notes.push([node.attrs.identifier, pos + 1]);
+  });
+  assert.deepEqual(notes.map(([id]) => id), ['1', 'e2']);
+  assert.match(doc.firstChild.textContent, /\[\^1\] \\\[\^1\] \[\^missing\]/);
+  const mapper = new MarkdownPositionMapper(remarkReferenceBackend.parse(source), doc, source);
+  assert.equal(mapper.sourceToProseMirror(source.indexOf('[^1]')), notes[0][1]);
+  const markdown = serializeMarkdown(doc);
+  assert.match(markdown, /<sup data-footnote-reference="1"/);
+  assert.ok(parseMarkdown(markdown).eq(doc));
+
+  const editor = session();
+  const ordinary = parseMarkdown('| 标题 |\n| --- |\n| 正文[^1] |\n\n[^1]: 尾注');
+  editor.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, ordinary.content));
+  editor.select([1]);
+  assert.equal(editor.run('page-break'), true);
+  const reloaded = parseMarkdown(serializeMarkdown(editor.state.doc));
+  assert.match(serializeMarkdown(reloaded), /data-footnote-reference="1"/);
+  assert.ok(reloaded.eq(editor.state.doc));
+});

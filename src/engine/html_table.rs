@@ -1,5 +1,6 @@
 use kuchikiki::{traits::TendrilSink, Attributes, NodeRef};
 use markdown::mdast::Node;
+use std::collections::HashSet;
 
 use super::{math_parse_options, word_count::WordCounter};
 
@@ -56,6 +57,51 @@ fn attribute(output: &mut String, name: &str, value: &str) {
     output.push_str("=\"");
     write_escaped(output, value);
     output.push('"');
+}
+
+fn write_note_reference(output: &mut String, identifier: &str) {
+    output.push_str("<sup");
+    attribute(output, "data-footnote-reference", identifier);
+    output.push_str(" class=\"footnote-reference\">[");
+    write_escaped(output, identifier);
+    output.push_str("]</sup>");
+}
+
+fn write_note_text(output: &mut String, text: &str, identifiers: &HashSet<String>) {
+    let mut cursor = 0;
+    let mut written = 0;
+    while let Some(relative) = text[cursor..].find("[^") {
+        let start = cursor + relative;
+        cursor = start + 2;
+        if text[..start].ends_with('\\') {
+            continue;
+        }
+        let end = text[cursor..]
+            .char_indices()
+            .take(1000)
+            .find(|&(_, c)| matches!(c, '[' | ']' | '\\' | '\r' | '\n'));
+        let Some((length, ']')) = end.filter(|&(length, _)| length > 0) else {
+            continue;
+        };
+        let label = &text[cursor..cursor + length];
+        cursor += length + 1;
+        let mut normalized = String::new();
+        let identifier = identifiers.get(label).or_else(|| {
+            for part in label.split([' ', '\t']).filter(|part| !part.is_empty()) {
+                if !normalized.is_empty() {
+                    normalized.push(' ');
+                }
+                normalized.push_str(part);
+            }
+            identifiers.get(&normalized.to_lowercase().to_uppercase().to_lowercase())
+        });
+        if let Some(identifier) = identifier {
+            write_escaped(output, &text[written..start]);
+            write_note_reference(output, identifier);
+            written = cursor;
+        }
+    }
+    write_escaped(output, &text[written..]);
 }
 
 fn safe_url(value: &str, image: bool) -> bool {
@@ -176,9 +222,14 @@ fn discarded(tag: &str) -> bool {
     )
 }
 
-fn render(node: &NodeRef, output: &mut String) {
+fn render(node: &NodeRef, output: &mut String, identifiers: Option<&HashSet<String>>) {
     if let Some(text) = node.as_text() {
-        write_escaped(output, &text.borrow());
+        let text = text.borrow();
+        if let Some(identifiers) = identifiers.filter(|ids| !ids.is_empty()) {
+            write_note_text(output, &text, identifiers);
+        } else {
+            write_escaped(output, &text);
+        }
     }
     let Some(element) = node.as_element() else {
         return;
@@ -188,6 +239,17 @@ fn render(node: &NodeRef, output: &mut String) {
         return;
     }
     let attrs = element.attributes.borrow();
+    if let ("sup", Some(identifier)) = (
+        tag,
+        attrs
+            .get("data-footnote-reference")
+            .filter(|id| !id.is_empty()),
+    ) {
+        write_note_reference(output, identifier);
+        return;
+    }
+    let identifiers =
+        identifiers.filter(|_| !matches!(tag, "a" | "pre" | "code" | "sup" | "kbd" | "samp"));
     let math_class = match (
         tag,
         attrs.get("data-math-inline"),
@@ -247,7 +309,7 @@ fn render(node: &NodeRef, output: &mut String) {
     );
     if !allowed {
         for child in node.children() {
-            render(&child, output);
+            render(&child, output, identifiers);
         }
         return;
     }
@@ -309,7 +371,7 @@ fn render(node: &NodeRef, output: &mut String) {
             output.push_str(if checked == "true" { "☑ " } else { "☐ " });
         }
         for child in node.children() {
-            render(&child, output);
+            render(&child, output, identifiers);
         }
         output.push_str("</");
         output.push_str(tag);
@@ -317,7 +379,10 @@ fn render(node: &NodeRef, output: &mut String) {
     }
 }
 
-pub(super) fn prepare(source: &str) -> Option<(String, Vec<(String, String)>)> {
+pub(super) fn prepare(
+    source: &str,
+    identifiers: Option<&HashSet<String>>,
+) -> Option<(String, Vec<(String, String)>)> {
     if !source
         .as_bytes()
         .windows(6)
@@ -326,6 +391,21 @@ pub(super) fn prepare(source: &str) -> Option<(String, Vec<(String, String)>)> {
         return None;
     }
     let tree = markdown::to_mdast(source, &math_parse_options()).ok()?;
+    let local_identifiers;
+    let identifiers = match identifiers {
+        Some(identifiers) => identifiers,
+        None => {
+            local_identifiers = tree
+                .children()?
+                .iter()
+                .filter_map(|node| match node {
+                    Node::FootnoteDefinition(note) => Some(note.identifier.clone()),
+                    _ => None,
+                })
+                .collect();
+            &local_identifiers
+        }
+    };
     let mut prefix = "infinite-render-table".to_string();
     while source.contains(&prefix) {
         prefix.push('x');
@@ -352,7 +432,7 @@ pub(super) fn prepare(source: &str) -> Option<(String, Vec<(String, String)>)> {
             markdown.push_str(&format!("<!--{token}-->"));
             previous = position.end.offset;
             let mut rendered = String::new();
-            render(&table, &mut rendered);
+            render(&table, &mut rendered, Some(identifiers));
             replacements.push((format!("&lt;!--{token}--&gt;"), rendered));
         }
     }
@@ -372,7 +452,14 @@ pub(super) fn count_words(source: &str, counter: &mut WordCounter) {
             return;
         };
         let tag = element.name.local.as_ref();
-        if discarded(tag) {
+        if discarded(tag)
+            || (tag == "sup"
+                && element
+                    .attributes
+                    .borrow()
+                    .get("data-footnote-reference")
+                    .is_some_and(|id| !id.is_empty()))
+        {
             return;
         }
         let block = matches!(

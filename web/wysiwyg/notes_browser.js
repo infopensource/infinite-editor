@@ -104,6 +104,12 @@ function checkNotes() {
   assert(referencePage.querySelector('.document-footnotes [data-footnote-definition="f1"]'), 'Table footnote is on the wrong export page');
   assert(!root.querySelector('[data-document-pages] .document-footnotes [data-footnote-definition="plain"]'), 'Export relocated an endnote');
   root.remove();
+  await mount('<table><tr><td><ol><li>尾注[^1] 与脚注[^f2]，代码 <code>[^1]</code>。</li></ol></td></tr></table>'
+    + '\n\n[^1]: 表格尾注。\n\n[^f2]: 表格脚注。');
+  assert(editor.view.dom.querySelector('td [data-footnote-reference="1"]')?.textContent === '[1]', 'Legacy endnote remained literal');
+  assert(editor.view.dom.querySelector('td code')?.textContent === '[^1]', 'Code example became a reference');
+  assert(getComputedStyle(definition('1')).position !== 'absolute', 'Table endnote did not stay in the document flow');
+  assert(checkNotes().notes.length === 1, 'Legacy table footnote was not paginated');
   await mount('第一行[^f1]。\n\n' + '后续正文中文 English。'.repeat(80) + '\n\n[^f1]: ' + '很长的脚注内容 English 👩🏽‍💻 **加粗**。'.repeat(100));
   const originY = editor.view.dom.getBoundingClientRect().top;
   const contentHeight = 90 * 96 / 25.4;

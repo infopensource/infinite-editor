@@ -3,7 +3,7 @@ import { assertInfiniteAst } from "./infinite_ast.js";
 import { blockMetadata } from "./block_metadata.js";
 import { readTableMetadata } from "../tables/format.js";
 import { normalizeTable } from "../tables/state.js";
-import { readHtmlTable } from "../tables/html.js";
+import { readHtmlTable, tableNoteDefinitions } from "../tables/html.js";
 
 function withMark(nodes, mark) {
   return nodes.map((node) => node.mark(mark.addToSet(node.marks)));
@@ -18,6 +18,7 @@ function definitionMap(documentNode) {
 export function documentFromInfiniteAst(input, schema) {
   const documentNode = assertInfiniteAst(input);
   const definitions = definitionMap(documentNode);
+  let noteDefinitions;
   const opaque = (name, node) => schema.nodes[name].create({
     source: node.source ?? "",
     kind: node.syntax ?? node.kind,
@@ -146,7 +147,8 @@ export function documentFromInfiniteAst(input, schema) {
       }
       case "opaque_block":
         if (node.syntax === "html") {
-          const table = readHtmlTable(node.source, schema);
+          noteDefinitions ??= tableNoteDefinitions(documentNode);
+          const table = readHtmlTable(node.source, schema, noteDefinitions);
           if (table) return [table];
         }
         return [opaque("opaque_block", node)];

@@ -4,6 +4,7 @@ import { validWidths, tableDOMAttrs } from './format.js';
 
 const voidTags = new Set(['br', 'hr', 'img', 'col', 'input']);
 const discarded = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'svg', 'math', 'noscript', 'textarea']);
+const literalNoteTags = new Set(['a', 'pre', 'code', 'sup', 'kbd', 'samp']);
 const blocks = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'blockquote', 'pre', 'hr', 'table']);
 const children = node => node.childNodes || [];
 const attrs = node => Object.fromEntries((node.attrs || []).map(({ name, value }) => [name, value]));
@@ -30,8 +31,41 @@ function parseTable(source, sourceLocations = false) {
   return elements.length === 1 && elements[0].tagName === 'table' ? elements[0] : null;
 }
 
-function readInline(node, schema, marks = []) {
-  if (node.nodeName === '#text') return node.value ? [schema.text(node.value, marks)] : [];
+function noteKey(value) {
+  return value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').replace(/[ \t\r\n]+/g, ' ')
+    .toLowerCase().toUpperCase().toLowerCase();
+}
+
+export function tableNoteDefinitions(documentNode) {
+  const definitions = new Map();
+  for (const node of documentNode.children) {
+    if (node.kind === 'footnote_definition') definitions.set(noteKey(node.identifier), node.identifier);
+  }
+  return definitions;
+}
+
+function* legacyNoteReferences(value, definitions) {
+  if (!definitions?.size || !value.includes('[^')) return;
+  for (const match of value.matchAll(/\[\^([^\[\]\\\r\n]{1,999})\]/gu)) {
+    if (value[match.index - 1] === '\\') continue;
+    const identifier = definitions.get(noteKey(match[1]));
+    if (identifier !== undefined) yield { identifier, from: match.index, to: match.index + match[0].length };
+  }
+}
+
+function readInline(node, schema, definitions, marks = []) {
+  const note = schema.nodes.footnote_reference;
+  if (node.nodeName === '#text') {
+    const result = [];
+    let offset = 0;
+    for (const { identifier, from, to } of legacyNoteReferences(node.value, definitions)) {
+      if (from > offset) result.push(schema.text(node.value.slice(offset, from), marks));
+      result.push(note.create({ identifier }, null, marks));
+      offset = to;
+    }
+    if (offset < node.value.length) result.push(schema.text(node.value.slice(offset), marks));
+    return result;
+  }
   const tag = node.tagName;
   if (!tag || discarded.has(tag)) return [];
   const data = attrs(node), style = styleMap(data.style), types = schema.marks;
@@ -42,7 +76,7 @@ function readInline(node, schema, marks = []) {
     return src ? [paragraph.image.create({ src, alt: data.alt ?? null, title: data.title ?? null }, null, marks)] : [];
   }
   if (tag === 'span' && data['data-math-inline'] === 'true') return [paragraph.math_inline.create({ value: data['data-math-source'] || '' }, null, marks)];
-  if (tag === 'sup' && data['data-footnote-reference']) return [paragraph.footnote_reference.create({ identifier: data['data-footnote-reference'] })];
+  if (tag === 'sup' && data['data-footnote-reference']) return [note.create({ identifier: data['data-footnote-reference'] }, null, marks)];
   if (tag === 'code' && data['data-opaque-inline'] === 'true') return [paragraph.opaque_inline.create({ source: text(node), kind: data['data-opaque-kind'] || 'unknown' })];
   const addMark = (type, attributes) => { if (type) marks = type.create(attributes).addToSet(marks); };
   if (tag === 'strong' || tag === 'b' || /^(bold|[5-9]\d{2})$/.test(style['font-weight'])) addMark(types.strong);
@@ -57,10 +91,11 @@ function readInline(node, schema, marks = []) {
     const value = +size[1] * (size[2] === 'px' ? .75 : 1);
     if (value >= 1 && value <= 512) addMark(types.font_size, { value: String(value) });
   }
-  return children(node).flatMap(child => readInline(child, schema, marks));
+  const allowLegacy = !literalNoteTags.has(tag);
+  return children(node).flatMap(child => readInline(child, schema, allowLegacy ? definitions : null, marks));
 }
 
-function readBlocks(nodes, schema) {
+function readBlocks(nodes, schema, definitions) {
   const output = [];
   const types = schema.nodes;
   let pending = [];
@@ -71,16 +106,16 @@ function readBlocks(nodes, schema) {
   for (const node of nodes) {
     const tag = node.tagName;
     if (!blocks.has(tag)) {
-      pending.push(...readInline(node, schema));
+      for (const inline of readInline(node, schema, definitions)) pending.push(inline);
       continue;
     }
     flush();
     const data = attrs(node), style = styleMap(data.style);
     const format = { textAlign: asAlign(style['text-align'] || data.align), indent: Number(data['data-indent']) || 0 };
-    const inside = () => readBlocks(children(node), schema);
-    const inlines = () => children(node).flatMap(child => readInline(child, schema));
+    const inside = () => readBlocks(children(node), schema, definitions);
+    const inlines = () => children(node).flatMap(child => readInline(child, schema, definitions));
     let block;
-    if (tag === 'table') block = readGrid(node, schema);
+    if (tag === 'table') block = readGrid(node, schema, definitions);
     else if (tag === 'div' && data['data-math-block'] === 'true') block = types.math_block.create({ value: data['data-math-source'] || '', meta: data['data-math-meta'] ?? null });
     else if (tag === 'div' && data['data-page-break'] === 'true') block = types.page_break.create();
     else if (tag === 'div' && children(node).some(child => blocks.has(child.tagName))) output.push(...inside());
@@ -89,7 +124,7 @@ function readBlocks(nodes, schema) {
     else if (tag === 'blockquote') block = types.blockquote.createAndFill(null, inside());
     else if (tag === 'ul' || tag === 'ol') {
       const items = children(node).filter(child => child.tagName === 'li').map(child => {
-        const item = attrs(child), content = readBlocks(children(child), schema);
+        const item = attrs(child), content = readBlocks(children(child), schema, definitions);
         if (content[0]?.type !== types.paragraph) content.unshift(types.paragraph.create());
         return types.list_item.create({
           checked: item['data-task-checked'] === undefined ? null : item['data-task-checked'] === 'true',
@@ -112,7 +147,7 @@ function readBlocks(nodes, schema) {
   return output;
 }
 
-function readGrid(table, schema) {
+function readGrid(table, schema, definitions) {
   const data = attrs(table), types = schema.nodes;
   const rows = children(table).flatMap(node => node.tagName === 'tr' ? [node]
     : ['thead', 'tbody', 'tfoot'].includes(node.tagName) ? children(node).filter(row => row.tagName === 'tr') : []);
@@ -146,7 +181,7 @@ function readGrid(table, schema) {
         rowspan, colspan,
         valign: ['top', 'middle', 'bottom'].includes(css['vertical-align'] || attr.valign) ? css['vertical-align'] || attr.valign : 'top',
         fill: /^#[a-f\d]{6}$/i.test(fill || '') ? fill.toLowerCase() : null,
-      }, readBlocks(children(element), schema));
+      }, readBlocks(children(element), schema, definitions));
       for (let dr = 0; dr < rowspan; dr++) for (let dc = 0; dc < colspan; dc++) {
         if (dr || dc) grid[r + dr][column + dc] = covered;
       }
@@ -175,9 +210,9 @@ function readGrid(table, schema) {
   }))));
 }
 
-export function readHtmlTable(source, schema) {
+export function readHtmlTable(source, schema, definitions) {
   const table = parseTable(source);
-  return table && readGrid(table, schema);
+  return table && readGrid(table, schema, definitions);
 }
 
 const escapeHtml = value => String(value).replace(/[&<>"\n\r]/g, char => ({
@@ -248,15 +283,24 @@ export function serializeHtmlTable(node) {
   return lines.join('\n');
 }
 
-export function tableTextRanges(source) {
+export function tableTextRanges(source, definitions) {
   const root = parseTable(source, true);
   const result = [];
   if (!root) return result;
-  const visit = node => {
+  const visit = (node, activeDefinitions) => {
     if (discarded.has(node.tagName)) return;
     const location = node.sourceCodeLocation;
     if (node.nodeName === '#text' && location) {
-      result.push({ value: node.value, from: location.startOffset, to: location.endOffset });
+      const { startOffset, endOffset } = location;
+      const sourceWidth = endOffset - startOffset;
+      let offset = 0;
+      const sourceOffset = index => startOffset + Math.round(index * sourceWidth / node.value.length);
+      for (const { from, to } of legacyNoteReferences(node.value, activeDefinitions)) {
+        if (from > offset) result.push({ value: node.value.slice(offset, from), from: sourceOffset(offset), to: sourceOffset(from) });
+        result.push({ type: 'footnote_reference', from: sourceOffset(from), to: sourceOffset(to) });
+        offset = to;
+      }
+      if (offset < node.value.length) result.push({ value: node.value.slice(offset), from: sourceOffset(offset), to: endOffset });
       return;
     }
     const data = attrs(node);
@@ -267,8 +311,11 @@ export function tableTextRanges(source) {
       result.push({ type, from: location.startOffset, to: location.endOffset });
     } else if (node.tagName === 'p' && !children(node).length && location?.startTag) {
       result.push({ type: 'paragraph', from: location.startTag.endOffset, to: location.startTag.endOffset });
-    } else children(node).forEach(visit);
+    } else {
+      const allowLegacy = !literalNoteTags.has(node.tagName);
+      for (const child of children(node)) visit(child, allowLegacy ? activeDefinitions : null);
+    }
   };
-  visit(root);
+  visit(root, definitions);
   return result;
 }
