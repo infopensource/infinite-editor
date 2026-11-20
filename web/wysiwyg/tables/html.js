@@ -248,6 +248,89 @@ export function readHtmlTable(source, schema, definitions) {
   return table && readGrid(table, schema, legacyTableNoteDefinitions(table, definitions));
 }
 
+const pipeCellStyles = {
+  'text-align': value => ['left', 'center', 'right', 'justify'].includes(value),
+  'text-align-last': value => value === 'auto',
+  'vertical-align': value => ['top', 'middle', 'bottom'].includes(value),
+  'background-color': value => /^#[a-f\d]{6}$/i.test(value),
+};
+const pipeTagsWithoutAttrs = new Set(['p', 'br', 'strong', 'b', 'em', 'i', 'del', 's', 'strike', 'code', 'colgroup', 'thead', 'tbody']);
+const isColor = pipeCellStyles['background-color'];
+
+function supportsPipeMarkup(node) {
+  if (node.nodeName === '#text') return true;
+  const tag = node.tagName;
+  if (!tag || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
+  // A missing explicit closing tag may be an intermediate source edit.
+  if (node.sourceCodeLocation && !voidTags.has(tag) && !node.sourceCodeLocation.endTag) return false;
+
+  const attr = attrs(node);
+  switch (tag) {
+    case 'table':
+      if (!Object.entries(attr).every(([name, value]) => {
+        if (name === 'class') return /^infinite-editor-table infinite-table-borders-(?:all|outer|none)(?: infinite-table-banded)?$/.test(value);
+        if (name === 'data-table-header') return value === 'true' || value === 'false';
+        if (name === 'data-column-align') return value.split(',').every(align => align === 'none' || asAlign(align));
+        return name === 'data-table-note-syntax' && value === 'explicit';
+      })) return false;
+      break;
+    case 'tr':
+      if ((node.attrs || []).some(({ name, value }) => name !== tablePageBreakAttribute || value !== 'true')) return false;
+      break;
+    case 'td':
+    case 'th':
+      if (!Object.entries(attr).every(([name, value]) => {
+        if (name === 'align') return Boolean(asAlign(value));
+        if (name === 'valign') return pipeCellStyles['vertical-align'](value);
+        if (name === 'bgcolor') return isColor(value);
+        if (name === 'rowspan' || name === 'colspan') return value === '1';
+        return name === 'style' && value.split(';').every(part => {
+          if (!part.trim()) return true;
+          const colon = part.indexOf(':');
+          return colon > 0 && Object.hasOwn(pipeCellStyles, part.slice(0, colon).trim())
+            && pipeCellStyles[part.slice(0, colon).trim()](part.slice(colon + 1).trim());
+        });
+      })) return false;
+      break;
+    case 'col':
+      if (!/^width:\d+(?:\.\d+)?%$/.test(attr.style || '') || node.attrs.length !== 1) return false;
+      break;
+    case 'a':
+      if (!safeUrl(attr.href) || node.attrs.some(({ name }) => name !== 'href' && name !== 'title')) return false;
+      break;
+    case 'img':
+      if (!safeUrl(attr.src, true) || node.attrs.some(({ name }) => !['src', 'alt', 'title'].includes(name))) return false;
+      break;
+    case 'span':
+      if (attr['data-math-inline'] !== 'true' || '$' + attr['data-math-source'] + '$' !== text(node)
+        || node.attrs.some(({ name }) => !['class', 'data-math-inline', 'data-math-source'].includes(name))
+        || (attr.class && attr.class !== 'math-inline')) return false;
+      break;
+    case 'sup':
+      if (!attr['data-footnote-reference'] || node.attrs.some(({ name }) => !['class', 'data-footnote-reference'].includes(name))
+        || (attr.class && attr.class !== 'footnote-reference')
+        || text(node) !== `[${attr['data-footnote-reference']}]`) return false;
+      break;
+    default:
+      if (!pipeTagsWithoutAttrs.has(tag) || node.attrs?.length) return false;
+  }
+  return children(node).every(supportsPipeMarkup);
+}
+
+export function readPipeCompatibleHtmlTable(source, schema, getNoteDefinitions) {
+  const table = parseTable(source, true);
+  if (!table || table.sourceCodeLocation.endOffset !== source.trimEnd().length || !supportsPipeMarkup(table)) return null;
+  const node = readGrid(table, schema, null);
+  if (!node || !canUsePipeTable(node)) return null;
+  const colgroups = children(table).filter(child => child.tagName === 'colgroup');
+  if (colgroups.length && (colgroups.length !== 1 || node.attrs.widths.length !== node.firstChild.childCount)) return null;
+  if (attrs(table)['data-table-note-syntax'] !== 'explicit' && source.includes('[^')) {
+    const definitions = getNoteDefinitions();
+    if (definitions?.size) return readGrid(table, schema, definitions);
+  }
+  return node;
+}
+
 const escapeHtml = value => String(value).replace(/[&<>"\n\r]/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\n': '&#10;', '\r': '&#13;',
 })[char]);
@@ -270,19 +353,42 @@ function serializeNode(node) {
   return node.marks.reduceRight((html, mark) => serializeSpec(mark.type.spec.toDOM(mark), html), body);
 }
 
-export function canUsePipeTable(table) {
-  for (let r = 0; r < table.childCount; r++) {
-    const row = table.child(r);
-    for (let c = 0; c < row.childCount; c++) {
-      const cell = row.child(c);
-      const { rowspan, colspan, covered } = cell.attrs;
-      if (cell.type.name !== (r === 0 && table.attrs.header ? 'table_header' : 'table_cell')
-        || rowspan !== 1 || colspan !== 1 || covered
-        || cell.childCount !== 1 || cell.firstChild.type.name !== 'paragraph'
-        || cell.firstChild.attrs.textAlign || cell.firstChild.attrs.indent) return false;
-    }
+const compatibleTables = new WeakMap();
+const compatibleHeaderRows = new WeakMap();
+const compatibleBodyRows = new WeakMap();
+
+function rowFitsPipeTable(row, header) {
+  const cellName = header ? 'table_header' : 'table_cell';
+  for (let c = 0; c < row.childCount; c++) {
+    const cell = row.child(c);
+    const { rowspan, colspan, covered } = cell.attrs;
+    if (cell.type.name !== cellName || rowspan !== 1 || colspan !== 1 || covered
+      || cell.childCount !== 1 || cell.firstChild.type.name !== 'paragraph'
+      || cell.firstChild.attrs.textAlign || cell.firstChild.attrs.indent) return false;
   }
   return true;
+}
+
+export function canUsePipeTable(table) {
+  const previous = compatibleTables.get(table);
+  if (previous !== undefined) return previous;
+  let compatible = true;
+  for (let r = 0; r < table.childCount; r++) {
+    const row = table.child(r);
+    const header = r === 0 && table.attrs.header;
+    const cache = header ? compatibleHeaderRows : compatibleBodyRows;
+    let rowCompatible = cache.get(row);
+    if (rowCompatible === undefined) {
+      rowCompatible = rowFitsPipeTable(row, header);
+      cache.set(row, rowCompatible);
+    }
+    if (!rowCompatible) {
+      compatible = false;
+      break;
+    }
+  }
+  compatibleTables.set(table, compatible);
+  return compatible;
 }
 
 export function serializeHtmlTable(node) {

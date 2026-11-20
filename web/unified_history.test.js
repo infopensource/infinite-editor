@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
+import { joinBackward } from "prosemirror-commands";
 import { TextSelection } from "prosemirror-state";
 import { listCommands } from "./wysiwyg/commands/lists.js";
 
@@ -417,5 +418,31 @@ test('typing immediately after an AI commit cannot restore the old rich document
     assert.equal(documentSession.getValue(), 'AI revised');
     session.command('undo');
     assert.equal(documentSession.getValue(), 'original');
+  } finally { session.destroy(); }
+});
+
+test('joining the last extra table paragraph commits pipe Markdown in the same rich edit', () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const original = '<table><tr><th>Header</th></tr><tr><td><p>First </p><p>second[^1]</p></td></tr></table>\n\n[^1]: Endnote.';
+  const expected = '| Header |\n| --- |\n| First second[^1] |\n\n[^1]: Endnote.';
+  const session = new WysiwygBridgeSession({
+    host: document.getElementById('wysiwyg'), bridge: document.getElementById('bridge'),
+    markdown: original, ast: remarkReferenceBackend.parse(original),
+    documentRevision: 18, documentSession, changeDebounceMs: 1000,
+  });
+  try {
+    const { view } = session.editor;
+    let caret;
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'paragraph' && node.textContent === 'second') caret = pos + 1;
+    });
+    assert.ok(caret);
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+    assert.equal(joinBackward(view.state, view.dispatch), true);
+    assert.equal(documentSession.getValue(), expected);
+    assert.equal(session.command('undo').changed, true);
+    assert.equal(documentSession.getValue(), original);
+    assert.equal(session.command('redo').changed, true);
+    assert.equal(documentSession.getValue(), expected);
   } finally { session.destroy(); }
 });

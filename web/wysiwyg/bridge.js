@@ -1,6 +1,7 @@
 import { findTextMatches, searchIndex } from "../text_search.js";
 import { TextSelection } from "prosemirror-state";
 import { installDocumentZoom } from '../document_zoom.js';
+import { createPipeTableConverter } from './markdown/table_source.js';
 
 if (typeof window !== 'undefined') installDocumentZoom(window);
 
@@ -15,6 +16,7 @@ export function installWysiwygBridge(target = window) {
   const sessions = new Map();
   target.InfiniteWysiwygEditor = Object.freeze({
     version: WYSIWYG_BRIDGE_VERSION,
+    createPipeTableConverter,
     mount(config) {
       const host = document.getElementById(config.host_id);
       const bridge = document.getElementById(config.bridge_id);

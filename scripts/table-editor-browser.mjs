@@ -178,28 +178,30 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(rowBreak);
   await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('${marker}')`, 'Removing the break did not restore automatic pagination');
   checks.push('manual row break from the Table tab; source round trip; toggle restores automatic pagination');
-  const legacySimple = 'Keep *this spelling*.\n\n'
+  const extraParagraph = '<p>Second paragraph</p>';
+  const legacyComplex = 'Keep *this spelling*.\n\n'
     + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false" data-column-align="none">\n'
-    + '<tbody>\n<tr><td style="text-align:left;text-align-last:auto"><p><strong>Introduction</strong></p></td></tr>\n'
+    + '<tbody>\n<tr><td style="text-align:left;text-align-last:auto"><p><strong>Introduction</strong></p>' + extraParagraph + '</td></tr>\n'
     + '<tr><td><p>Example</p></td></tr>\n</tbody>\n</table>\n\nKeep the ending.';
   await toSource();
   await click('.cm-content');
   await key('a', 'KeyA', 2, 65);
-  await send('Input.insertText', { text: legacySimple });
-  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacySimple)}`, 'Legacy table fixture pending');
-  await toRich();
-  await toSource();
-  await until(`window.InfiniteMarkdownEditor.getValue().includes('| **Introduction**')`, 'A clean legacy pipe-compatible table remained HTML');
+  await send('Input.insertText', { text: legacyComplex });
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacyComplex)}`, 'Legacy table fixture pending');
+  const from = legacyComplex.indexOf(extraParagraph);
+  assert.equal(await evaluate(`window.InfiniteMarkdownEditor.setSelection('markdown-editor-host', ${from}, ${from + extraParagraph.length}).ok`), true);
+  await key('Backspace', 'Backspace', 0, 8);
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('| **Introduction**')`, 'The table remained HTML after deleting its extra paragraph in source');
   const downgraded = await evaluate('window.InfiniteMarkdownEditor.getValue()');
   assert.ok(downgraded.startsWith('Keep *this spelling*.\n\n'));
   assert.ok(downgraded.endsWith('\n\nKeep the ending.'));
   await click('.cm-content');
   await key('z', 'KeyZ', 2, 90);
-  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacySimple)}`, 'Source history did not undo the legacy table rewrite');
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacyComplex)}`, 'Source history did not undo both the edit and the table rewrite');
   await key('y', 'KeyY', 2, 89);
   await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(downgraded)}`, 'Source history did not redo the legacy table rewrite');
   await toRich();
-  checks.push('legacy simple tables become Markdown on source handoff with surrounding text and undo preserved');
+  checks.push('source tables become Markdown immediately after removing the extra paragraph and share undo and redo with the edit');
   const noteFixtures = [
     // The two adjacent pipes are authored cell text, so a save must escape both.
     '| 标题 | 第二列 |\n| :---: | --- |\n| 正文[^1] \\[^1] | a\\|\\|b |\n\n[^1]: 尾注。',

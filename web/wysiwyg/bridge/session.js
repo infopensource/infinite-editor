@@ -3,6 +3,8 @@ import { blockCommands } from "../commands/blocks.js";
 import { tableDimensions } from "../../table_insert.js";
 import { openTablePicker, closeTablePicker } from "../../table_picker.js";
 import { tableRibbonCommand } from "../tables/commands.js";
+import { canUsePipeTable } from "../tables/html.js";
+import { tableAt } from "../tables/state.js";
 import { MinimalWysiwygEditor, wysiwygSchema } from "../editor.js";
 import { remarkReferenceBackend } from "../markdown/backend.js";
 import { assertInfiniteAst } from "../markdown/infinite_ast.js";
@@ -92,7 +94,7 @@ export class WysiwygBridgeSession {
       onBeforeTransaction: transaction => {
         if (transaction.getMeta("infinite-structural-command")) this.flushChange("wysiwyg-before-structure");
       },
-      onTransaction: ({ transaction, previousState }) => {
+      onTransaction: ({ transaction, previousState, state }) => {
         if (transaction.selectionSet || transaction.docChanged) this.scheduleSelectionChange();
         if (!transaction.docChanged) return;
         if (this.usesSharedHistory && !this.dirty) {
@@ -100,8 +102,18 @@ export class WysiwygBridgeSession {
         }
         if (!this.usesSharedHistory) this.editRevision += 1;
         this.dirty = true;
-        if (transaction.getMeta("infinite-structural-command")) this.flushChange("wysiwyg-structure", "input", true);
-        else this.scheduleChange();
+        if (transaction.getMeta("infinite-structural-command")) {
+          this.flushChange("wysiwyg-structure", "input", true);
+          return;
+        }
+        const before = tableAt(previousState.doc, previousState.selection.from);
+        const after = before && tableAt(state.doc, state.selection.from);
+        if (after && after.node !== before.node && transaction.mapping.map(before.pos, -1) === after.pos
+          && !canUsePipeTable(before.node) && canUsePipeTable(after.node)) {
+          this.flushChange("wysiwyg-table-format");
+        } else {
+          this.scheduleChange();
+        }
       },
       onCompositionChange: (active) => {
         if (!active) {
