@@ -178,5 +178,38 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(rowBreak);
   await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('${marker}')`, 'Removing the break did not restore automatic pagination');
   checks.push('manual row break from the Table tab; source round trip; toggle restores automatic pagination');
+  const noteFixtures = [
+    // The two adjacent pipes are authored cell text, so a save must escape both.
+    '| 标题 | 第二列 |\n| :---: | --- |\n| 正文[^1] \\[^1] | a\\|\\|b |\n\n[^1]: 尾注。',
+    '<table data-table-note-syntax="explicit"><tr><td><p>正文<sup data-footnote-reference="1">[1]</sup> [^1]</p><p>第二段</p></td></tr></table>\n\n[^1]: 尾注。',
+  ];
+  const tableNotes = location => evaluate(`(() => {
+    const table = document.querySelector(${JSON.stringify(location)});
+    return { text: table.querySelector('td').textContent.trim(), notes: [...table.querySelectorAll('[data-footnote-reference]')].map(note => note.dataset.footnoteReference) };
+  })()`);
+  for (const source of noteFixtures) {
+    await toSource();
+    await click('.cm-content');
+    await key('a', 'KeyA', 2, 65);
+    await send('Input.insertText', { text: source });
+    await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(source)} && !!document.querySelector('#markdown-math-preview td [data-footnote-reference="1"]')`, 'Source preview lost the table note');
+    const preview = await tableNotes('#markdown-math-preview table');
+    await toRich();
+    const edited = await tableNotes(table);
+    assert.deepEqual(edited, preview);
+    assert.deepEqual(edited.notes, ['1']);
+    assert.match(edited.text, /\[\^1\]/);
+    if (source.startsWith('|')) {
+      await click(cell(1, 0));
+      await click(rowBreak);
+      await until(`window.InfiniteMarkdownEditor.getValue().includes('row-page-break=1')`, 'The pipe table did not retain the pagination marker');
+      assert.match(await evaluate('window.InfiniteMarkdownEditor.getValue()'), /^\| /);
+      await toSource();
+      await until(`!!document.querySelector('#markdown-math-preview tr[${marker}]')`, 'Pipe table pagination was lost in preview');
+      assert.deepEqual(await tableNotes('#markdown-math-preview table'), preview);
+      await toRich();
+    }
+  }
+  checks.push('Markdown and HTML table notes match between the source preview and the rich editor; pipe tables remain Markdown when paginated');
   return { ok: true, checks, output };
 }

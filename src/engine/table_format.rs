@@ -87,150 +87,189 @@ pub(super) fn render_table_format(html: &str) -> String {
             output.push_str(&rest[start..]);
             return output;
         };
-        output.push_str(&format_table(&rest[start..start + length]));
+        format_table(&rest[start..start + length], &mut output);
         rest = &rest[start + length..];
     }
     output.push_str(rest);
     output
 }
 
-fn format_table(html: &str) -> String {
-    let mut output = html.to_owned();
-    let mut config = None;
-    // Table metadata is only meaningful in the first cell's suffix.
-    if let Some(first) = html.find("<th").or_else(|| html.find("<td")) {
-        if let Some(open) = html[first..].find('>').map(|offset| first + offset + 1) {
-            if let Some(end) = html[open..]
-                .find("</th>")
-                .or_else(|| html[open..].find("</td>"))
-                .map(|offset| open + offset)
-            {
-                let mut content = &html[open..end];
-                while let Some((start, kind, value)) = trailing_marker(content) {
-                    if kind == "table" {
-                        config = table_format(value);
-                        if config.is_none() {
-                            break;
-                        }
-                    } else if kind != "cell" || cell_format(value).is_none() {
-                        break;
-                    }
-                    content = &content[..start];
+struct Cell<'a> {
+    tag: &'a str,
+    attributes: &'a str,
+    content: &'a str,
+    from: usize,
+    to: usize,
+}
+
+fn first_cell(row: &str) -> Option<Cell<'_>> {
+    let mut cursor = 0;
+    while let Some(relative) = row[cursor..].find("<t") {
+        let from = cursor + relative;
+        let tag = &row[from + 1..];
+        let name = if tag.starts_with("td>") || tag.starts_with("td ") {
+            "td"
+        } else if tag.starts_with("th>") || tag.starts_with("th ") {
+            "th"
+        } else {
+            cursor = from + 2;
+            continue;
+        };
+        let open = from + row[from..].find('>')?;
+        let close = if name == "td" { "</td>" } else { "</th>" };
+        let end = open + 1 + row[open + 1..].find(close)?;
+        return Some(Cell {
+            tag: name,
+            attributes: &row[from + 3..open],
+            content: &row[open + 1..end],
+            from,
+            to: end + close.len(),
+        });
+    }
+    None
+}
+
+fn write_section(output: &mut String, markup: &str, header: bool) {
+    if header {
+        output.push_str(markup);
+    } else if let Some((before, after)) = markup.split_once("<thead>") {
+        output.push_str(before);
+        output.push_str("<tbody>");
+        output.push_str(after);
+    } else if let Some((before, after)) = markup.split_once("</thead>") {
+        output.push_str(before);
+        if let Some(body) = after.trim_start().strip_prefix("<tbody>") {
+            output.push_str(body);
+        } else {
+            output.push_str("</tbody>");
+            output.push_str(after);
+        }
+    } else {
+        output.push_str(markup);
+    }
+}
+
+fn format_table(html: &str, output: &mut String) {
+    use std::fmt::Write as _;
+    if !html.contains("&lt;!-- infinite-editor:") {
+        output.push_str(html);
+        return;
+    }
+    let Some(mut rest) = html.strip_prefix("<table>") else {
+        output.push_str(html);
+        return;
+    };
+    let config = rest
+        .split_once("<tr>")
+        .and_then(|(_, row)| first_cell(row))
+        .and_then(|cell| {
+            let mut content = cell.content;
+            while let Some((start, kind, value)) = trailing_marker(content) {
+                match kind {
+                    "table" => return table_format(value),
+                    "cell" if cell_format(value).is_some() => {}
+                    "align" if matches!(value, "left" | "center" | "right" | "justify") => {}
+                    _ => break,
                 }
+                content = &content[..start];
             }
+            None
+        });
+
+    output.push_str("<table");
+    if let Some(config) = &config {
+        write!(
+            output,
+            r#" class="infinite-editor-table infinite-table-borders-{}""#,
+            config.borders
+        )
+        .unwrap();
+    }
+    output.push('>');
+    if let Some(config) = &config {
+        if !config.widths.is_empty() {
+            output.push_str("<colgroup>");
+            for width in &config.widths {
+                write!(output, r#"<col style="width:{width}%">"#).unwrap();
+            }
+            output.push_str("</colgroup>");
         }
     }
-    let mut cursor = 0;
-    let mut row = 0;
-    let mut last_row = None;
-    while let Some(relative) = output[cursor..].find("<t") {
-        let start = cursor + relative;
-        let source_tag =
-            if output[start..].starts_with("<td>") || output[start..].starts_with("<td ") {
-                "td"
-            } else if output[start..].starts_with("<th>") || output[start..].starts_with("<th ") {
-                "th"
-            } else {
-                cursor = start + 2;
-                continue;
-            };
-        let open = start + output[start..].find('>').unwrap();
-        let close = format!("</{source_tag}>");
-        let Some(end) = output[open + 1..]
-            .find(&close)
-            .map(|offset| open + 1 + offset)
-        else {
-            break;
+
+    let header = config.as_ref().is_none_or(|config| config.header);
+    let mut row_index = 0;
+    while let Some((before, after_open)) = rest.split_once("<tr>") {
+        write_section(output, before, header);
+        let Some((mut row, remaining)) = after_open.split_once("</tr>") else {
+            output.push_str("<tr>");
+            output.push_str(after_open);
+            return;
         };
-        let row_start = output[..start].rfind("<tr>");
-        if row_start != last_row {
-            if last_row.is_some() {
-                row += 1;
-            }
-            last_row = row_start;
+        let page_break = first_cell(row).is_some_and(|cell| {
+            trailing_marker(cell.content)
+                .is_some_and(|(_, kind, value)| kind == "row-page-break" && value == "1")
+        });
+        if page_break && row_index > 0 {
+            output.push_str(r#"<tr data-table-page-break-before="true">"#);
+        } else {
+            output.push_str("<tr>");
         }
-        let mut content = output[open + 1..end].to_owned();
-        let mut attrs = String::new();
-        let mut style = String::new();
-        while let Some((marker, kind, value)) = trailing_marker(&content) {
-            if kind == "table" && table_format(value).is_some() {
-                content.truncate(marker);
-            } else if kind == "cell" {
-                let Some((rows, cols, covered, vertical, color)) = cell_format(value) else {
-                    break;
-                };
-                if rows > 1 {
-                    attrs.push_str(&format!(" rowspan=\"{rows}\""));
+        let mut column = 0;
+        while let Some(cell) = first_cell(row) {
+            output.push_str(&row[..cell.from]);
+            let tag = if header { cell.tag } else { "td" };
+            write!(output, "<{tag}{}", cell.attributes).unwrap();
+            let mut content = cell.content;
+            let mut style = String::new();
+            while let Some((start, kind, value)) = trailing_marker(content) {
+                match kind {
+                    "table" if table_format(value).is_some() => {}
+                    "row-page-break" if column == 0 && value == "1" => {}
+                    "cell" => {
+                        let Some((rows, cols, covered, vertical, color)) = cell_format(value)
+                        else {
+                            break;
+                        };
+                        if rows > 1 {
+                            write!(output, r#" rowspan="{rows}""#).unwrap();
+                        }
+                        if cols > 1 {
+                            write!(output, r#" colspan="{cols}""#).unwrap();
+                        }
+                        if covered {
+                            style.push_str("display:none;");
+                            output.push_str(r#" data-table-covered="true""#);
+                        }
+                        if vertical != "top" {
+                            write!(style, "vertical-align:{vertical};").unwrap();
+                        }
+                        if color != "none" {
+                            write!(style, "background-color:{color};").unwrap();
+                        }
+                    }
+                    _ => break,
                 }
-                if cols > 1 {
-                    attrs.push_str(&format!(" colspan=\"{cols}\""));
-                }
-                if covered {
-                    style.push_str("display:none;");
-                    attrs.push_str(" data-table-covered=\"true\"");
-                }
-                if vertical != "top" {
-                    style.push_str(&format!("vertical-align:{vertical};"));
-                }
-                if color != "none" {
-                    style.push_str(&format!("background-color:{color};"));
-                }
-                content.truncate(marker);
-            } else {
-                break;
+                content = &content[..start];
             }
-        }
-        if let Some(config) = &config {
-            if config.borders != "all" {
-                style.push_str("border-color:transparent;");
-            }
-            if config.banded && row % 2 == 1 && !style.contains("background-color:") {
+            if config.as_ref().is_some_and(|config| config.banded)
+                && row_index % 2 == 1
+                && !style.contains("background-color:")
+            {
                 style.push_str("background-color:#f5f3f8;");
             }
+            if !style.is_empty() {
+                write!(output, r#" style="{style}""#).unwrap();
+            }
+            write!(output, ">{content}</{tag}>").unwrap();
+            row = &row[cell.to..];
+            column += 1;
         }
-        let tag = if source_tag == "th" && config.as_ref().is_some_and(|config| !config.header) {
-            "td"
-        } else {
-            source_tag
-        };
-        if !style.is_empty() {
-            attrs.push_str(&format!(" style=\"{style}\""));
-        }
-        let original_attrs = &output[start + source_tag.len() + 1..open];
-        let replacement = format!("<{tag}{original_attrs}{attrs}>{content}</{tag}>");
-        output.replace_range(start..end + close.len(), &replacement);
-        cursor = start + replacement.len();
+        output.push_str(row);
+        output.push_str("</tr>");
+        row_index += 1;
+        rest = remaining;
     }
-    if let Some(config) = config {
-        let mut attrs =
-            String::from(" style=\"width:100%;table-layout:fixed;border-collapse:collapse;");
-        if config.borders == "outer" {
-            attrs.push_str("border:1px solid #94a3b8;");
-        }
-        if config.borders == "none" {
-            attrs.push_str("border:0;");
-        }
-        attrs.push('"');
-        let columns = if config.widths.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<colgroup>{}</colgroup>",
-                config
-                    .widths
-                    .iter()
-                    .map(|width| format!("<col style=\"width:{width}%\">"))
-                    .collect::<String>()
-            )
-        };
-        output = output.replacen("<table>", &format!("<table{attrs}>{columns}"), 1);
-        if !config.header {
-            output = output
-                .replace("<thead>", "<tbody>")
-                .replace("</thead>", "</tbody>");
-        }
-    }
-    output
+    write_section(output, rest, header);
 }
 
 #[cfg(test)]

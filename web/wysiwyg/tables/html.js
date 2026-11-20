@@ -149,6 +149,7 @@ function readBlocks(nodes, schema, definitions) {
 
 function readGrid(table, schema, definitions) {
   const data = attrs(table), types = schema.nodes;
+  if (data['data-table-note-syntax'] === 'explicit') definitions = null;
   const rows = children(table).flatMap(node => node.tagName === 'tr' ? [node]
     : ['thead', 'tbody', 'tfoot'].includes(node.tagName) ? children(node).filter(row => row.tagName === 'tr') : []);
   if (!rows.length) return null;
@@ -197,7 +198,7 @@ function readGrid(table, schema, definitions) {
   }));
   const borders = (data.class || '').split(/\s+/);
   return types.table.create({
-    align, header,
+    align: Array.from({ length: count }, (_, c) => align[c] ?? null), header,
     widths: widths.length === count && validWidths(widths) ? widths : [],
     borders: borders.includes('infinite-table-borders-none') ? 'none' : borders.includes('infinite-table-borders-outer') ? 'outer' : 'all',
     banded: borders.includes('infinite-table-banded'),
@@ -237,16 +238,14 @@ function serializeNode(node) {
   return node.marks.reduceRight((html, mark) => serializeSpec(mark.type.spec.toDOM(mark), html), body);
 }
 
-export function isSimpleTable(table) {
-  if (!table.attrs.header || table.attrs.widths.length || table.attrs.borders !== 'all' || table.attrs.banded) return false;
+export function canUsePipeTable(table) {
   for (let r = 0; r < table.childCount; r++) {
     const row = table.child(r);
-    if (row.attrs.pageBreakBefore) return false;
     for (let c = 0; c < row.childCount; c++) {
       const cell = row.child(c);
-      const { rowspan, colspan, covered, fill, valign, align } = cell.attrs;
-      if (cell.type.name !== (r === 0 ? 'table_header' : 'table_cell') || rowspan !== 1 || colspan !== 1
-        || covered || fill || valign !== 'top' || (align && align !== table.attrs.align[c])
+      const { rowspan, colspan, covered } = cell.attrs;
+      if (cell.type.name !== (r === 0 && table.attrs.header ? 'table_header' : 'table_cell')
+        || rowspan !== 1 || colspan !== 1 || covered
         || cell.childCount !== 1 || cell.firstChild.type.name !== 'paragraph'
         || cell.firstChild.attrs.textAlign || cell.firstChild.attrs.indent) return false;
     }
@@ -255,7 +254,7 @@ export function isSimpleTable(table) {
 }
 
 export function serializeHtmlTable(node) {
-  const lines = [openTag('table', tableDOMAttrs(node))];
+  const lines = [openTag('table', { ...tableDOMAttrs(node), 'data-table-note-syntax': 'explicit' })];
   if (node.attrs.widths?.length) lines.push('<colgroup>' + node.attrs.widths.map(width => openTag('col', { style: `width:${width}%` })).join('') + '</colgroup>');
   let headerRows = 0;
   if (node.attrs.header) {
@@ -312,7 +311,7 @@ export function tableTextRanges(source, definitions) {
     } else if (node.tagName === 'p' && !children(node).length && location?.startTag) {
       result.push({ type: 'paragraph', from: location.startTag.endOffset, to: location.startTag.endOffset });
     } else {
-      const allowLegacy = !literalNoteTags.has(node.tagName);
+      const allowLegacy = !literalNoteTags.has(node.tagName) && data['data-table-note-syntax'] !== 'explicit';
       for (const child of children(node)) visit(child, allowLegacy ? activeDefinitions : null);
     }
   };

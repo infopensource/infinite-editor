@@ -248,8 +248,10 @@ fn render(node: &NodeRef, output: &mut String, identifiers: Option<&HashSet<Stri
         write_note_reference(output, identifier);
         return;
     }
-    let identifiers =
-        identifiers.filter(|_| !matches!(tag, "a" | "pre" | "code" | "sup" | "kbd" | "samp"));
+    let identifiers = identifiers.filter(|_| {
+        !matches!(tag, "a" | "pre" | "code" | "sup" | "kbd" | "samp")
+            && !(tag == "table" && attrs.get("data-table-note-syntax") == Some("explicit"))
+    });
     let math_class = match (
         tag,
         attrs.get("data-math-inline"),

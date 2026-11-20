@@ -51,7 +51,7 @@ export function writeTable(schema, model) {
       const item = slots[r][c], covered = item.r !== r || item.c !== c;
       const header = covered || !model.customHeaders ? r === 0 && model.header : item.header;
       const type = schema.nodes[header ? 'table_header' : 'table_cell'];
-      cells.push(type.createAndFill({ align: covered ? model.node?.attrs.align?.[c] || null : item.align || null, rowspan: covered ? 1 : item.rs, colspan: covered ? 1 : item.cs, covered, fill: covered ? null : item.fill || null, valign: covered ? 'top' : item.valign || 'top' }, covered ? null : item.content || null));
+      cells.push(type.createAndFill({ align: (covered ? null : item.align) ?? model.align?.[c] ?? null, rowspan: covered ? 1 : item.rs, colspan: covered ? 1 : item.cs, covered, fill: covered ? null : item.fill || null, valign: covered ? 'top' : item.valign || 'top' }, covered ? null : item.content || null));
     }
     rows.push(schema.nodes.table_row.create({ pageBreakBefore: r > 0 && model.pageBreaks[r] === true }, cells));
   }

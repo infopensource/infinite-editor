@@ -1,15 +1,28 @@
 export const TABLE_META = /^<!-- infinite-editor:table=([01]);(all|outer|none);([01]);([\d.,]*) -->$/;
 export const CELL_META = /^<!-- infinite-editor:cell=(\d{1,3});(\d{1,2});([01]);(top|middle|bottom);(none|#[\da-fA-F]{6}) -->$/;
-export const isTableMetadata = source => TABLE_META.test(source) || CELL_META.test(source);
+export const ROW_PAGE_BREAK = '<!-- infinite-editor:row-page-break=1 -->';
+export const isTableMetadata = source => source === ROW_PAGE_BREAK || TABLE_META.test(source) || CELL_META.test(source);
+
+export function tableFormatMarker({ header, borders = 'all', banded = false, widths = [] }) {
+  if (header && borders === 'all' && !banded && !widths.length) return '';
+  return `<!-- infinite-editor:table=${Number(header)};${borders};${Number(banded)};${widths.join(',')} -->`;
+}
+
+export function cellFormatMarker({ fill, valign }) {
+  if (!fill && valign === 'top') return '';
+  return `<!-- infinite-editor:cell=1;1;0;${valign};${fill || 'none'} -->`;
+}
 export const validWidths = widths => widths.length > 0 && widths.length <= 20 && widths.every(value => Number.isFinite(value) && value > 0) && Math.abs(widths.reduce((a, b) => a + b, 0) - 100) < .1;
 
 export function readTableMetadata(children) {
   children = [...children];
-  let table = null, cell = {};
+  let table = null, cell = {}, pageBreakBefore = false;
   while (children.at(-1)?.kind === 'opaque_inline') {
     const source = children.at(-1).source;
     const tableMatch = TABLE_META.exec(source), cellMatch = CELL_META.exec(source);
-    if (tableMatch) {
+    if (source === ROW_PAGE_BREAK) {
+      pageBreakBefore = true;
+    } else if (tableMatch) {
       const widths = tableMatch[4] ? tableMatch[4].split(',').map(Number) : [];
       if (widths.length && !validWidths(widths)) break;
       table = { header: tableMatch[1] === '1', borders: tableMatch[2], banded: tableMatch[3] === '1', widths };
@@ -20,7 +33,7 @@ export function readTableMetadata(children) {
     } else break;
     children.pop();
   }
-  return { children, table, cell };
+  return { children, table, cell, pageBreakBefore };
 }
 
 export function tableDOMAttrs(node) {

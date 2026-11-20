@@ -708,7 +708,7 @@ function insertMarkdownTable(rows, columns, header = true) {
   const line = controller.state.doc.lineAt(controller.state.selection.main.from);
   const before = line.from === 0 ? "" : "\n";
   const markdown = tableMarkdown(rows, columns, header);
-  const anchor = line.from + before.length + (header ? 2 : markdown.indexOf("<p>") + 3);
+  const anchor = line.from + before.length + 2;
   return applySourceTransaction({
     changes: { from: line.from, insert: `${before}${markdown}\n\n` },
     selection: {

@@ -13,6 +13,7 @@ import { wysiwygSchema } from './wysiwyg/schema.js';
 import { tableEditingPlugin } from './wysiwyg/tables/plugin.js';
 import { DOMParser } from 'prosemirror-model';
 import { JSDOM } from 'jsdom';
+import { tableMarkdown } from './table_insert.js';
 
 const markdown = '前面的段落\n\n| 标题甲 | 标题乙 | 标题丙 |\n| --- | --- | --- |\n| **甲** | 乙 | 丙 |\n| 丁 | 戊 | 己 |\n| 庚 | 辛 | 壬 |\n\n后面的段落';
 function context(state) { let result; state.doc.forEach((node, pos) => { if (node.type.name === 'table' && !result) result = readTable(node, pos); }); return result; }
@@ -144,7 +145,7 @@ test('a manual break follows its row through editing and Markdown, and keeps mer
   editor.select([6, 7]);
   assert.equal(editor.run('page-break'), true);
   assert.deepEqual(context(editor.state).pageBreaks, [false, false, true, false]);
-  assert.match(serializeMarkdown(editor.state.doc), /<tr data-table-page-break-before="true">/);
+  assert.match(serializeMarkdown(editor.state.doc), /\| 丁<!-- infinite-editor:row-page-break=1 -->/);
   roundTrip(editor.state);
   editor.select([3, 6]);
   assert.equal(editor.run('merge'), false);
@@ -185,6 +186,46 @@ test('complex table notes recover from legacy text and round trip with their def
   editor.select([1]);
   assert.equal(editor.run('page-break'), true);
   const reloaded = parseMarkdown(serializeMarkdown(editor.state.doc));
-  assert.match(serializeMarkdown(reloaded), /data-footnote-reference="1"/);
+  assert.match(serializeMarkdown(reloaded), /正文\[\^1\]<!-- infinite-editor:row-page-break=1 -->/);
   assert.ok(reloaded.eq(editor.state.doc));
+});
+
+test('pipe tables retain presentation and row breaks without HTML conversion', () => {
+  const source = '| Head | Two |\n| :---: | ---: |\n| a\\|\\|b[^1] \\[^1] | B |\n\n[^1]: Endnote';
+  const editor = session();
+  const doc = parseMarkdown(source);
+  editor.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content));
+  editor.select([2]);
+  editor.run('row-after');
+  assert.equal(context(editor.state).cells.find(cell => cell.r === 2 && cell.c === 0).align, 'center');
+  editor.select([2]);
+  editor.run('header', false);
+  editor.run('resize', { boundary: 0, delta: 10 });
+  editor.run('align', 'justify');
+  editor.run('valign', 'middle');
+  editor.run('fill', '#eeddff');
+  editor.run('borders', 'outer');
+  editor.run('banded');
+  editor.run('page-break');
+  const markdown = serializeMarkdown(editor.state.doc);
+  assert.match(markdown, /^\| Head<!-- infinite-editor:table=0;outer;1;60,40 -->/);
+  assert.match(markdown, /a\\\|\\\|b\[\^1\] \\\[\^1\\\]/);
+  assert.match(markdown, /row-page-break=1/);
+  assert.doesNotMatch(markdown, /<table[\s>]/);
+  roundTrip(editor.state);
+
+  const inserted = parseMarkdown(tableMarkdown(3, 2, false));
+  assert.equal(inserted.firstChild.attrs.header, false);
+  assert.equal(inserted.firstChild.childCount, 3);
+  assert.match(serializeMarkdown(inserted), /^\| /);
+});
+
+test('new complex tables keep typed note-shaped text literal after reloading', () => {
+  const doc = parseMarkdown('<table><tr><td><p>Text</p><p>Note[^1]</p></td></tr></table>\n\n[^1]: Endnote');
+  const state = EditorState.create({ doc });
+  const changed = state.tr.insertText(' [^1]', 8).doc;
+  const source = serializeMarkdown(changed);
+  assert.match(source, /data-table-note-syntax="explicit"/);
+  assert.match(source, /<sup data-footnote-reference="1"/);
+  assert.ok(parseMarkdown(source).eq(changed));
 });

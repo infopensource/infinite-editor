@@ -2,7 +2,7 @@
 let nextId = 1;
 const id = () => `cell-${Date.now().toString(36)}-${nextId++}`;
 export const clone = value => structuredClone(value);
-export const cell = (r, c, text = '', extra = {}) => ({ id: id(), r, c, rs: 1, cs: 1, text, align: 'left', valign: 'top', fill: '', bold: false, ...extra });
+export const cell = (r, c, text = '', extra = {}) => ({ id: id(), r, c, rs: 1, cs: 1, text, align: null, valign: 'top', fill: '', bold: false, ...extra });
 
 export function createTable(rows = 3, cols = 3, header = false) {
   return {

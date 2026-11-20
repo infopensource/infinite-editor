@@ -116,17 +116,20 @@ export function documentFromInfiniteAst(input, schema) {
         const tableAttrs = first.table || {};
         return [normalizeTable(schema.nodes.table.create(
           { align: node.align ?? [], ...tableAttrs },
-          node.children.map((row, rowIndex) => schema.nodes.table_row.create(
-            null,
-            row.children.map((cell, cellIndex) => {
-              const metadata = readTableMetadata(cell.children);
-              const { children, attrs } = blockMetadata(metadata.children);
-              return schema.nodes[rowIndex === 0 && tableAttrs.header !== false ? "table_header" : "table_cell"].create(
-                { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null, ...metadata.cell },
-                schema.nodes.paragraph.create(null, inline(children)),
-              );
-            }),
-          )),
+          node.children.map((row, rowIndex) => {
+            const rowMetadata = rowIndex === 0 ? first : readTableMetadata(row.children[0]?.children || []);
+            return schema.nodes.table_row.create(
+              { pageBreakBefore: rowIndex > 0 && rowMetadata.pageBreakBefore },
+              row.children.map((cell, cellIndex) => {
+                const metadata = cellIndex === 0 ? rowMetadata : readTableMetadata(cell.children);
+                const { children, attrs } = blockMetadata(metadata.children);
+                return schema.nodes[rowIndex === 0 && tableAttrs.header !== false ? "table_header" : "table_cell"].create(
+                  { align: attrs.textAlign ?? node.align?.[cellIndex] ?? null, ...metadata.cell },
+                  schema.nodes.paragraph.create(null, inline(children)),
+                );
+              }),
+            );
+          }),
         ))];
       }
       case "page_break":

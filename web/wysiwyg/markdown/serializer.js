@@ -1,6 +1,7 @@
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { PAGE_BREAK_SOURCE } from "./dialect.js";
-import { isSimpleTable, serializeHtmlTable } from "../tables/html.js";
+import { canUsePipeTable, serializeHtmlTable } from "../tables/html.js";
+import { cellFormatMarker, tableFormatMarker, ROW_PAGE_BREAK } from "../tables/format.js";
 
 const EMPTY_PARAGRAPH_SOURCE = "&nbsp;";
 
@@ -16,7 +17,8 @@ function writeBlockMetadata(state, node, parent, index) {
 }
 
 function escapeTablePipes(value) {
-  return value.replace(/(^|[^\\])\|/gu, "$1\\|").replace(/ {2}\n/gu, "<br>").replaceAll("\n", "<br>");
+  return value.replace(/(\\*)\|/gu, (_pipe, slashes) => slashes.length % 2 ? `${slashes}|` : `${slashes}\\|`)
+    .replace(/ {2}\n/gu, "<br>").replaceAll("\n", "<br>");
 }
 
 function alignmentMarker(value) {
@@ -108,12 +110,13 @@ const nodes = {
   },
   table(state, node) {
     state.flushClose();
-    if (!isSimpleTable(node)) {
+    if (!canUsePipeTable(node)) {
       state.text(serializeHtmlTable(node), false);
       state.closeBlock(node);
       return;
     }
     const rows = [];
+    const tableMarker = tableFormatMarker(node.attrs);
     for (let rowIndex = 0; rowIndex < node.childCount; rowIndex += 1) {
       const row = node.child(rowIndex);
       const cells = [];
@@ -121,7 +124,15 @@ const nodes = {
         const cell = row.child(cellIndex);
         const paragraph = cell.firstChild;
         const documentNode = node.type.schema.nodes.doc.create(null, [paragraph]);
-        cells.push(paragraph.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()) : "");
+        let value = paragraph.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()) : "";
+        const columnAlign = node.attrs.align?.[cellIndex] ?? null;
+        if (cell.attrs.align && cell.attrs.align !== columnAlign) value += `<!-- infinite-editor:align=${cell.attrs.align} -->`;
+        value += cellFormatMarker(cell.attrs);
+        if (cellIndex === 0) {
+          if (rowIndex === 0) value += tableMarker;
+          if (rowIndex > 0 && row.attrs.pageBreakBefore) value += ROW_PAGE_BREAK;
+        }
+        cells.push(value);
       }
       rows.push(`| ${cells.join(" | ")} |`);
       if (rowIndex === 0) {

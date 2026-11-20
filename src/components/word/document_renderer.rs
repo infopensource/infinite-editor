@@ -119,8 +119,8 @@ fn render_note_aware_block(
     let Some(position) = node.position() else {
         return Ok(String::new());
     };
-    let mut block =
-        source[position.start.offset..position.end.offset.min(source.len())].to_string();
+    let end = position.end.offset.min(source.len());
+    let mut block = String::with_capacity(end - position.start.offset);
     let mut prefix = "INFINITENOTEREFERENCE".to_string();
     fn references<'a>(node: &'a Node, output: &mut Vec<&'a markdown::mdast::FootnoteReference>) {
         if let Node::FootnoteReference(reference) = node {
@@ -139,29 +139,21 @@ fn render_note_aware_block(
             prefix.push('X');
         }
     }
-    let mut replacements = Vec::new();
-    for (index, reference) in refs.iter().enumerate().rev() {
+    use std::fmt::Write as _;
+    let mut cursor = position.start.offset;
+    for (index, reference) in refs.iter().enumerate() {
         let Some(range) = &reference.position else {
             continue;
         };
-        if range.end.offset > source.len() {
+        if range.start.offset < cursor || range.end.offset > end {
             continue;
         }
-        // Keep the original punctuation boundaries so replacing a reference
-        // cannot change the surrounding Markdown emphasis delimiter rules.
-        let token = format!("[^{prefix}{index}TOKEN]");
-        block.replace_range(
-            range.start.offset - position.start.offset..range.end.offset - position.start.offset,
-            &token,
-        );
-        let id = escape_html(&reference.identifier);
-        replacements.push((
-            token,
-            format!(
-                "<sup data-footnote-reference=\"{id}\" class=\"footnote-reference\">[{id}]</sup>"
-            ),
-        ));
+        // Keep the original punctuation boundaries around each reference.
+        block.push_str(&source[cursor..range.start.offset]);
+        write!(block, "[^{prefix}{index}TOKEN]").unwrap();
+        cursor = range.end.offset;
     }
+    block.push_str(&source[cursor..end]);
     if in_note {
         block = block
             .split('\n')
@@ -182,13 +174,30 @@ fn render_note_aware_block(
         block.push_str("\n\n");
         block.push_str(&definitions.link_source);
     }
-    let mut html = parser
+    let html = parser
         .render_html_with_table_notes(&block, Some(&definitions.note_identifiers))
         .map_err(|error| error.message)?;
-    for (token, reference) in replacements {
-        html = html.replace(&token, &reference);
+    if refs.is_empty() {
+        return Ok(html);
     }
-    Ok(html)
+    let marker = format!("[^{prefix}");
+    let mut rest = html.as_str();
+    let mut output = String::with_capacity(html.len());
+    while let Some((before, token)) = rest.split_once(&marker) {
+        output.push_str(before);
+        let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+        let reference = token[..digits].parse::<usize>().ok().and_then(|index| refs.get(index));
+        if let (Some(reference), Some(tail)) = (reference, token[digits..].strip_prefix("TOKEN]")) {
+            let id = escape_html(&reference.identifier);
+            write!(output, "<sup data-footnote-reference=\"{id}\" class=\"footnote-reference\">[{id}]</sup>").unwrap();
+            rest = tail;
+        } else {
+            output.push_str(&marker);
+            rest = token;
+        }
+    }
+    output.push_str(rest);
+    Ok(output)
 }
 
 struct DefinitionSources {
@@ -339,6 +348,32 @@ mod tests {
         assert!(html.contains(r#"<sup data-footnote-reference="e2" class="footnote-reference">[e2]</sup>"#), "{html}");
         assert!(html.contains(r#"<code>[^1]</code> [^unknown] \[^1]"#), "{html}");
         assert_eq!(html.matches("data-footnote-definition").count(), 2, "{html}");
+    }
+
+    #[test]
+    fn pipe_table_layout_and_note_references_render_together() {
+        let source = "| 第一行<!-- infinite-editor:table=0;outer;1;40,60 --> | 内容 |\n| :--- | ---: |\n| 正文[^1] \\[^1]<!-- infinite-editor:align=center --><!-- infinite-editor:cell=1;1;0;middle;#eeddff --><!-- infinite-editor:row-page-break=1 --> | a\\|\\|b |\n\n[^1]: 尾注。";
+        let html = render_html_with_page_breaks(source).unwrap();
+        assert_eq!(html.matches("<tbody>").count(), 1, "{html}");
+        assert!(!html.contains("<th"), "{html}");
+        assert_eq!(html.matches("data-footnote-reference=\"1\"").count(), 1, "{html}");
+        assert!(html.contains(r#"class="infinite-editor-table infinite-table-borders-outer""#), "{html}");
+        assert!(html.contains(r#"<tr data-table-page-break-before="true">"#), "{html}");
+        assert!(html.contains(r#"style="text-align:center;text-align-last:auto;vertical-align:middle;background-color:#eeddff;""#), "{html}");
+        assert!(html.contains("width:40%"), "{html}");
+        assert!(html.contains("</sup> [^1]"), "{html}");
+        assert!(html.contains("a||b"), "{html}");
+        assert!(!html.contains("infinite-editor:"), "{html}");
+    }
+
+    #[test]
+    fn explicit_html_table_notes_leave_literal_text_unchanged() {
+        let source = r#"<table data-table-note-syntax="explicit"><tr><td><p>Literal [^1]</p><p>Note <sup data-footnote-reference="1">[1]</sup></p></td></tr></table>
+
+[^1]: Endnote."#;
+        let html = render_html_with_page_breaks(source).unwrap();
+        assert_eq!(html.matches(r#"data-footnote-reference="1""#).count(), 1, "{html}");
+        assert!(html.contains("<p>Literal [^1]</p>"), "{html}");
     }
 
     #[test]
