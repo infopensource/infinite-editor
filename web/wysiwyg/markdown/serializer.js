@@ -18,7 +18,9 @@ function writeBlockMetadata(state, node, parent, index) {
 
 function escapeTablePipes(value) {
   return value.replace(/(\\*)\|/gu, (_pipe, slashes) => slashes.length % 2 ? `${slashes}|` : `${slashes}\\|`)
-    .replace(/ {2}\n/gu, "<br>").replaceAll("\n", "<br>");
+    .replace(/ {2}\n/gu, "<br>").replaceAll("\n", "<br>")
+    // The pipe parser trims padding at both cell edges.
+    .replace(/^[ \t]+|[ \t]+$/gu, padding => padding.replace(/[ \t]/g, character => character === " " ? "&#32;" : "&#9;"));
 }
 
 function alignmentMarker(value) {
@@ -124,7 +126,7 @@ const nodes = {
         const cell = row.child(cellIndex);
         const paragraph = cell.firstChild;
         const documentNode = node.type.schema.nodes.doc.create(null, [paragraph]);
-        let value = paragraph.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode).trimEnd()) : "";
+        let value = paragraph.childCount ? escapeTablePipes(markdownSerializer.serialize(documentNode)) : "";
         const columnAlign = node.attrs.align?.[cellIndex] ?? null;
         if (cell.attrs.align && cell.attrs.align !== columnAlign) value += `<!-- infinite-editor:align=${cell.attrs.align} -->`;
         value += cellFormatMarker(cell.attrs);

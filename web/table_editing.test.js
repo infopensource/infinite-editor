@@ -220,6 +220,13 @@ test('pipe tables retain presentation and row breaks without HTML conversion', (
   assert.match(serializeMarkdown(inserted), /^\| /);
 });
 
+test('pipe cells preserve authored padding next to table metadata', () => {
+  const doc = parseMarkdown('| Header |\n| --- |\n| &#32;Text[^1] <!-- infinite-editor:row-page-break=1 --> |\n\n[^1]: Note');
+  const source = serializeMarkdown(doc);
+  assert.match(source, /\| &#32;Text\[\^1\]&#32;<!-- infinite-editor:row-page-break=1 -->/);
+  assert.ok(parseMarkdown(source).eq(doc));
+});
+
 test('new complex tables keep typed note-shaped text literal after reloading', () => {
   const doc = parseMarkdown('<table><tr><td><p>Text</p><p>Note[^1]</p></td></tr></table>\n\n[^1]: Endnote');
   const state = EditorState.create({ doc });
