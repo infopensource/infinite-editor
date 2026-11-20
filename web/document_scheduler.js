@@ -76,7 +76,7 @@ export class DocumentScheduler {
     if (this.transition?.state === 'committed') return { ok: false, deferred: true, reason: 'mounting' };
     // A new request replaces an uncommitted request; the old DOM remains live.
     this.cancelTransition();
-    const snapshot = scope.hooks.prepare();
+    const snapshot = scope.hooks.prepare(target);
     if (!snapshot?.ok) return snapshot;
     if (target === scope.mode) return { ...snapshot, unchanged: true, source_mode: scope.mode, target_mode: target };
     const id = ++this.sequence;

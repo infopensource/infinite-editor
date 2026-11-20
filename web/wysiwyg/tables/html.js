@@ -44,6 +44,30 @@ export function tableNoteDefinitions(documentNode) {
   return definitions;
 }
 
+function noteDefinition(node) {
+  if (node.tagName !== 'section') return null;
+  const identifier = attrs(node)['data-footnote-definition'];
+  if (!identifier) return null;
+  const body = children(node).find(child => child.tagName === 'div' && attrs(child)['data-footnote-content'] === 'true');
+  return body ? { identifier, body } : null;
+}
+
+function legacyTableNoteDefinitions(table, definitions) {
+  if (attrs(table)['data-table-note-syntax'] === 'explicit') return null;
+  let merged = definitions;
+  const collect = node => {
+    if (discarded.has(node.tagName)) return;
+    const definition = noteDefinition(node);
+    if (definition) {
+      if (merged === definitions) merged = new Map(definitions);
+      merged.set(noteKey(definition.identifier), definition.identifier);
+    }
+    for (const child of children(node)) collect(child);
+  };
+  collect(table);
+  return merged;
+}
+
 function* legacyNoteReferences(value, definitions) {
   if (!definitions?.size || !value.includes('[^')) return;
   for (const match of value.matchAll(/\[\^([^\[\]\\\r\n]{1,999})\]/gu)) {
@@ -105,6 +129,14 @@ function readBlocks(nodes, schema, definitions) {
   };
   for (const node of nodes) {
     const tag = node.tagName;
+    const definition = noteDefinition(node);
+    if (definition) {
+      flush();
+      output.push(types.footnote_definition.createAndFill(
+        { identifier: definition.identifier }, readBlocks(children(definition.body), schema, definitions),
+      ));
+      continue;
+    }
     if (!blocks.has(tag)) {
       for (const inline of readInline(node, schema, definitions)) pending.push(inline);
       continue;
@@ -213,7 +245,7 @@ function readGrid(table, schema, definitions) {
 
 export function readHtmlTable(source, schema, definitions) {
   const table = parseTable(source);
-  return table && readGrid(table, schema, definitions);
+  return table && readGrid(table, schema, legacyTableNoteDefinitions(table, definitions));
 }
 
 const escapeHtml = value => String(value).replace(/[&<>"\n\r]/g, char => ({
@@ -288,6 +320,11 @@ export function tableTextRanges(source, definitions) {
   if (!root) return result;
   const visit = (node, activeDefinitions) => {
     if (discarded.has(node.tagName)) return;
+    const definition = noteDefinition(node);
+    if (definition) {
+      visit(definition.body, activeDefinitions);
+      return;
+    }
     const location = node.sourceCodeLocation;
     if (node.nodeName === '#text' && location) {
       const { startOffset, endOffset } = location;
@@ -315,6 +352,6 @@ export function tableTextRanges(source, definitions) {
       for (const child of children(node)) visit(child, allowLegacy ? activeDefinitions : null);
     }
   };
-  visit(root, definitions);
+  visit(root, legacyTableNoteDefinitions(root, definitions));
   return result;
 }

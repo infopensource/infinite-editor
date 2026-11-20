@@ -7,6 +7,7 @@ import { tableCommand, moveTable, tableTab } from './wysiwyg/tables/commands.js'
 import { readTable, TableSelection, rectangle } from './wysiwyg/tables/state.js';
 import { setTextAlignment } from './wysiwyg/commands/alignment.js';
 import { selectedVisibleText } from './selection_text.js';
+import { MarkdownProjection } from './wysiwyg/markdown/projection.js';
 import { MarkdownPositionMapper } from './wysiwyg/markdown/position_mapper.js';
 import { remarkReferenceBackend } from './wysiwyg/markdown/backend.js';
 import { wysiwygSchema } from './wysiwyg/schema.js';
@@ -235,4 +236,44 @@ test('new complex tables keep typed note-shaped text literal after reloading', (
   assert.match(source, /data-table-note-syntax="explicit"/);
   assert.match(source, /<sup data-footnote-reference="1"/);
   assert.ok(parseMarkdown(source).eq(changed));
+});
+
+test('legacy table references resolve to note definitions in another cell and preserve their placement', () => {
+  const source = '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false"><tbody>'
+    + '<tr><td><ol><li><p>Argument.[^1] Another.[^2]</p></li></ol></td></tr>'
+    + '<tr><td><p><strong>Reference List</strong></p></td></tr>'
+    + '<tr><td><section data-footnote-definition="1"><span class="footnote-label">[1]</span>'
+    + '<div data-footnote-content="true"><p>First title.</p></div></section>'
+    + '<section data-footnote-definition="2"><span class="footnote-label">[2]</span>'
+    + '<div data-footnote-content="true"><p>Second <em>title</em>.</p></div></section></td></tr></tbody></table>';
+  const doc = parseMarkdown(source);
+  const refs = [], definitions = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'footnote_reference') refs.push([node.attrs.identifier, pos]);
+    if (node.type.name === 'footnote_definition') {
+      assert.equal(doc.resolve(pos).parent.type.name, 'table_cell');
+      definitions.push([node.attrs.identifier, node.textContent]);
+    }
+  });
+  assert.deepEqual(refs.map(([id]) => id), ['1', '2']);
+  assert.deepEqual(definitions, [['1', 'First title.'], ['2', 'Second title.']]);
+  const mapper = new MarkdownPositionMapper(remarkReferenceBackend.parse(source), doc, source);
+  assert.equal(mapper.sourceToProseMirror(source.indexOf('[^1]')), refs[0][1]);
+  const saved = serializeMarkdown(doc);
+  assert.match(saved, /data-footnote-definition="1"/);
+  assert.ok(parseMarkdown(saved).eq(doc));
+});
+
+test('rewrites only pipe-compatible editor-authored HTML tables on source handoff', () => {
+  const source = 'Keep *typing* as written.\n\n'
+    + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false" data-column-align="none">\n'
+    + '<tbody><tr><td><p><strong>Introduction</strong></p></td></tr><tr><td><p>Text</p></td></tr></tbody>\n</table>'
+    + '\n\n<table><tr><td>External HTML</td></tr></table>\n\n'
+    + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false"><tr><td><ol><li>List</li></ol></td></tr></table>';
+  const ast = remarkReferenceBackend.parse(source);
+  const doc = parseMarkdown(source);
+  const markdown = new MarkdownProjection().preferPipeTables(doc, source, ast);
+  assert.ok(markdown.startsWith('Keep *typing* as written.\n\n| **Introduction**<!-- infinite-editor:table=0;all;0; --> |'));
+  assert.equal(markdown.slice(markdown.indexOf('<table><tr><td>External')), source.slice(source.indexOf('<table><tr><td>External')));
+  assert.ok(parseMarkdown(markdown).eq(doc));
 });

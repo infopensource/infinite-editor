@@ -59,6 +59,39 @@ fn attribute(output: &mut String, name: &str, value: &str) {
     output.push('"');
 }
 
+fn note_definition(node: &NodeRef) -> Option<(String, NodeRef)> {
+    let element = node.as_element()?;
+    if element.name.local.as_ref() != "section" {
+        return None;
+    }
+    let attributes = element.attributes.borrow();
+    let identifier = attributes
+        .get("data-footnote-definition")
+        .filter(|id| !id.is_empty())?;
+    let body = node.children().find(|child| {
+        child.as_element().is_some_and(|element| {
+            element.name.local.as_ref() == "div"
+                && element.attributes.borrow().get("data-footnote-content") == Some("true")
+        })
+    })?;
+    Some((identifier.to_owned(), body))
+}
+
+fn collect_table_notes(node: &NodeRef, identifiers: &mut HashSet<String>) {
+    let Some(element) = node.as_element() else {
+        return;
+    };
+    if discarded(element.name.local.as_ref()) {
+        return;
+    }
+    if let Some((identifier, _)) = note_definition(node) {
+        identifiers.insert(identifier);
+    }
+    for child in node.children() {
+        collect_table_notes(&child, identifiers);
+    }
+}
+
 fn write_note_reference(output: &mut String, identifier: &str) {
     output.push_str("<sup");
     attribute(output, "data-footnote-reference", identifier);
@@ -236,6 +269,18 @@ fn render(node: &NodeRef, output: &mut String, identifiers: Option<&HashSet<Stri
     };
     let tag = element.name.local.as_ref();
     if discarded(tag) {
+        return;
+    }
+    if let Some((identifier, body)) = note_definition(node) {
+        output.push_str("<section");
+        attribute(output, "data-footnote-definition", &identifier);
+        output.push_str(" class=\"footnote-definition\"><span class=\"footnote-label\">[");
+        write_escaped(output, &identifier);
+        output.push_str("]</span><div data-footnote-content=\"true\" class=\"footnote-content\">");
+        for child in body.children() {
+            render(&child, output, identifiers);
+        }
+        output.push_str("</div></section>");
         return;
     }
     let attrs = element.attributes.borrow();
@@ -434,7 +479,25 @@ pub(super) fn prepare(
             markdown.push_str(&format!("<!--{token}-->"));
             previous = position.end.offset;
             let mut rendered = String::new();
-            render(&table, &mut rendered, Some(identifiers));
+            let mut embedded = HashSet::new();
+            // Canonical HTML uses explicit markers. Only legacy text needs
+            // lookup against embedded note definitions.
+            if table
+                .as_element()?
+                .attributes
+                .borrow()
+                .get("data-table-note-syntax")
+                != Some("explicit")
+            {
+                collect_table_notes(&table, &mut embedded);
+            }
+            let table_identifiers = if embedded.is_empty() {
+                identifiers
+            } else {
+                embedded.extend(identifiers.iter().cloned());
+                &embedded
+            };
+            render(&table, &mut rendered, Some(table_identifiers));
             replacements.push((format!("&lt;!--{token}--&gt;"), rendered));
         }
     }
@@ -462,6 +525,12 @@ pub(super) fn count_words(source: &str, counter: &mut WordCounter) {
                     .get("data-footnote-reference")
                     .is_some_and(|id| !id.is_empty()))
         {
+            return;
+        }
+        if let Some((_, body)) = note_definition(node) {
+            counter.boundary();
+            visit(&body, counter);
+            counter.boundary();
             return;
         }
         let block = matches!(

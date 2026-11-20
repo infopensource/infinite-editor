@@ -367,6 +367,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_table_keeps_reference_list_definitions_in_their_cell() {
+        let source = r#"<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false">
+<tbody>
+<tr><td><ol><li><p>Argument.[^1] Another.[^2]</p></li></ol></td></tr>
+<tr><td><p><strong>Reference List</strong></p></td></tr>
+<tr><td><section data-footnote-definition="1"><span class="footnote-label">[1]</span><div data-footnote-content="true"><p>First reference.</p></div></section><section data-footnote-definition="2"><span class="footnote-label">[2]</span><div data-footnote-content="true"><p>Second <em>reference</em>.</p></div></section></td></tr>
+</tbody>
+</table>"#;
+        let html = render_html_with_page_breaks(source).unwrap();
+        assert_eq!(html.matches("data-footnote-reference").count(), 2, "{html}");
+        assert_eq!(html.matches("data-footnote-definition").count(), 2, "{html}");
+        assert!(html.contains(r#"<td><section data-footnote-definition="1""#), "{html}");
+        assert!(html.contains("<p>Second <em>reference</em>.</p>"), "{html}");
+        assert!(!html.contains("[^1]"), "{html}");
+    }
+
+    #[test]
     fn explicit_html_table_notes_leave_literal_text_unchanged() {
         let source = r#"<table data-table-note-syntax="explicit"><tr><td><p>Literal [^1]</p><p>Note <sup data-footnote-reference="1">[1]</sup></p></td></tr></table>
 

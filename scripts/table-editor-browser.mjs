@@ -178,14 +178,45 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(rowBreak);
   await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('${marker}')`, 'Removing the break did not restore automatic pagination');
   checks.push('manual row break from the Table tab; source round trip; toggle restores automatic pagination');
+  const legacySimple = 'Keep *this spelling*.\n\n'
+    + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false" data-column-align="none">\n'
+    + '<tbody>\n<tr><td style="text-align:left;text-align-last:auto"><p><strong>Introduction</strong></p></td></tr>\n'
+    + '<tr><td><p>Example</p></td></tr>\n</tbody>\n</table>\n\nKeep the ending.';
+  await toSource();
+  await click('.cm-content');
+  await key('a', 'KeyA', 2, 65);
+  await send('Input.insertText', { text: legacySimple });
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacySimple)}`, 'Legacy table fixture pending');
+  await toRich();
+  await toSource();
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('| **Introduction**')`, 'A clean legacy pipe-compatible table remained HTML');
+  const downgraded = await evaluate('window.InfiniteMarkdownEditor.getValue()');
+  assert.ok(downgraded.startsWith('Keep *this spelling*.\n\n'));
+  assert.ok(downgraded.endsWith('\n\nKeep the ending.'));
+  await click('.cm-content');
+  await key('z', 'KeyZ', 2, 90);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacySimple)}`, 'Source history did not undo the legacy table rewrite');
+  await key('y', 'KeyY', 2, 89);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(downgraded)}`, 'Source history did not redo the legacy table rewrite');
+  await toRich();
+  checks.push('legacy simple tables become Markdown on source handoff with surrounding text and undo preserved');
   const noteFixtures = [
     // The two adjacent pipes are authored cell text, so a save must escape both.
     '| 标题 | 第二列 |\n| :---: | --- |\n| 正文[^1] \\[^1] | a\\|\\|b |\n\n[^1]: 尾注。',
     '<table data-table-note-syntax="explicit"><tr><td><p>正文<sup data-footnote-reference="1">[1]</sup> [^1]</p><p>第二段</p></td></tr></table>\n\n[^1]: 尾注。',
+    '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false"><tbody>'
+    + '<tr><td><ol><li><p>Argument.[^1]</p></li></ol></td></tr>'
+    + '<tr><td><p><strong>Reference List</strong></p></td></tr>'
+    + '<tr><td><section data-footnote-definition="1"><span class="footnote-label">[1]</span>'
+    + '<div data-footnote-content="true"><p>Book title.</p></div></section></td></tr></tbody></table>',
   ];
   const tableNotes = location => evaluate(`(() => {
     const table = document.querySelector(${JSON.stringify(location)});
-    return { text: table.querySelector('td').textContent.trim(), notes: [...table.querySelectorAll('[data-footnote-reference]')].map(note => note.dataset.footnoteReference) };
+    return {
+      text: table.querySelector('td').textContent.trim(),
+      notes: [...table.querySelectorAll('[data-footnote-reference]')].map(note => note.dataset.footnoteReference),
+      definitions: [...table.querySelectorAll('[data-footnote-definition]')].map(note => note.dataset.footnoteDefinition),
+    };
   })()`);
   for (const source of noteFixtures) {
     await toSource();
@@ -198,7 +229,12 @@ export async function testTableEditor({ send, evaluate, until, output }) {
     const edited = await tableNotes(table);
     assert.deepEqual(edited, preview);
     assert.deepEqual(edited.notes, ['1']);
-    assert.match(edited.text, /\[\^1\]/);
+    if (source.includes('Reference List')) {
+      assert.deepEqual(edited.definitions, ['1']);
+      assert.equal(edited.text, 'Argument.[1]');
+    } else {
+      assert.match(edited.text, /\[\^1\]/);
+    }
     if (source.startsWith('|')) {
       await click(cell(1, 0));
       await click(rowBreak);

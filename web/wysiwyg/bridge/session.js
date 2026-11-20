@@ -59,7 +59,7 @@ export class WysiwygBridgeSession {
     this.usesSharedHistory = initialized?.ok === true;
     this.scheduler = this.documentSession?.getScheduler?.() ?? null;
     this.scope = this.scheduler?.attach('wysiwyg', host, {
-      prepare: () => this.prepareModeSwitch(), flush: () => this.flushChange('wysiwyg-handoff'),
+      prepare: target => this.prepareModeSwitch(target), flush: () => this.flushChange('wysiwyg-handoff'),
       // Prepare the rich projection before a plugin commits. Publish it in the
       // same JS turn so subsequent typing cannot start from the old rich doc
       // while the Rust document bridge is still parsing its acknowledgement.
@@ -502,14 +502,28 @@ export class WysiwygBridgeSession {
     return null;
   }
 
-  prepareModeSwitch() {
+  prepareModeSwitch(target) {
     if (this.editor.compositionActive || this.editor.view.composing) {
       return { ok: false, deferred: true, reason: "composition" };
     }
     this.cancelScrollRestore?.();
     this.flushChange("wysiwyg-switch");
     const snapshot = this.usesSharedHistory ? this.documentSession.getSnapshot() : null;
-    const markdown = snapshot?.markdown ?? this.editor.getMarkdown();
+    let markdown = snapshot?.markdown ?? this.editor.getMarkdown();
+    if (snapshot && target === "source") {
+      const preferred = this.editor.projection.preferPipeTables(this.editor.state.doc, markdown, this.ast);
+      if (preferred !== markdown) {
+        this.captureHistoryStart(this.editor.state);
+        const updated = this.documentSession.replaceAll(
+          preferred, "wysiwyg-table-source", "input.table-source", true,
+          this.currentSourceSelection(preferred), this.richSnapshot(),
+        );
+        if (updated?.ok) {
+          markdown = preferred;
+          this.editRevision = updated.revision;
+        }
+      }
+    }
     this.documentSession?.setScrollProgress?.(
       this.documentRevision, readScrollProgress(this.scrollContainer()), this.getScrollAnchor(markdown),
     );

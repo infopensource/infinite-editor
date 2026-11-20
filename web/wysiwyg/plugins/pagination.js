@@ -289,7 +289,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     const referenced = new Set();
     view.state.doc.descendants((node, position) => {
       if (node.type.name === "footnote_definition") {
-        if (noteKind(node.attrs.identifier, defaultKind) === "footnote") {
+        if (view.state.doc.resolve(position).depth === 0 && noteKind(node.attrs.identifier, defaultKind) === "footnote") {
           definitions.set(node.attrs.identifier, { id: node.attrs.identifier, position, endPosition: position + node.nodeSize, node, dom: view.nodeDOM(position) });
         }
         return false;
@@ -304,7 +304,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     // A reused measurement view may have changed default or lost a reference.
     view.state.doc.descendants((node, position) => {
       if (node.type.name !== "footnote_definition") return;
-      if (!definitions.has(node.attrs.identifier)) view.nodeDOM(position).removeAttribute("style");
+      if (definitions.get(node.attrs.identifier)?.position !== position) view.nodeDOM(position).removeAttribute("style");
       return false;
     });
     const viewTop = view.dom.getBoundingClientRect().top;
@@ -377,7 +377,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     const visit = async (node, offset) => {
       await checkpoint();
       if (node.type.name === "link_definition" || node.attrs.covered) return;
-      if (node.type.name === "footnote_definition" && definitions.has(node.attrs.identifier) && measuringNote !== node) return;
+      if (node.type.name === "footnote_definition" && definitions.get(node.attrs.identifier)?.position === offset && measuringNote !== node) return;
       const dom = view.nodeDOM(offset);
       if (!(dom instanceof HTMLElement)) return;
       if (node.type.name === "table") {
