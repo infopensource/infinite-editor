@@ -1,3 +1,5 @@
+pub(crate) mod document_html;
+mod grid_table;
 mod html_table;
 mod infinite_ast;
 mod parser;

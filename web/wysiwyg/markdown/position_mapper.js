@@ -1,6 +1,7 @@
 import { BLOCK_METADATA, blockMetadata } from "./block_metadata.js";
 import { isTableMetadata } from "../tables/format.js";
 import { tableNoteDefinitions, tableTextRanges } from "../tables/html.js";
+import { readGridTable } from "../tables/grid.js";
 
 const AST_LEAF_KINDS = new Set([
   "text", "code_inline", "math_inline", "hard_break", "image", "image_reference",
@@ -151,6 +152,64 @@ function* mapTableText(ast, table, leaves, markdown, noteDefinitions) {
   yield { sourceFrom: ast.range.from, sourceTo: ast.range.to, pmFrom: fallback, pmTo: fallback };
 }
 
+function* mapGridText(ast, table, leaves, markdown) {
+  const grid = readGridTable(ast.node.source, true);
+  if (!grid) return;
+  const lineStarts = [];
+  let from = ast.range.from;
+  while (from < ast.range.to) {
+    let start = from;
+    while (start < ast.range.to && /[> \t]/.test(markdown[start])) start++;
+    lineStarts.push(start);
+    const end = markdown.indexOf("\n", from);
+    if (end < 0) break;
+    from = end + 1;
+  }
+  let cursor = 0, rowPosition = table.from + 1;
+  for (const [r, row] of grid.rows.entries()) {
+    const pmRow = table.node.child(r);
+    let cellPosition = rowPosition + 1, column = 0;
+    for (const cell of row.cells) {
+      while (column < cell.column) cellPosition += pmRow.child(column++).nodeSize;
+      const end = cellPosition + pmRow.child(column++).nodeSize;
+      let offset = 0, rangeIndex = 0;
+      while (leaves[cursor]?.from < cellPosition) cursor++;
+      while (leaves[cursor]?.from < end) {
+        const leaf = leaves[cursor++];
+        const type = leaf.node.type.name;
+        if (type === "paragraph" && cell.emptyRange && !leaf.node.content.size) {
+          const origin = lineStarts[cell.emptyRange.line] + cell.emptyRange.column;
+          yield { sourceFrom: origin, sourceTo: origin, pmFrom: leaf.from, pmTo: leaf.to, html: true };
+        }
+        const value = leaf.node.isText ? leaf.node.text
+          : type === "footnote_reference" ? "[^" + leaf.node.attrs.identifier + "]"
+            : type === "code_block" ? leaf.node.textContent : null;
+        if (!value) continue;
+        const start = cell.source.indexOf(value, offset);
+        if (start < 0) continue;
+        const finish = start + value.length;
+        offset = finish;
+        const pmAt = position => interpolate(position, start, finish, leaf.from, leaf.to);
+        while (rangeIndex < cell.ranges.length) {
+          const range = cell.ranges[rangeIndex];
+          const limit = range.start + range.length;
+          if (range.start >= finish) break;
+          if (limit > start && range.length) {
+            const first = Math.max(start, range.start), last = Math.min(finish, limit);
+            const origin = lineStarts[range.line] + range.column;
+            const sourceAt = position => interpolate(position, range.start, limit, origin, origin + range.rawLength);
+            yield { sourceFrom: sourceAt(first), sourceTo: sourceAt(last), pmFrom: pmAt(first), pmTo: pmAt(last), html: true };
+          }
+          if (limit >= finish) break;
+          rangeIndex++;
+        }
+      }
+      cellPosition = end;
+    }
+    rowPosition += pmRow.nodeSize;
+  }
+}
+
 export class MarkdownPositionMapper {
   constructor(ast, documentNode, markdown) {
     const astItems = astLeaves(ast);
@@ -158,22 +217,29 @@ export class MarkdownPositionMapper {
     this.segments = [];
     let pmIndex = 0;
     let noteDefinitions;
+    let hasGrid = false;
     for (const astItem of astItems) {
       const html = astItem.node.kind === "opaque_block" && astItem.node.syntax === "html"
         && /^\s*<table(?=[\s>])/i.test(astItem.node.source);
+      const grid = astItem.node.kind === "opaque_block" && astItem.node.syntax === "grid_table";
       while (pmIndex < pmItems.length && !compatible(astItem.node, pmItems[pmIndex].node)
-        && !(html && pmItems[pmIndex].node.type.name === "table")) {
+        && !((grid || html) && pmItems[pmIndex].node.type.name === "table")) {
         pmIndex += 1;
       }
       if (pmIndex >= pmItems.length) break;
       const pmItem = pmItems[pmIndex];
       if (pmItem.node.type.name === "table") {
         pmIndex++;
-        if (html) {
+        if (html || grid) {
           const start = pmIndex;
           while (pmIndex < pmItems.length && pmItems[pmIndex].from < pmItem.to) pmIndex++;
-          noteDefinitions ??= tableNoteDefinitions(ast);
-          for (const segment of mapTableText(astItem, pmItem, pmItems.slice(start, pmIndex), markdown, noteDefinitions)) {
+          if (!grid) noteDefinitions ??= tableNoteDefinitions(ast);
+          hasGrid ||= grid;
+          const leaves = pmItems.slice(start, pmIndex);
+          const map = grid
+            ? mapGridText(astItem, pmItem, leaves, markdown)
+            : mapTableText(astItem, pmItem, leaves, markdown, noteDefinitions);
+          for (const segment of map) {
             this.segments.push(segment);
           }
         }
@@ -188,21 +254,22 @@ export class MarkdownPositionMapper {
       });
       pmIndex += 1;
     }
+    this.sourceSegments = hasGrid ? [...this.segments].sort((a, b) => a.sourceFrom - b.sourceFrom) : this.segments;
     this.sourceLength = markdown.length;
     this.pmLength = documentNode.content.size;
   }
 
   sourceToProseMirror(position) {
     const value = Math.max(0, Math.min(Number(position) || 0, this.sourceLength));
-    const containing = this.segments.find((segment) => (
+    const containing = this.sourceSegments.find((segment) => (
       value >= segment.sourceFrom && value <= segment.sourceTo
     ));
     if (containing) {
       return interpolate(value, containing.sourceFrom, containing.sourceTo, containing.pmFrom, containing.pmTo);
     }
-    const next = this.segments.find((segment) => segment.sourceFrom > value);
+    const next = this.sourceSegments.find((segment) => segment.sourceFrom > value);
     if (next) return next.pmFrom;
-    return this.segments.at(-1)?.pmTo ?? 1;
+    return this.sourceSegments.at(-1)?.pmTo ?? 1;
   }
 
   proseMirrorToSource(position) {

@@ -1,7 +1,7 @@
 use markdown::mdast::Node;
 use std::collections::HashSet;
 
-use super::html_table;
+use super::{document_html, grid_table, html_table};
 use super::table_alignment::render_cell_alignment;
 use super::table_format::render_table_format;
 use super::word_count::WordCounter;
@@ -36,6 +36,9 @@ impl ParserGateway {
     }
 
     pub fn render_html(&self, source: &str) -> Result<String, ParseError> {
+        if let Some(html) = document_html::render_grid_markdown(source).map_err(|message| ParseError { message })? {
+            return Ok(html);
+        }
         self.render_html_with_table_notes(source, None)
     }
 
@@ -68,8 +71,8 @@ impl ParserGateway {
     /// Counts visible text with Word-style multilingual rules, excluding Markdown syntax.
     pub fn word_count(&self, source: &str) -> usize {
         let mut counter = WordCounter::default();
-        match markdown::to_mdast(source, &math_parse_options()) {
-            Ok(root) => count_visible_words(&root, &mut counter),
+        match grid_table::parse(source, None) {
+            Ok(document) => count_visible_words(&document.root, &mut counter, &document.grids, &document.notes),
             Err(_) => counter.push_str(source),
         }
         counter.finish()
@@ -226,7 +229,24 @@ fn math_options() -> markdown::Options {
     }
 }
 
-fn count_visible_words(node: &Node, counter: &mut WordCounter) {
+fn count_visible_words(
+    node: &Node,
+    counter: &mut WordCounter,
+    grids: &std::collections::BTreeMap<usize, grid_table::GridBlock>,
+    notes: &HashSet<String>,
+) {
+    if matches!(node, Node::Paragraph(_) | Node::Table(_)) {
+        if let Some(grid) = node.position().and_then(|position| grids.get(&position.start.offset)) {
+            for cell in grid.table.rows.iter().flat_map(|row| &row.cells) {
+                counter.boundary();
+                if let Ok(document) = grid_table::parse(&cell.source, Some(notes)) {
+                    count_visible_words(&document.root, counter, &document.grids, notes);
+                }
+            }
+            counter.boundary();
+            return;
+        }
+    }
     if let Some(children) = node.children() {
         // Inline marks and links preserve word continuity; blocks separate words.
         let inline = matches!(
@@ -241,7 +261,7 @@ fn count_visible_words(node: &Node, counter: &mut WordCounter) {
             counter.boundary();
         }
         for child in children {
-            count_visible_words(child, counter);
+            count_visible_words(child, counter, grids, notes);
         }
         if !inline {
             counter.boundary();

@@ -92,6 +92,16 @@ fn collect_table_notes(node: &NodeRef, identifiers: &mut HashSet<String>) {
     }
 }
 
+pub(super) fn collect_source_notes(source: &str, identifiers: &mut HashSet<String>) {
+    if source.contains("data-footnote-definition") {
+        if let Some(table) = parse_table(source) {
+            let mut local = HashSet::new();
+            collect_table_notes(&table, &mut local);
+            identifiers.extend(local.into_iter().map(|id| id.to_lowercase().to_uppercase().to_lowercase()));
+        }
+    }
+}
+
 fn write_note_reference(output: &mut String, identifier: &str) {
     output.push_str("<sup");
     attribute(output, "data-footnote-reference", identifier);

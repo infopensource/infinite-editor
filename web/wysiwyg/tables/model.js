@@ -72,6 +72,10 @@ export function insertColumns(table, at, count = 1) {
   const available = 100 / table.cols;
   table.widths = table.widths.map(width => width * (100 - count * available) / 100);
   table.widths.splice(at, 0, ...Array(count).fill(available));
+  if (table.widthsMm?.length) {
+    const typicalWidth = table.widthsMm.reduce((sum, width) => sum + width, 0) / (table.cols - count);
+    table.widthsMm.splice(at, 0, ...Array(count).fill(typicalWidth));
+  }
   fillGaps(table);
 }
 
@@ -94,6 +98,7 @@ export const deleteRows = (table, start, end = start) => removeAxis(table, start
 export function deleteColumns(table, start, end = start) {
   if (!removeAxis(table, start, end, 'c', 'cs', 'cols')) return false;
   table.widths.splice(start, end - start + 1);
+  table.widthsMm?.splice(start, end - start + 1);
   const sum = table.widths.reduce((a, b) => a + b, 0);
   table.widths = table.widths.map(width => width / sum * 100);
   return true;
@@ -125,4 +130,11 @@ export function resizeColumns(table, boundary, delta) {
   const actual = Math.max(minimum - first, Math.min(delta, second - minimum));
   table.widths[boundary] = first + actual;
   table.widths[boundary + 1] = second - actual;
+  if (table.widthsMm?.length) {
+    const total = table.widthsMm.reduce((sum, width) => sum + width, 0);
+    const pair = table.widthsMm[boundary] + table.widthsMm[boundary + 1];
+    const firstMm = Math.max(0.1, Math.min(pair - 0.1, table.widthsMm[boundary] + actual * total / 100));
+    table.widthsMm[boundary] = firstMm;
+    table.widthsMm[boundary + 1] = pair - firstMm;
+  }
 }

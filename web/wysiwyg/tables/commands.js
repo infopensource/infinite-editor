@@ -102,6 +102,7 @@ export function tableCommand(name, value) {
       const at = name === 'row-before' ? rowIds[0] : rowIds.at(-1) + 1;
       insertRows(model, at);
       model.pageBreaks.splice(at, 0, false);
+      model.rowHeightsMm.splice(at, 0, null);
       focus.r = at;
       selectionCells = model.cells.filter(item => item.r === at);
     } else if (name === 'col-before' || name === 'col-after') {
@@ -111,6 +112,7 @@ export function tableCommand(name, value) {
       for (const row of [...rowIds].reverse()) {
         if (!deleteRows(model, row)) { remove = true; break; }
         model.pageBreaks.splice(row, 1);
+        model.rowHeightsMm.splice(row, 1);
       }
     } else if (name === 'delete-cols') {
       for (const col of [...colIds].reverse()) { if (!deleteColumns(model, col)) { remove = true; break; } model.align.splice(col, 1); }
@@ -130,7 +132,11 @@ export function tableCommand(name, value) {
       mergeCells(model, bounds); first.content = content; focus = { r: first.r, c: first.c }; selectionCells = [first];
     } else if (name === 'split') {
       for (const item of [...cells]) splitCells(model, { r0: item.r, r1: item.r + item.rs - 1, c0: item.c, c1: item.c + item.cs - 1 });
-    } else if (name === 'distribute') model.widths = Array(model.cols).fill(100 / model.cols);
+    } else if (name === 'distribute') {
+      model.widths = Array(model.cols).fill(100 / model.cols);
+      if (model.widthsMm.length) model.widthsMm.fill(model.widthsMm.reduce((sum, width) => sum + width, 0) / model.cols);
+      model.explicitWidths = true;
+    }
     else if (name === 'resize') {
       if (!value || !Number.isInteger(value.boundary) || value.boundary < 0 || value.boundary >= model.cols - 1 || !Number.isFinite(value.delta)) return false;
       resizeColumns(model, value.boundary, value.delta);

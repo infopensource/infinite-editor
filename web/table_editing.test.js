@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { EditorState, TextSelection, Selection } from 'prosemirror-state';
 import { history, undo, redo } from 'prosemirror-history';
 import { parseMarkdown, serializeMarkdown } from './wysiwyg/markdown.js';
@@ -94,7 +95,7 @@ test('Tab visits visible cells, adds a final row, and deleting all rows retains 
   assert.ok(editor.state.selection instanceof TextSelection);
 });
 
-test('rich HTML keeps independent cell blocks, spans, and source positions after reopening', () => {
+test('grid Markdown keeps independent cell blocks, spans, and source positions after reopening', () => {
   const source = [
     '| 普通表格 |', '| --- |', '| 纯文字 |', '',
     '<table><colgroup><col style="width:40%"><col style="width:60%"></colgroup><tbody>',
@@ -105,7 +106,7 @@ test('rich HTML keeps independent cell blocks, spans, and source positions after
   const doc = parseMarkdown(source);
   const markdown = serializeMarkdown(doc);
   assert.match(markdown, /^\| 普通表格 \|/);
-  assert.match(markdown, /<td [^>]*rowspan="2"/);
+  assert.match(markdown, /\n\n\+-/);
   assert.doesNotMatch(markdown, /data-table-covered/);
   const roundTrip = parseMarkdown(markdown);
   roundTrip.check();
@@ -146,6 +147,8 @@ test('a manual break follows its row through editing and Markdown, and keeps mer
   editor.select([6, 7]);
   assert.equal(editor.run('page-break'), true);
   assert.deepEqual(context(editor.state).pageBreaks, [false, false, true, false]);
+  const markedRow = context(editor.state).node.child(2);
+  assert.equal(markedRow.type.spec.toDOM(markedRow)[1]['data-table-page-break-before'], 'true');
   assert.match(serializeMarkdown(editor.state.doc), /\| 丁<!-- infinite-editor:row-page-break=1 -->/);
   roundTrip(editor.state);
   editor.select([3, 6]);
@@ -178,7 +181,7 @@ test('complex table notes recover from legacy text and round trip with their def
   const mapper = new MarkdownPositionMapper(remarkReferenceBackend.parse(source), doc, source);
   assert.equal(mapper.sourceToProseMirror(source.indexOf('[^1]')), notes[0][1]);
   const markdown = serializeMarkdown(doc);
-  assert.match(markdown, /<sup data-footnote-reference="1"/);
+  assert.match(markdown, /正文\[\^1\]/);
   assert.ok(parseMarkdown(markdown).eq(doc));
 
   const editor = session();
@@ -233,8 +236,8 @@ test('new complex tables keep typed note-shaped text literal after reloading', (
   const state = EditorState.create({ doc });
   const changed = state.tr.insertText(' [^1]', 8).doc;
   const source = serializeMarkdown(changed);
-  assert.match(source, /data-table-note-syntax="explicit"/);
-  assert.match(source, /<sup data-footnote-reference="1"/);
+  assert.match(source, /^\+-/);
+  assert.match(source, /Note\[\^1\]/);
   assert.ok(parseMarkdown(source).eq(changed));
 });
 
@@ -260,11 +263,11 @@ test('legacy table references resolve to note definitions in another cell and pr
   const mapper = new MarkdownPositionMapper(remarkReferenceBackend.parse(source), doc, source);
   assert.equal(mapper.sourceToProseMirror(source.indexOf('[^1]')), refs[0][1]);
   const saved = serializeMarkdown(doc);
-  assert.match(saved, /data-footnote-definition="1"/);
+  assert.match(saved, /\[\^1\]: First title\./);
   assert.ok(parseMarkdown(saved).eq(doc));
 });
 
-test('rewrites only pipe-compatible editor-authored HTML tables on source handoff', () => {
+test('migrates editor-authored HTML to pipe or grid Markdown on source handoff', () => {
   const source = 'Keep *typing* as written.\n\n'
     + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false" data-column-align="none">\n'
     + '<tbody><tr><td><p><strong>Introduction</strong></p></td></tr><tr><td><p>Text</p></td></tr></tbody>\n</table>'
@@ -272,8 +275,49 @@ test('rewrites only pipe-compatible editor-authored HTML tables on source handof
     + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false"><tr><td><ol><li>List</li></ol></td></tr></table>';
   const ast = remarkReferenceBackend.parse(source);
   const doc = parseMarkdown(source);
-  const markdown = new MarkdownProjection().preferPipeTables(doc, source, ast);
+  const markdown = new MarkdownProjection().preferMarkdownTables(doc, source, ast);
   assert.ok(markdown.startsWith('Keep *typing* as written.\n\n| **Introduction**<!-- infinite-editor:table=0;all;0; --> |'));
-  assert.equal(markdown.slice(markdown.indexOf('<table><tr><td>External')), source.slice(source.indexOf('<table><tr><td>External')));
+  assert.ok(markdown.includes('<table><tr><td>External HTML</td></tr></table>\n\n+'));
+  assert.match(markdown, /\| 1\. List \|/);
   assert.ok(parseMarkdown(markdown).eq(doc));
+});
+
+test('Pandoc-style grid keeps embedded and external note targets, table styles, and source positions', () => {
+  const source = readFileSync(new URL('./wysiwyg/fixtures/grid_table.md', import.meta.url), 'utf8');
+  const ast = remarkReferenceBackend.parse(source);
+  const doc = parseMarkdown(source);
+  const table = readTable(doc.child(1));
+  assert.deepEqual(doc.child(1).attrs.widths, [25, 50, 25]);
+  assert.deepEqual(table.widthsMm, [26, 72, 32]);
+  assert.equal(table.borderWidthPt, 0.75);
+  assert.equal(table.rowHeightsMm[3], 11);
+  assert.equal(table.borders, 'outer');
+  assert.equal(table.banded, true);
+  assert.deepEqual(table.pageBreaks, [false, true, false, false, false]);
+  assert.equal(table.cells.find(cell => cell.r === 1 && cell.c === 0).cs, 2);
+  assert.equal(table.cells.find(cell => cell.r === 2 && cell.c === 0).rs, 2);
+  assert.equal(table.cells.find(cell => cell.r === 2 && cell.c === 1).fill, '#eeddff');
+  const refs = [], definitions = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'footnote_reference') refs.push(node.attrs.identifier);
+    if (node.type.name === 'footnote_definition') definitions.push([node.attrs.identifier, doc.resolve(pos).parent.type.name]);
+  });
+  assert.deepEqual(refs, ['inside', 'quoted', 'outside', 'inside']);
+  assert.deepEqual(definitions, [['inside', 'table_cell'], ['quoted', 'blockquote'], ['outside', 'doc']]);
+  assert.ok(parseMarkdown(serializeMarkdown(doc)).eq(doc));
+  const mapper = new MarkdownPositionMapper(ast, doc, source);
+  for (const text of ['In progress', 'Compare the evidence.', 'Summarize the counterargument.', 'A second paragraph.']) {
+    const position = source.indexOf(text) + 2;
+    assert.equal(mapper.proseMirrorToSource(mapper.sourceToProseMirror(position)), position);
+  }
+});
+
+test('long grid rows do not widen the other rows or lose literal border characters', () => {
+  const text = '中文😀 ' + 'long text '.repeat(200) + '| +---+ ␛↪↵  ';
+  const doc = parseMarkdown('<table><tr><td colspan="2"><p>' + text
+    + '</p><p>Second paragraph.</p></td></tr><tr><td>One</td><td>Two</td></tr></table>');
+  const source = serializeMarkdown(doc);
+  assert.match(source, /"fold":true/);
+  assert.ok(source.split('\n').slice(1).every(line => line.length <= 135));
+  assert.ok(parseMarkdown(source).eq(doc));
 });

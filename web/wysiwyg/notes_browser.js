@@ -110,6 +110,19 @@ function checkNotes() {
   assert(editor.view.dom.querySelector('td code')?.textContent === '[^1]', 'Code example became a reference');
   assert(getComputedStyle(definition('1')).position !== 'absolute', 'Table endnote did not stay in the document flow');
   assert(checkNotes().notes.length === 1, 'Legacy table footnote was not paginated');
+  const gridLine = text => '| ' + text.padEnd(24) + ' |';
+  const gridBorder = '+' + '-'.repeat(26) + '+';
+  await mount('Outside[^f3].\n\n' + [
+    gridBorder, gridLine('[^f3]: Nested footnote.'), gridBorder,
+  ].join('\n'));
+  assert(definition('f3')?.closest('td'), 'Grid footnote lost its editable source cell');
+  assert(checkNotes().notes.length === 1, 'Grid footnote referenced outside its table was not paginated');
+  root.querySelector('.document-pagination-source').replaceChildren(DOMSerializer.fromSchema(wysiwygSchema).serializeFragment(editor.state.doc.content));
+  document.body.appendChild(root);
+  assert(window.InfiniteDocumentRenderer.paginate(root, false).ok, 'Grid footnote export failed');
+  assert(root.querySelectorAll('[data-document-pages] [data-footnote-definition="f3"]').length === 1, 'Grid footnote was duplicated on export');
+  assert(root.querySelector('[data-document-pages] .document-footnotes [data-footnote-definition="f3"]'), 'Grid footnote did not export at the page bottom');
+  root.remove();
   await mount('第一行[^f1]。\n\n' + '后续正文中文 English。'.repeat(80) + '\n\n[^f1]: ' + '很长的脚注内容 English 👩🏽‍💻 **加粗**。'.repeat(100));
   const originY = editor.view.dom.getBoundingClientRect().top;
   const contentHeight = 90 * 96 / 25.4;

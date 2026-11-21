@@ -1,7 +1,8 @@
 use markdown::mdast::{AlignKind, Node};
 use serde::{Deserialize, Serialize};
 
-use super::{math_parse_options, ParseError};
+use super::{grid_table, ParseError};
+use std::collections::BTreeMap;
 
 pub const INFINITE_AST_VERSION: u16 = 1;
 
@@ -126,28 +127,35 @@ pub enum InfiniteAstNode {
 
 impl InfiniteAstDocument {
     pub fn from_markdown_rs(source: &str) -> Result<Self, ParseError> {
-        let root =
-            markdown::to_mdast(source, &math_parse_options()).map_err(|error| ParseError {
-                message: error.to_string(),
-            })?;
-
+        let grid_table::ParsedMarkdown {
+            root, mut grids, ..
+        } = grid_table::parse(source, None)?;
         let Node::Root(root) = root else {
             return Err(ParseError {
                 message: "markdown-rs 未返回根节点".to_string(),
             });
         };
 
-        let source_map = source_ranges(&root.children, source);
+        let source_map = source_ranges(&root.children, source, &grids);
         Ok(Self {
             version: INFINITE_AST_VERSION,
-            children: block_nodes(root.children, source),
+            children: block_nodes(root.children, source, &mut grids),
             source_map,
         })
     }
 }
 
-fn source_ranges(nodes: &[Node], source: &str) -> Vec<InfiniteAstSourceRange> {
-    fn visit(nodes: &[Node], parent_path: &[u32], output: &mut Vec<InfiniteAstSourceRange>) {
+fn source_ranges(
+    nodes: &[Node],
+    source: &str,
+    grids: &BTreeMap<usize, grid_table::GridBlock>,
+) -> Vec<InfiniteAstSourceRange> {
+    fn visit(
+        nodes: &[Node],
+        parent_path: &[u32],
+        output: &mut Vec<InfiniteAstSourceRange>,
+        grids: &BTreeMap<usize, grid_table::GridBlock>,
+    ) {
         for (index, node) in nodes.iter().enumerate() {
             let mut path = parent_path.to_vec();
             path.push(index as u32);
@@ -157,15 +165,20 @@ fn source_ranges(nodes: &[Node], source: &str) -> Vec<InfiniteAstSourceRange> {
                     from: position.start.offset,
                     to: position.end.offset,
                 });
+                if matches!(node, Node::Paragraph(_) | Node::Table(_))
+                    && grids.contains_key(&position.start.offset)
+                {
+                    continue;
+                }
             }
             if let Some(children) = node.children() {
-                visit(children, &path, output);
+                visit(children, &path, output, grids);
             }
         }
     }
 
     let mut output = Vec::new();
-    visit(nodes, &[], &mut output);
+    visit(nodes, &[], &mut output, grids);
     // Convert all requested boundaries in one scan. Rescanning source[..offset]
     // for every AST node makes long, formatted documents quadratic.
     let mut boundaries: Vec<usize> = output
@@ -260,14 +273,33 @@ fn alignment(align: AlignKind) -> Option<String> {
     }
 }
 
-fn block_nodes(nodes: Vec<Node>, source: &str) -> Vec<InfiniteAstNode> {
+fn block_nodes(
+    nodes: Vec<Node>,
+    source: &str,
+    grids: &mut BTreeMap<usize, grid_table::GridBlock>,
+) -> Vec<InfiniteAstNode> {
     nodes
         .into_iter()
-        .map(|node| block_node(node, source))
+        .map(|node| block_node(node, source, grids))
         .collect()
 }
 
-fn block_node(node: Node, source: &str) -> InfiniteAstNode {
+fn block_node(
+    node: Node,
+    source: &str,
+    grids: &mut BTreeMap<usize, grid_table::GridBlock>,
+) -> InfiniteAstNode {
+    if matches!(node, Node::Paragraph(_) | Node::Table(_)) {
+        if let Some(grid) = node
+            .position()
+            .and_then(|position| grids.remove(&position.start.offset))
+        {
+            return InfiniteAstNode::OpaqueBlock {
+                syntax: "grid_table".to_string(),
+                source: grid.source,
+            };
+        }
+    }
     match node {
         Node::Paragraph(paragraph) => {
             let raw = source_slice(&Node::Paragraph(paragraph.clone()), source);
@@ -296,7 +328,7 @@ fn block_node(node: Node, source: &str) -> InfiniteAstNode {
             children: inline_nodes(heading.children, source),
         },
         Node::Blockquote(blockquote) => InfiniteAstNode::Blockquote {
-            children: block_nodes(blockquote.children, source),
+            children: block_nodes(blockquote.children, source, grids),
         },
         Node::Code(code) => InfiniteAstNode::CodeBlock {
             value: code.value,
@@ -317,7 +349,7 @@ fn block_node(node: Node, source: &str) -> InfiniteAstNode {
                 .map(|item| match item {
                     Node::ListItem(item) => InfiniteAstNode::ListItem {
                         checked: item.checked,
-                        children: block_nodes(item.children, source),
+                        children: block_nodes(item.children, source, grids),
                     },
                     other => InfiniteAstNode::OpaqueBlock {
                         syntax: syntax_name(&other).to_string(),
@@ -365,10 +397,11 @@ fn block_node(node: Node, source: &str) -> InfiniteAstNode {
         }
         Node::FootnoteDefinition(footnote) => InfiniteAstNode::FootnoteDefinition {
             identifier: footnote.identifier,
-            children: block_nodes(footnote.children, source),
+            children: block_nodes(footnote.children, source, grids),
         },
         Node::Html(html) => {
-            let normalized_table = super::html_table::looks_like_table(&html.value).then(|| html.value.clone());
+            let normalized_table =
+                super::html_table::looks_like_table(&html.value).then(|| html.value.clone());
             let raw = source_slice(&Node::Html(html), source);
             if is_page_break(&raw) {
                 InfiniteAstNode::PageBreak { source: raw }
@@ -461,6 +494,7 @@ fn inline_nodes(nodes: Vec<Node>, source: &str) -> Vec<InfiniteAstNode> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::math_parse_options;
     use super::*;
 
     #[test]
@@ -474,11 +508,18 @@ mod tests {
             node,
             InfiniteAstNode::FootnoteReference { identifier } if identifier == "2"
         )));
-        let InfiniteAstNode::FootnoteDefinition { identifier, children } = &document.children[1] else {
+        let InfiniteAstNode::FootnoteDefinition {
+            identifier,
+            children,
+        } = &document.children[1]
+        else {
             panic!("expected footnote definition");
         };
         assert_eq!(identifier, "2");
-        assert!(matches!(children.first(), Some(InfiniteAstNode::Paragraph { .. })));
+        assert!(matches!(
+            children.first(),
+            Some(InfiniteAstNode::Paragraph { .. })
+        ));
     }
 
     #[test]
@@ -499,7 +540,7 @@ mod tests {
         }
         let mut offsets = Vec::new();
         collect(&root.children, &mut offsets);
-        let ranges = source_ranges(&root.children, source);
+        let ranges = source_ranges(&root.children, source, &BTreeMap::new());
         for (range, (from, to)) in ranges.iter().zip(offsets) {
             assert_eq!(range.from, source[..from].encode_utf16().count());
             assert_eq!(range.to, source[..to].encode_utf16().count());

@@ -289,7 +289,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     const referenced = new Set();
     view.state.doc.descendants((node, position) => {
       if (node.type.name === "footnote_definition") {
-        if (view.state.doc.resolve(position).depth === 0 && noteKind(node.attrs.identifier, defaultKind) === "footnote") {
+        if (noteKind(node.attrs.identifier, defaultKind) === "footnote") {
           definitions.set(node.attrs.identifier, { id: node.attrs.identifier, position, endPosition: position + node.nodeSize, node, dom: view.nodeDOM(position) });
         }
         return false;

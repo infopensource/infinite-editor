@@ -6,7 +6,7 @@ import { readPageFurniture, publishPageFurniture } from "./page_furniture.js";
 import { openPageFurnitureDialog } from "./page_furniture_dialog.js";
 import { minimalTextChange } from "./text_change.js";
 import { tableDimensions, tableMarkdown } from "./table_insert.js";
-import { sourceTableFormat } from "./source_table_format.js";
+import { gridTableMarkdown, sourceTableFormat } from "./source_table_format.js";
 import { openTablePicker, closeTablePicker } from "./table_picker.js";
 import { handleLocalFileDrop } from "./local_file_drop.js";
 import { openLinkDialog } from "./link_dialog.js";
@@ -898,7 +898,7 @@ window.InfiniteMarkdownEditor = {
       // syntax tree there wastes CPU and blocks opening long single lines.
       if (!sourceLanguage.get(controller.state)?.length) {
         applyTransactions([controller.state.update({ effects: sourceLanguage.reconfigure([
-          markdown({ extensions: GFM }),
+          markdown({ extensions: [GFM, gridTableMarkdown] }),
           sourceTableFormat(readDocument => window.InfiniteWysiwygEditor?.createPipeTableConverter?.(readDocument)),
         ]) })], "source-language");
       }

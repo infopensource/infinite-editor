@@ -168,6 +168,7 @@ body.markdown-split-resizing * {
 /* Keep the same table geometry as the editable ProseMirror surface. These
    styles also travel with the standalone PDF document. */
 .markdown-rendered-html table {
+    --infinite-table-border-width: 1px;
     display: table;
     width: 100%;
     max-width: 100%;
@@ -180,7 +181,7 @@ body.markdown-split-resizing * {
 .markdown-rendered-html td {
     min-width: 1em;
     padding: 6px 9px;
-    border: 1px solid #94a3b8;
+    border: var(--infinite-table-border-width, 1px) solid #94a3b8;
     vertical-align: top;
 }
 
@@ -199,8 +200,8 @@ body.markdown-split-resizing * {
 }
 
 .markdown-rendered-html .infinite-table-borders-outer {
-    outline: 1px solid #94a3b8;
-    outline-offset: -1px;
+    outline: var(--infinite-table-border-width, 1px) solid #94a3b8;
+    outline-offset: calc(-1 * var(--infinite-table-border-width, 1px));
 }
 
 .markdown-rendered-html :is(.infinite-table-borders-outer, .infinite-table-borders-none) :is(td, th) {

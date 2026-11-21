@@ -1,6 +1,7 @@
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { PAGE_BREAK_SOURCE } from "./dialect.js";
-import { canUsePipeTable, serializeHtmlTable } from "../tables/html.js";
+import { canUsePipeTable } from "../tables/html.js";
+import { writeGridTable } from "../tables/grid.js";
 import { cellFormatMarker, tableFormatMarker, ROW_PAGE_BREAK } from "../tables/format.js";
 
 const EMPTY_PARAGRAPH_SOURCE = "&nbsp;";
@@ -32,6 +33,19 @@ function alignmentMarker(value) {
 
 const nodes = {
   ...defaultMarkdownSerializer.nodes,
+  text(state, node, parent, index) {
+    if (!state.options.gridCell || !parent.isTextblock || state.inAutolink) {
+      defaultMarkdownSerializer.nodes.text(state, node);
+      return;
+    }
+    const leading = index === 0 ? /^[ \t]*/.exec(node.text)[0] : "";
+    const content = node.text.slice(leading.length);
+    const trailing = index === parent.childCount - 1 ? /[ \t]*$/.exec(content)[0] : "";
+    const entities = value => value.replace(/[ \t]/g, char => char === " " ? "&#32;" : "&#9;");
+    if (leading) state.write(entities(leading));
+    state.text(content.slice(0, content.length - trailing.length));
+    if (trailing) state.write(entities(trailing));
+  },
   ordered_list(state, node) {
     // CommonMark only lets a list starting at 1 interrupt a paragraph.
     // Split continuations may resume any number, so retain a block boundary.
@@ -113,7 +127,9 @@ const nodes = {
   table(state, node) {
     state.flushClose();
     if (!canUsePipeTable(node)) {
-      state.text(serializeHtmlTable(node), false);
+      state.text(writeGridTable(node, cell => markdownSerializer.serialize(
+        node.type.schema.nodes.doc.create(null, cell.content), { gridCell: true },
+      )), false);
       state.closeBlock(node);
       return;
     }
@@ -132,6 +148,7 @@ const nodes = {
         value += cellFormatMarker(cell.attrs);
         if (cellIndex === 0) {
           if (rowIndex === 0) value += tableMarker;
+          if (row.attrs.heightMm) value += `<!-- infinite-editor:row-height-mm=${row.attrs.heightMm} -->`;
           if (rowIndex > 0 && row.attrs.pageBreakBefore) value += ROW_PAGE_BREAK;
         }
         cells.push(value);

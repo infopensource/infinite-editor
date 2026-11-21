@@ -1,7 +1,7 @@
 import { markdownFromDocument } from './serializer.js';
 import { remarkReferenceBackend } from './backend.js';
 import { MarkdownPositionMapper } from './position_mapper.js';
-import { canUsePipeTable } from '../tables/html.js';
+import { tableNoteDefinitions } from '../tables/html.js';
 
 // ProseMirror nodes are immutable and structurally shared. Serialization and
 // source-position indexes belong to those nodes, so an edit invalidates only
@@ -29,30 +29,32 @@ export class MarkdownProjection {
     return block;
   }
 
-  preferPipeTables(documentNode, markdown, ast) {
+  preferMarkdownTables(documentNode, markdown, ast) {
     if (!markdown.includes('<table class="infinite-editor-table ')) return markdown;
     const ranges = new Map();
     for (const entry of ast.source_map ?? []) {
       if (entry.path.length === 1) ranges.set(entry.path[0], entry);
     }
-    const noteIds = new Set();
-    for (const node of ast.children) {
-      if (node.kind === 'footnote_definition') noteIds.add(node.identifier);
-    }
+    let noteIds;
     const chunks = [];
     let cursor = 0;
     documentNode.forEach((node, _offset, index) => {
-      if (node.type.name !== 'table' || !canUsePipeTable(node)) return;
+      if (node.type.name !== 'table') return;
       const source = ast.children[index];
       const range = ranges.get(index);
       // The editor's own older HTML can be rewritten. Leave externally
       // authored HTML and source ranges from stale snapshots alone.
       if (!range || source?.kind !== 'opaque_block' || source.syntax !== 'html'
-        || !/^<table class="infinite-editor-table [^"]*" data-table-header="(?:true|false)"(?=[\s>])/.test(source.source)
+        || !/^<table class="infinite-editor-table infinite-table-borders-(?:all|outer|none)(?: infinite-table-banded)?" data-table-header="(?:true|false)"(?=[\s>])/.test(source.source)
         || markdown.slice(range.from, range.to) !== source.source) return;
+      noteIds ??= new Set(tableNoteDefinitions(ast).values());
+      const notes = new Set(noteIds);
+      node.descendants(child => {
+        if (child.type.name === 'footnote_definition') notes.add(child.attrs.identifier);
+      });
       let resolvedNotes = true;
       node.descendants(child => {
-        if (child.type.name === 'footnote_reference' && !noteIds.has(child.attrs.identifier)) {
+        if (child.type.name === 'footnote_reference' && !notes.has(child.attrs.identifier)) {
           resolvedNotes = false;
         }
         return resolvedNotes;

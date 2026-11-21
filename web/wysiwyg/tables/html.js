@@ -1,6 +1,8 @@
 import { parseFragment } from 'parse5';
 import { tablePageBreakAttribute } from '../../table_layout.js';
-import { validWidths, tableDOMAttrs } from './format.js';
+import { columnWidthsMm, sizeMm, sizePt, tableColumnStyles, validWidths, tableDOMAttrs } from './format.js';
+import { readGridTable } from './grid.js';
+import { collectGridNoteIds } from '../markdown/backend.js';
 
 const voidTags = new Set(['br', 'hr', 'img', 'col', 'input']);
 const discarded = new Set(['script', 'style', 'iframe', 'object', 'embed', 'template', 'svg', 'math', 'noscript', 'textarea']);
@@ -38,9 +40,24 @@ function noteKey(value) {
 
 export function tableNoteDefinitions(documentNode) {
   const definitions = new Map();
-  for (const node of documentNode.children) {
+  const visit = node => {
     if (node.kind === 'footnote_definition') definitions.set(noteKey(node.identifier), node.identifier);
-  }
+    if (node.kind === 'opaque_block' && node.syntax === 'html' && node.source.includes('data-footnote-definition')) {
+      const ids = new Set();
+      collectHtmlTableNoteIds(node.source, ids);
+      for (const id of ids) definitions.set(id, id);
+    }
+    if (node.kind === 'opaque_block' && node.syntax === 'grid_table' && node.source.includes('[^')) {
+      const grid = readGridTable(node.source);
+      if (grid) {
+        const identifiers = new Set();
+        collectGridNoteIds(grid, identifiers);
+        for (const identifier of identifiers) definitions.set(noteKey(identifier), identifier);
+      }
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(documentNode);
   return definitions;
 }
 
@@ -50,6 +67,19 @@ function noteDefinition(node) {
   if (!identifier) return null;
   const body = children(node).find(child => child.tagName === 'div' && attrs(child)['data-footnote-content'] === 'true');
   return body ? { identifier, body } : null;
+}
+
+export function collectHtmlTableNoteIds(source, output) {
+  if (!source.includes('data-footnote-definition')) return;
+  const table = parseTable(source);
+  if (!table) return;
+  const visit = node => {
+    if (discarded.has(node.tagName)) return;
+    const definition = noteDefinition(node);
+    if (definition) output.add(noteKey(definition.identifier));
+    children(node).forEach(visit);
+  };
+  visit(table);
 }
 
 function legacyTableNoteDefinitions(table, definitions) {
@@ -224,23 +254,31 @@ function readGrid(table, schema, definitions) {
   const count = grid.reduce((max, row) => Math.max(max, row.length), 0);
   if (!count) return null;
   const colgroups = children(table).filter(node => node.tagName === 'colgroup');
-  const widths = colgroups.flatMap(group => children(group).filter(node => node.tagName === 'col').map(col => {
+  const columns = colgroups.flatMap(group => children(group).filter(node => node.tagName === 'col').map(col => {
     const data = attrs(col), width = styleMap(data.style).width || data.width || '';
-    return /^\d+(?:\.\d+)?%$/.test(width) ? parseFloat(width) : NaN;
+    return width;
   }));
+  const widths = columns.map(width => /^\d+(?:\.\d+)?%$/.test(width) ? parseFloat(width) : NaN);
+  const widthsMm = columns.map(width => /^\d+(?:\.\d+)?mm$/.test(width) ? parseFloat(width) : NaN);
+  const borderWidth = styleMap(data.style)['--infinite-table-border-width'] || '';
   const borders = (data.class || '').split(/\s+/);
   return types.table.create({
     align: Array.from({ length: count }, (_, c) => align[c] ?? null), header,
     widths: widths.length === count && validWidths(widths) ? widths : [],
+    widthsMm: columnWidthsMm(widthsMm, count),
+    borderWidthPt: /^\d+(?:\.\d+)?pt$/.test(borderWidth) ? sizePt(parseFloat(borderWidth)) : null,
     borders: borders.includes('infinite-table-borders-none') ? 'none' : borders.includes('infinite-table-borders-outer') ? 'outer' : 'all',
     banded: borders.includes('infinite-table-banded'),
-  }, grid.map((row, r) => types.table_row.create({ pageBreakBefore: pageBreaks[r] }, Array.from({ length: count }, (_, c) => {
+  }, grid.map((row, r) => {
+    const height = styleMap(attrs(rows[r]).style).height || '';
+    return types.table_row.create({ pageBreakBefore: pageBreaks[r], heightMm: height.endsWith('mm') ? sizeMm(parseFloat(height)) : null }, Array.from({ length: count }, (_, c) => {
     const item = row[c];
     if (item && item !== covered) return item;
     return types[r === 0 && header ? 'table_header' : 'table_cell'].createAndFill({
       covered: item === covered, align: align[c] ?? null,
     });
-  }))));
+    }));
+  }));
 }
 
 export function readHtmlTable(source, schema, definitions) {
@@ -271,11 +309,14 @@ function supportsPipeMarkup(node) {
         if (name === 'class') return /^infinite-editor-table infinite-table-borders-(?:all|outer|none)(?: infinite-table-banded)?$/.test(value);
         if (name === 'data-table-header') return value === 'true' || value === 'false';
         if (name === 'data-column-align') return value.split(',').every(align => align === 'none' || asAlign(align));
+        if (name === 'style') return value.split(';').every(part => /^(?:width:\d+(?:\.\d+)?mm|--infinite-table-border-width:\d+(?:\.\d+)?pt)$/.test(part));
         return name === 'data-table-note-syntax' && value === 'explicit';
       })) return false;
       break;
     case 'tr':
-      if ((node.attrs || []).some(({ name, value }) => name !== tablePageBreakAttribute || value !== 'true')) return false;
+      if (node.attrs.some(({ name, value }) => name === 'style'
+        ? !/^height:\d+(?:\.\d+)?mm$/.test(value) || !sizeMm(parseFloat(value.slice(7)))
+        : name !== tablePageBreakAttribute || value !== 'true')) return false;
       break;
     case 'td':
     case 'th':
@@ -293,7 +334,7 @@ function supportsPipeMarkup(node) {
       })) return false;
       break;
     case 'col':
-      if (!/^width:\d+(?:\.\d+)?%$/.test(attr.style || '') || node.attrs.length !== 1) return false;
+      if (!/^width:\d+(?:\.\d+)?(?:%|mm)$/.test(attr.style || '') || node.attrs.length !== 1) return false;
       break;
     case 'a':
       if (!safeUrl(attr.href) || node.attrs.some(({ name }) => name !== 'href' && name !== 'title')) return false;
@@ -323,7 +364,7 @@ export function readPipeCompatibleHtmlTable(source, schema, getNoteDefinitions) 
   const node = readGrid(table, schema, null);
   if (!node || !canUsePipeTable(node)) return null;
   const colgroups = children(table).filter(child => child.tagName === 'colgroup');
-  if (colgroups.length && (colgroups.length !== 1 || node.attrs.widths.length !== node.firstChild.childCount)) return null;
+  if (colgroups.length && (colgroups.length !== 1 || (node.attrs.widths.length || node.attrs.widthsMm.length) !== node.firstChild.childCount)) return null;
   if (attrs(table)['data-table-note-syntax'] !== 'explicit' && source.includes('[^')) {
     const definitions = getNoteDefinitions();
     if (definitions?.size) return readGrid(table, schema, definitions);
@@ -393,7 +434,8 @@ export function canUsePipeTable(table) {
 
 export function serializeHtmlTable(node) {
   const lines = [openTag('table', { ...tableDOMAttrs(node), 'data-table-note-syntax': 'explicit' })];
-  if (node.attrs.widths?.length) lines.push('<colgroup>' + node.attrs.widths.map(width => openTag('col', { style: `width:${width}%` })).join('') + '</colgroup>');
+  const columns = tableColumnStyles(node);
+  if (columns.length) lines.push('<colgroup>' + columns.map(width => openTag('col', { style: `width:${width}` })).join('') + '</colgroup>');
   let headerRows = 0;
   if (node.attrs.header) {
     for (let index = 0; index < node.childCount; index++) {

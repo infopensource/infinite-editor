@@ -523,7 +523,7 @@ export class WysiwygBridgeSession {
     const snapshot = this.usesSharedHistory ? this.documentSession.getSnapshot() : null;
     let markdown = snapshot?.markdown ?? this.editor.getMarkdown();
     if (snapshot && target === "source") {
-      const preferred = this.editor.projection.preferPipeTables(this.editor.state.doc, markdown, this.ast);
+      const preferred = this.editor.projection.preferMarkdownTables(this.editor.state.doc, markdown, this.ast);
       if (preferred !== markdown) {
         this.captureHistoryStart(this.editor.state);
         const updated = this.documentSession.replaceAll(

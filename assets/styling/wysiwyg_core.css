@@ -153,6 +153,7 @@
 }
 
 .infinite-pm-host table {
+    --infinite-table-border-width: 1px;
     width: 100%;
     margin: 12px 0;
     border-collapse: collapse;
@@ -163,7 +164,7 @@
 .infinite-pm-host td {
     min-width: 1em;
     padding: 6px 9px;
-    border: 1px solid #94a3b8;
+    border: var(--infinite-table-border-width, 1px) solid #94a3b8;
     vertical-align: top;
 }
 
@@ -195,10 +196,10 @@
 .infinite-pm-host .infinite-table-selected-cell { background-color: var(--ie-accent-background, #e7d9f4) !important; box-shadow: inset 0 0 0 1px var(--ie-accent, #745a94); }
 .infinite-pm-host .infinite-table-borders-outer td, .infinite-pm-host .infinite-table-borders-outer th { border-color: transparent; }
 .infinite-pm-host .infinite-table-borders-outer {
-    border: 1px solid #94a3b8;
+    border: var(--infinite-table-border-width, 1px) solid #94a3b8;
     /* Collapsed transparent cell borders can paint over the table border. */
-    outline: 1px solid #94a3b8;
-    outline-offset: -1px;
+    outline: var(--infinite-table-border-width, 1px) solid #94a3b8;
+    outline-offset: calc(-1 * var(--infinite-table-border-width, 1px));
 }
 .infinite-pm-host .infinite-table-borders-none td, .infinite-pm-host .infinite-table-borders-none th { border-color: transparent; }
 .infinite-pm-host .infinite-table-banded tr:nth-child(even) td:not([style*="background-color"]) { background-color: #f5f3f8; }

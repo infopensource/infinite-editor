@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export async function testTableEditor({ send, evaluate, until, output }) {
@@ -61,7 +61,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await until(`document.querySelector(${JSON.stringify(cell(1, 0))})?.rowSpan===2`, 'Merge did not update real document');
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0))}).colSpan`), 2);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(cell(1, 0))}).querySelector('strong')?.textContent==='引言'`));
-  await until(`window.InfiniteMarkdownEditor.getValue().includes('rowspan="2" colspan="2"')`, 'Merge was not committed as an HTML table');
+  await until(`/^\\+-/m.test(window.InfiniteMarkdownEditor.getValue())`, 'Merge was not committed as grid Markdown');
   const merged = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
   await toSource(); assert.equal(await evaluate(`document.querySelectorAll('.infinite-table-tools').length`), 0);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`));
@@ -169,44 +169,43 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(rowBreak);
   await until(`document.querySelector(${JSON.stringify(pageGap)})?.nextElementSibling === document.querySelector(${JSON.stringify(markedRow)}) && !!document.querySelector(${JSON.stringify(markedRow)})`, 'Missing page break before the selected row');
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(rowBreak)}).getAttribute('aria-pressed')`), 'true');
-  assert.match(await evaluate('window.InfiniteMarkdownEditor.getValue()'), /<tr data-table-page-break-before="true">/);
+  assert.match(await evaluate('window.InfiniteMarkdownEditor.getValue()'), /"pageBreaks":\[2\]/);
   await toSource();
   await until(`!!document.querySelector('#markdown-math-preview tr[${marker}]')`, 'Rust preview omitted the row break');
   await toRich();
   await until(`!!document.querySelector(${JSON.stringify(pageGap)})`, 'The requested break disappeared after reloading the rich projection');
   await click(markedRow + ' > td:last-child');
   await click(rowBreak);
-  await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('${marker}')`, 'Removing the break did not restore automatic pagination');
+  await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('"pageBreaks"')`, 'Removing the break did not restore automatic pagination');
   checks.push('manual row break from the Table tab; source round trip; toggle restores automatic pagination');
-  const extraParagraph = '<p>Second paragraph</p>';
-  const legacyComplex = 'Keep *this spelling*.\n\n'
-    + '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false" data-column-align="none">\n'
-    + '<tbody>\n<tr><td style="text-align:left;text-align-last:auto"><p><strong>Introduction</strong></p>' + extraParagraph + '</td></tr>\n'
-    + '<tr><td><p>Example</p></td></tr>\n</tbody>\n</table>\n\nKeep the ending.';
+  const extraParagraph = '\n|                  |\n| Second paragraph |';
+  const beforeSimplify = 'Keep *this spelling*.\n\n'
+    + '+------------------+\n| **Introduction** |' + extraParagraph
+    + '\n+------------------+\n| Example          |\n+------------------+\n\nKeep the ending.';
   await toSource();
   await click('.cm-content');
   await key('a', 'KeyA', 2, 65);
-  await send('Input.insertText', { text: legacyComplex });
-  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacyComplex)}`, 'Legacy table fixture pending');
-  const from = legacyComplex.indexOf(extraParagraph);
+  await send('Input.insertText', { text: beforeSimplify });
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(beforeSimplify)}`, 'Grid table fixture pending');
+  const from = beforeSimplify.indexOf(extraParagraph);
   assert.equal(await evaluate(`window.InfiniteMarkdownEditor.setSelection('markdown-editor-host', ${from}, ${from + extraParagraph.length}).ok`), true);
   await key('Backspace', 'Backspace', 0, 8);
-  await until(`window.InfiniteMarkdownEditor.getValue().includes('| **Introduction**')`, 'The table remained HTML after deleting its extra paragraph in source');
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('| **Introduction**<!--')`, 'The grid remained after deleting its extra paragraph in source');
   const downgraded = await evaluate('window.InfiniteMarkdownEditor.getValue()');
   assert.ok(downgraded.startsWith('Keep *this spelling*.\n\n'));
   assert.ok(downgraded.endsWith('\n\nKeep the ending.'));
   await click('.cm-content');
   await key('z', 'KeyZ', 2, 90);
-  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(legacyComplex)}`, 'Source history did not undo both the edit and the table rewrite');
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(beforeSimplify)}`, 'Source history did not undo both the edit and the table rewrite');
   await key('y', 'KeyY', 2, 89);
-  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(downgraded)}`, 'Source history did not redo the legacy table rewrite');
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(downgraded)}`, 'Source history did not redo the grid table rewrite');
   await toRich();
   checks.push('source tables become Markdown immediately after removing the extra paragraph and share undo and redo with the edit');
   const noteFixtures = [
     // The two adjacent pipes are authored cell text, so a save must escape both.
     '| 标题 | 第二列 |\n| :---: | --- |\n| 正文[^1] \\[^1] | a\\|\\|b |\n\n[^1]: 尾注。',
     '<table data-table-note-syntax="explicit"><tr><td><p>正文<sup data-footnote-reference="1">[1]</sup> [^1]</p><p>第二段</p></td></tr></table>\n\n[^1]: 尾注。',
-    '<table class="infinite-editor-table infinite-table-borders-all" data-table-header="false"><tbody>'
+    '<table><tbody>'
     + '<tr><td><ol><li><p>Argument.[^1]</p></li></ol></td></tr>'
     + '<tr><td><p><strong>Reference List</strong></p></td></tr>'
     + '<tr><td><section data-footnote-definition="1"><span class="footnote-label">[1]</span>'
@@ -249,5 +248,24 @@ export async function testTableEditor({ send, evaluate, until, output }) {
     }
   }
   checks.push('Markdown and HTML table notes match between the source preview and the rich editor; pipe tables remain Markdown when paginated');
+  const gridSource = readFileSync(new URL('../web/wysiwyg/fixtures/grid_table.md', import.meta.url), 'utf8');
+  await toSource();
+  await click('.cm-content');
+  await key('a', 'KeyA', 2, 65);
+  await send('Input.insertText', { text: gridSource });
+  const gridDOM = selector => `(() => {
+    const root = document.querySelector(${JSON.stringify(selector)});
+    const grid = root?.querySelector('table');
+    return !!(grid?.querySelector('td[rowspan="2"]') && grid.querySelector('td[colspan="2"]')
+      && grid.querySelector('td [data-footnote-definition="inside"]') && root.querySelector('p [data-footnote-reference="inside"]')
+      && grid.querySelector('td [data-footnote-reference="outside"]') && grid.querySelector('tr[data-table-page-break-before]')
+      && [...grid.rows].some(row => row.style.height === '11mm') && grid.querySelector('col')?.style.width === '26mm'
+      && grid.style.getPropertyValue('--infinite-table-border-width') === '0.75pt'
+      && [...grid.querySelectorAll('td')].some(cell => cell.style.verticalAlign === 'middle'));
+  })()`;
+  await until(gridDOM('#markdown-math-preview'), 'Grid did not render styles, spans and cross-scope notes in source preview');
+  await toRich();
+  await until(gridDOM(rich), 'Grid did not preserve styles, spans and cross-scope notes in WYSIWYG');
+  checks.push('Pandoc-style grid source preserves embedded notes and their references, spans, layout metadata and manual breaks');
   return { ok: true, checks, output };
 }

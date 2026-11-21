@@ -4,6 +4,8 @@ import { blockMetadata } from "./block_metadata.js";
 import { readTableMetadata } from "../tables/format.js";
 import { normalizeTable } from "../tables/state.js";
 import { readHtmlTable, tableNoteDefinitions } from "../tables/html.js";
+import { collectGridNoteIds, remarkReferenceBackend } from "./backend.js";
+import { readGridTable } from "../tables/grid.js";
 
 function withMark(nodes, mark) {
   return nodes.map((node) => node.mark(mark.addToSet(node.marks)));
@@ -15,10 +17,30 @@ function definitionMap(documentNode) {
     .map((node) => [node.identifier.toLowerCase(), node]));
 }
 
-export function documentFromInfiniteAst(input, schema) {
+export function documentFromInfiniteAst(input, schema, inherited = null) {
   const documentNode = assertInfiniteAst(input);
   const definitions = definitionMap(documentNode);
   let noteDefinitions;
+  let gridContext;
+  const grids = new WeakMap();
+  const gridFrom = node => {
+    let grid = grids.get(node);
+    if (grid === undefined) {
+      grid = readGridTable(node.source);
+      grids.set(node, grid);
+    }
+    return grid;
+  };
+  const findContext = nodes => {
+    for (const node of nodes) {
+      if (node.kind === "footnote_definition") gridContext.notes.add(node.identifier);
+      if (node.kind === "opaque_block" && node.syntax === "grid_table") {
+        const grid = gridFrom(node);
+        if (grid) collectGridNoteIds(grid, gridContext.notes);
+      }
+      if (node.children) findContext(node.children);
+    }
+  };
   const opaque = (name, node) => schema.nodes[name].create({
     source: node.source ?? "",
     kind: node.syntax ?? node.kind,
@@ -119,7 +141,7 @@ export function documentFromInfiniteAst(input, schema) {
           node.children.map((row, rowIndex) => {
             const rowMetadata = rowIndex === 0 ? first : readTableMetadata(row.children[0]?.children || []);
             return schema.nodes.table_row.create(
-              { pageBreakBefore: rowIndex > 0 && rowMetadata.pageBreakBefore },
+              { pageBreakBefore: rowIndex > 0 && rowMetadata.pageBreakBefore, heightMm: rowMetadata.heightMm },
               row.children.map((cell, cellIndex) => {
                 const metadata = cellIndex === 0 ? rowMetadata : readTableMetadata(cell.children);
                 const { children, attrs } = blockMetadata(metadata.children);
@@ -149,6 +171,39 @@ export function documentFromInfiniteAst(input, schema) {
         )];
       }
       case "opaque_block":
+        if (node.syntax === "grid_table") {
+          const grid = gridFrom(node);
+          if (grid) {
+            if (!gridContext) {
+              gridContext = {
+                notes: new Set(inherited?.notes),
+                links: [...definitions.values()].map(definition => definition.source).filter(Boolean).concat(inherited?.links || []).join("\n"),
+              };
+              findContext(documentNode.children);
+            }
+            const types = schema.nodes;
+            const rows = grid.rows.map(row => Array(grid.columnCount).fill(null));
+            grid.rows.forEach((row, r) => row.cells.forEach(cell => {
+              const doc = documentFromInfiniteAst(remarkReferenceBackend.parse(cell.source, gridContext), schema, gridContext);
+              const type = cell.header ? types.table_header : types.table_cell;
+              rows[r][cell.column] = type.create({
+                align: cell.align, valign: cell.valign, fill: cell.fill,
+                colspan: cell.colspan, rowspan: cell.rowspan,
+              }, doc.content);
+              for (let y = r; y < r + cell.rowspan; y++) {
+                for (let x = cell.column; x < cell.column + cell.colspan; x++) {
+                  if (!rows[y][x]) rows[y][x] = type.createAndFill({ covered: true, align: grid.align[x] });
+                }
+              }
+            }));
+            return [normalizeTable(types.table.create({
+              align: grid.align, widths: grid.widths, widthsMm: grid.widthsMm, borderWidthPt: grid.borderWidthPt, header: grid.header,
+              borders: grid.borders, banded: grid.banded,
+            }, rows.map((cells, r) => types.table_row.create({
+              pageBreakBefore: grid.rows[r].pageBreakBefore, heightMm: grid.rows[r].heightMm,
+            }, cells))))];
+          }
+        }
         if (node.syntax === "html") {
           noteDefinitions ??= tableNoteDefinitions(documentNode);
           const table = readHtmlTable(node.source, schema, noteDefinitions);

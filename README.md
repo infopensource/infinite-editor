@@ -35,6 +35,8 @@ content or layout as modified.
 
 ## Document formats
 
+The [Chinese table and notes manual](docs/TABLES.zh-CN.md) covers grid tables, notes inside cells, and pagination and layout metadata.
+
 For an editable feature walkthrough, open
 [`examples/test-document.infdoc`](examples/test-document.infdoc) or its matching
 [`document.md`](examples/test-document/document.md). The

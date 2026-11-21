@@ -127,10 +127,19 @@ function measureFlow(root) {
 
 export function paginateNotes(nodes, pages, createPage, root) {
   const kind = defaultNoteKind(root);
-  const referenced = new Set(nodes.flatMap(node => [...node.querySelectorAll('[data-footnote-reference]')].map(ref => ref.dataset.footnoteReference)));
-  const notes = new Map(nodes.filter(node => node.matches('[data-footnote-definition]')
-    && noteKind(node.dataset.footnoteDefinition, kind) === 'footnote'
-    && referenced.has(node.dataset.footnoteDefinition)).map(node => [node.dataset.footnoteDefinition, { id: node.dataset.footnoteDefinition, dom: node }]));
+  const referenced = new Set();
+  for (const node of nodes) for (const ref of node.querySelectorAll('[data-footnote-reference]')) {
+    if (!ref.closest('[data-footnote-definition]')) referenced.add(ref.dataset.footnoteReference);
+  }
+  const notes = new Map();
+  const includeDefinition = dom => {
+    const id = dom.dataset.footnoteDefinition;
+    if (referenced.has(id) && noteKind(id, kind) === 'footnote') notes.set(id, { id, dom });
+  };
+  for (const node of nodes) {
+    if (node.matches('[data-footnote-definition]')) includeDefinition(node);
+    node.querySelectorAll('[data-footnote-definition]').forEach(includeDefinition);
+  }
   if (!notes.size) return false;
   const measurement = createPage(pages, false);
   const contentHeight = measurement.content.clientHeight;
@@ -147,7 +156,10 @@ export function paginateNotes(nodes, pages, createPage, root) {
     }
     measurement.content.appendChild(node);
   }
-  for (const note of notes.values()) Object.assign(note.dom.style, { position: 'absolute', top: '0', left: '0', width: '100%', margin: '0' });
+  for (const note of notes.values()) {
+    if (note.dom.parentElement !== measurement.content) measurement.content.appendChild(note.dom);
+    Object.assign(note.dom.style, { position: 'absolute', top: '0', left: '0', width: '100%', margin: '0' });
+  }
   // Exclude floating definitions from body measurement while leaving their
   // content in the same font/width context for note measurements.
   const body = document.createElement('div');

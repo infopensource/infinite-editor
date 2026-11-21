@@ -4,11 +4,20 @@ struct TableFormat {
     borders: String,
     banded: bool,
     widths: Vec<f64>,
+    widths_mm: Vec<f64>,
+    border_width_pt: Option<f64>,
+}
+
+pub(super) fn size_mm(value: f64) -> bool {
+    (0.1..=1000.0).contains(&value)
+}
+pub(super) fn size_pt(value: f64) -> bool {
+    (0.1..=20.0).contains(&value)
 }
 
 fn table_format(value: &str) -> Option<TableFormat> {
     let fields: Vec<_> = value.split(';').collect();
-    if fields.len() != 4
+    if !matches!(fields.len(), 4 | 6)
         || !matches!(fields[0], "0" | "1")
         || !matches!(fields[1], "all" | "outer" | "none")
         || !matches!(fields[2], "0" | "1")
@@ -33,12 +42,68 @@ fn table_format(value: &str) -> Option<TableFormat> {
     {
         return None;
     }
+    let widths_mm = match fields.get(4) {
+        Some(field) if !field.is_empty() => {
+            let values = field
+                .split(',')
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            if !values.iter().copied().all(size_mm) {
+                return None;
+            }
+            values
+        }
+        _ => Vec::new(),
+    };
+    let border_width_pt = fields
+        .get(5)
+        .and_then(|field| field.parse::<f64>().ok())
+        .filter(|value| size_pt(*value));
     Some(TableFormat {
         header: fields[0] == "1",
         borders: fields[1].into(),
         banded: fields[2] == "1",
         widths,
+        widths_mm,
+        border_width_pt,
     })
+}
+
+pub(super) fn write_dimension_style(
+    output: &mut String,
+    widths: &[f64],
+    border_width_pt: Option<f64>,
+) {
+    use std::fmt::Write;
+    if widths.is_empty() && border_width_pt.is_none() {
+        return;
+    }
+    output.push_str(r#" style=""#);
+    if !widths.is_empty() {
+        write!(output, "width:{}mm;", widths.iter().sum::<f64>()).unwrap();
+    }
+    if let Some(width) = border_width_pt {
+        write!(output, "--infinite-table-border-width:{width}pt;").unwrap();
+    }
+    output.push('"');
+}
+
+pub(super) fn write_columns(output: &mut String, widths: &[f64], widths_mm: &[f64]) {
+    use std::fmt::Write;
+    let (values, unit) = if widths_mm.is_empty() {
+        (widths, "%")
+    } else {
+        (widths_mm, "mm")
+    };
+    if values.is_empty() {
+        return;
+    }
+    output.push_str("<colgroup>");
+    for width in values {
+        write!(output, r#"<col style="width:{width}{unit}">"#).unwrap();
+    }
+    output.push_str("</colgroup>");
 }
 
 fn cell_format(value: &str) -> Option<(usize, usize, bool, &str, &str)> {
@@ -167,6 +232,8 @@ fn format_table(html: &str, output: &mut String) {
             while let Some((start, kind, value)) = trailing_marker(content) {
                 match kind {
                     "table" => return table_format(value),
+                    "row-height-mm" if value.parse::<f64>().is_ok_and(size_mm) => {}
+                    "row-page-break" if value == "1" => {}
                     "cell" if cell_format(value).is_some() => {}
                     "align" if matches!(value, "left" | "center" | "right" | "justify") => {}
                     _ => break,
@@ -176,6 +243,24 @@ fn format_table(html: &str, output: &mut String) {
             None
         });
 
+    let widths_mm = config
+        .as_ref()
+        .map_or(&[][..], |config| config.widths_mm.as_slice());
+    let mut cell_count = 0;
+    if !widths_mm.is_empty() {
+        if let Some((_, row)) = rest.split_once("<tr>") {
+            let mut row = row.split_once("</tr>").map_or(row, |(row, _)| row);
+            while let Some(cell) = first_cell(row) {
+                cell_count += 1;
+                row = &row[cell.to..];
+            }
+        }
+    }
+    let widths_mm = if widths_mm.len() == cell_count {
+        widths_mm
+    } else {
+        &[]
+    };
     output.push_str("<table");
     if let Some(config) = &config {
         write!(
@@ -184,16 +269,11 @@ fn format_table(html: &str, output: &mut String) {
             config.borders
         )
         .unwrap();
+        write_dimension_style(output, widths_mm, config.border_width_pt);
     }
     output.push('>');
     if let Some(config) = &config {
-        if !config.widths.is_empty() {
-            output.push_str("<colgroup>");
-            for width in &config.widths {
-                write!(output, r#"<col style="width:{width}%">"#).unwrap();
-            }
-            output.push_str("</colgroup>");
-        }
+        write_columns(output, &config.widths, widths_mm);
     }
 
     let header = config.as_ref().is_none_or(|config| config.header);
@@ -205,15 +285,28 @@ fn format_table(html: &str, output: &mut String) {
             output.push_str(after_open);
             return;
         };
-        let page_break = first_cell(row).is_some_and(|cell| {
-            trailing_marker(cell.content)
-                .is_some_and(|(_, kind, value)| kind == "row-page-break" && value == "1")
-        });
-        if page_break && row_index > 0 {
-            output.push_str(r#"<tr data-table-page-break-before="true">"#);
-        } else {
-            output.push_str("<tr>");
+        let mut page_break = false;
+        let mut height_mm = None;
+        if let Some(cell) = first_cell(row) {
+            let mut content = cell.content;
+            while let Some((start, kind, value)) = trailing_marker(content) {
+                if kind == "row-page-break" && value == "1" {
+                    page_break = true;
+                }
+                if kind == "row-height-mm" {
+                    height_mm = value.parse::<f64>().ok().filter(|height| size_mm(*height));
+                }
+                content = &content[..start];
+            }
         }
+        output.push_str("<tr");
+        if page_break && row_index > 0 {
+            output.push_str(r#" data-table-page-break-before="true""#);
+        }
+        if let Some(height) = height_mm {
+            write!(output, r#" style="height:{height}mm""#).unwrap();
+        }
+        output.push('>');
         let mut column = 0;
         while let Some(cell) = first_cell(row) {
             output.push_str(&row[..cell.from]);
@@ -225,6 +318,7 @@ fn format_table(html: &str, output: &mut String) {
                 match kind {
                     "table" if table_format(value).is_some() => {}
                     "row-page-break" if column == 0 && value == "1" => {}
+                    "row-height-mm" if column == 0 && value.parse::<f64>().is_ok_and(size_mm) => {}
                     "cell" => {
                         let Some((rows, cols, covered, vertical, color)) = cell_format(value)
                         else {
@@ -283,6 +377,23 @@ mod tests {
         assert!(html.contains("width:40%"), "{html}");
         assert!(html.contains("background-color:#eeddff"), "{html}");
         assert!(!html.contains("<th"), "{html}");
+        assert!(!html.contains("infinite-editor:"), "{html}");
+    }
+
+    #[test]
+    fn pipe_metadata_carries_absolute_dimensions_after_simplification() {
+        let source = "| A<!-- infinite-editor:table=0;all;0;;25,45;1.25 --><!-- infinite-editor:row-height-mm=11 --> | B |\n| --- | --- |\n| C<!-- infinite-editor:row-height-mm=15 --><!-- infinite-editor:row-page-break=1 --> | D |";
+        let html = ParserGateway::markdown_rs().render_html(source).unwrap();
+        assert!(
+            html.contains("width:70mm;--infinite-table-border-width:1.25pt;"),
+            "{html}"
+        );
+        assert!(html.contains("<col style=\"width:45mm\">"), "{html}");
+        assert!(html.contains("<tr style=\"height:11mm\">"), "{html}");
+        assert!(
+            html.contains("<tr data-table-page-break-before=\"true\" style=\"height:15mm\">"),
+            "{html}"
+        );
         assert!(!html.contains("infinite-editor:"), "{html}");
     }
 }

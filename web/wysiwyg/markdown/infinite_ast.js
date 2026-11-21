@@ -11,7 +11,7 @@ function isHtmlLineBreak(value) {
   return /^<br\s*\/?\s*>$/iu.test(value.trim());
 }
 
-export function infiniteAstFromRemark(root, source) {
+export function infiniteAstFromRemark(root, source, grids = new Map()) {
   const sourceMap = [];
   const collectRanges = (nodes, parentPath = []) => nodes.forEach((node, index) => {
     const path = [...parentPath, index];
@@ -20,7 +20,7 @@ export function infiniteAstFromRemark(root, source) {
     if (Number.isInteger(from) && Number.isInteger(to)) {
       sourceMap.push({ path, from, to });
     }
-    if (Array.isArray(node.children)) collectRanges(node.children, path);
+    if (!grids.has(from) && Array.isArray(node.children)) collectRanges(node.children, path);
   });
   collectRanges(root.children);
 
@@ -82,6 +82,8 @@ export function infiniteAstFromRemark(root, source) {
   };
 
   const blocks = (nodes) => nodes.map((node) => {
+    const grid = ["paragraph", "table"].includes(node.type) && grids.get(node.position?.start.offset);
+    if (grid) return { kind: "opaque_block", syntax: "grid_table", source: grid.source };
     switch (node.type) {
       case "paragraph": {
         const children = inline(node.children);
