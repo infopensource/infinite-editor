@@ -126,12 +126,33 @@
 }
 
 .table-size-times { color: var(--ie-muted-text, #6b7280); }
-.table-ribbon-actions .ribbon-small,
-.table-ribbon-toggle { min-height: 28px; padding: 3px 5px; }
-.table-ribbon-alignments { grid-template-columns: repeat(4, max-content); }
-.table-ribbon-alignments .table-ribbon-icon { min-height: 28px; padding: 4px; }
-.table-ribbon-icon svg { width: 17px; height: 17px; color: var(--ie-accent, #3978ad); }
-.table-ribbon-vertical { grid-column: 1 / -1; }
+.table-ribbon .ribbon-group { padding-inline: 10px; }
+.table-ribbon .table-insert-group { padding-inline: 8px 10px; }
+.table-ribbon .ribbon-small {
+    min-height: 28px;
+    padding: 3px 5px;
+    gap: 5px;
+    font-weight: 500;
+    color: var(--ie-chrome-text, #334155);
+}
+.table-ribbon .ribbon-small:focus-visible {
+    outline: 2px solid var(--ie-accent, #3978ad);
+    outline-offset: -1px;
+}
+.table-ribbon .ribbon-small[aria-expanded="true"] {
+    background: var(--ie-accent-background, #eee7f4);
+    color: var(--ie-accent-text, #1e40af);
+}
+.table-ribbon .group-actions { gap: 3px 5px; }
+.table-ribbon-actions { grid-template-columns: repeat(2, max-content); }
+.table-ribbon-alignments { grid-template-columns: 1fr; }
+.table-ribbon-align-buttons { display: flex; gap: 1px; }
+.table-ribbon .table-ribbon-icon { justify-content: center; padding-inline: 4px; }
+.table-ribbon-icon svg, .table-ribbon-symbol svg {
+    display: block; width: 17px; height: 17px; color: var(--ie-accent, #3978ad);
+}
+.table-ribbon-symbol { flex: 0 0 auto; }
+.table-ribbon-caret { color: var(--ie-muted-text, #6b7280); font-size: 10px; }
 .table-ribbon-select, .table-ribbon-fill input {
     min-height: 28px;
     border: 1px solid var(--ie-panel-border, #d1d5db);
@@ -141,8 +162,11 @@
     font: inherit;
     font-size: 12px;
 }
-.table-ribbon-fill { display: flex; align-items: center; gap: 4px; }
-.table-ribbon-fill input { width: 28px; padding: 2px; }
+.table-ribbon-select { padding: 2px 4px; min-width: 0; }
+.table-ribbon-fill { display: flex; align-items: center; justify-content: space-between; gap: 3px; }
+.table-ribbon-fill input { width: 29px; padding: 3px; cursor: pointer; }
+.table-ribbon-fill input::-webkit-color-swatch-wrapper { padding: 0; }
+.table-ribbon-fill input::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .ribbon-panel [data-table-ribbon-command]:disabled,
 .ribbon-panel [data-table-ribbon-field]:disabled { opacity: .45; cursor: default; }
 

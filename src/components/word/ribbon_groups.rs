@@ -27,7 +27,7 @@ pub fn RibbonPanel(
     use_effect(|| { let _ = document::eval(include_str!("../../../web/toolbar_clipboard.js")); });
 
     rsx! {
-        section { class: "ribbon-panel",
+        section { class: if active_tab == RibbonTab::Table { "ribbon-panel table-ribbon" } else { "ribbon-panel" },
             match active_tab {
                 RibbonTab::File => rsx! {},
                 RibbonTab::Home => rsx! {
@@ -254,54 +254,48 @@ fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
         TableCommandGroup {
             title: "行与列",
             actions: vec![
-                ("上方插入行", "row-before", "↑"),
-                ("下方插入行", "row-after", "↓"),
-                ("左侧插入列", "col-before", "←"),
-                ("右侧插入列", "col-after", "→"),
+                ("上方插入行", "row-before"),
+                ("下方插入行", "row-after"),
+                ("左侧插入列", "col-before"),
+                ("右侧插入列", "col-after"),
             ],
             on_action,
         }
         TableCommandGroup {
-            title: "结构与列宽",
+            title: "单元格",
             actions: vec![
-                ("选中整表", "select-all", "▦"),
-                ("平均列宽", "distribute", "↔"),
-                ("合并单元格", "merge", "⊞"),
-                ("拆分单元格", "split", "⊟"),
+                ("合并单元格", "merge"),
+                ("拆分单元格", "split"),
+                ("选中整表", "select-all"),
+                ("删除", "delete-menu"),
             ],
             on_action,
         }
         TableCommandGroup {
-            title: "清除与删除",
+            title: "布局",
             actions: vec![
-                ("清空内容", "clear", "⌫"),
-                ("删除表格", "delete-table", "×"),
-                ("删除所选行", "delete-rows", "−"),
-                ("删除所选列", "delete-cols", "−"),
+                ("表格尺寸…", "layout"),
+                ("平均列宽", "distribute"),
+                ("行前分页", "page-break"),
             ],
             on_action,
         }
-        TableCommandGroup {
-            title: "分页",
-            actions: vec![("行前分页", "page-break", "↥")],
-            toggle: true,
-            on_action,
-        }
-        div { class: "ribbon-group", role: "group", aria_label: "单元格对齐",
+        div { class: "ribbon-group", role: "group", aria_label: "对齐",
             div { class: "group-actions table-ribbon-alignments",
-                for (label, side) in [("左对齐", "left"), ("居中", "center"), ("右对齐", "right"), ("两端对齐", "justify")] {
-                    button {
-                        class: "ribbon-small table-ribbon-icon", r#type: "button",
-                        disabled: true,
-                        title: label, aria_label: label, aria_pressed: "false",
-                        "data-table-ribbon-command": "table_edit:align:{side}",
-                        onmousedown: move |event| event.prevent_default(),
-                        onclick: move |_| on_action.call(format!("table_edit:align:{side}")),
-                        {command_icon(&format!("align_{side}"))}
+                div { class: "table-ribbon-align-buttons", role: "group", aria_label: "水平对齐",
+                    for (label, side) in [("左对齐", "left"), ("居中", "center"), ("右对齐", "right"), ("两端对齐", "justify")] {
+                        button {
+                            class: "ribbon-small table-ribbon-icon", r#type: "button", disabled: true,
+                            title: label, aria_label: label, aria_pressed: "false",
+                            "data-table-ribbon-command": "table_edit:align:{side}",
+                            onmousedown: move |event| event.prevent_default(),
+                            onclick: move |_| on_action.call(format!("table_edit:align:{side}")),
+                            {command_icon(&format!("align_{side}"))}
+                        }
                     }
                 }
                 select {
-                    class: "table-ribbon-select table-ribbon-vertical", aria_label: "垂直对齐",
+                    class: "table-ribbon-select", aria_label: "垂直对齐",
                     disabled: true, "data-table-ribbon-field": "valign",
                     onchange: move |event| on_action.call(format!("table_edit:valign:{}", event.value())),
                     option { value: "", disabled: true, "垂直对齐" }
@@ -310,20 +304,12 @@ fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
                     option { value: "bottom", "底部对齐" }
                 }
             }
-            div { class: "group-title", "单元格对齐" }
+            div { class: "group-title", "对齐" }
         }
-        div { class: "ribbon-group", role: "group", aria_label: "表格样式",
+        div { class: "ribbon-group", role: "group", aria_label: "样式",
             div { class: "group-actions table-ribbon-styles",
-                for (label, action) in [("首行为表头", "header"), ("隔行底色", "banded")] {
-                    button {
-                        class: "ribbon-small table-ribbon-toggle", r#type: "button",
-                        disabled: true, aria_pressed: "false",
-                        "data-table-ribbon-command": "table_edit:{action}",
-                        onmousedown: move |event| event.prevent_default(),
-                        onclick: move |_| on_action.call(format!("table_edit:{action}")),
-                        "{label}"
-                    }
-                }
+                TableRibbonButton { label: "表头", action: "header", on_action }
+                TableRibbonButton { label: "隔行底色", action: "banded", on_action }
                 select {
                     class: "table-ribbon-select", aria_label: "表格边框",
                     disabled: true, "data-table-ribbon-field": "borders",
@@ -338,16 +324,10 @@ fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
                         disabled: true, "data-table-ribbon-field": "fill",
                         onchange: move |event| on_action.call(format!("table_edit:fill:{}", event.value())),
                     }
-                    button {
-                        class: "ribbon-small table-ribbon-toggle", r#type: "button",
-                        disabled: true, "data-table-ribbon-command": "table_edit:fill:none",
-                        onmousedown: move |event| event.prevent_default(),
-                        onclick: move |_| on_action.call("table_edit:fill:none".into()),
-                        "清除底色"
-                    }
+                    TableRibbonButton { label: "清除底色", action: "fill:none", icon_only: true, on_action }
                 }
             }
-            div { class: "group-title", "表格样式" }
+            div { class: "group-title", "样式" }
         }
     }
 }
@@ -355,28 +335,70 @@ fn TableEditingGroups(on_action: EventHandler<String>) -> Element {
 #[component]
 fn TableCommandGroup(
     title: &'static str,
-    actions: Vec<(&'static str, &'static str, &'static str)>,
-    #[props(default)] toggle: bool,
+    actions: Vec<(&'static str, &'static str)>,
     on_action: EventHandler<String>,
 ) -> Element {
     rsx! {
         div { class: "ribbon-group", role: "group", aria_label: title,
             div { class: "group-actions table-ribbon-actions",
-                for (label, action, icon) in actions {
-                    button {
-                        class: "ribbon-small", r#type: "button",
-                        disabled: true, title: label, aria_pressed: toggle.then_some("false"),
-                        "data-table-ribbon-command": "table_edit:{action}",
-                        onmousedown: move |event| event.prevent_default(),
-                        onclick: move |_| on_action.call(format!("table_edit:{action}")),
-                        span { class: "ribbon-command-icon", aria_hidden: "true", "{icon}" }
-                        "{label}"
-                    }
+                for (label, action) in actions {
+                    TableRibbonButton { label, action, on_action }
                 }
             }
             div { class: "group-title", "{title}" }
         }
     }
+}
+
+#[component]
+fn TableRibbonButton(
+    label: &'static str,
+    action: &'static str,
+    #[props(default)] icon_only: bool,
+    on_action: EventHandler<String>,
+) -> Element {
+    let toggle = matches!(action, "page-break" | "header" | "banded");
+    let menu = action == "delete-menu";
+    rsx! {
+        button {
+            class: if icon_only { "ribbon-small table-ribbon-icon" } else { "ribbon-small table-ribbon-action" },
+            r#type: "button",
+            disabled: true, title: label, aria_label: label,
+            aria_pressed: toggle.then_some("false"),
+            aria_haspopup: if menu { Some("menu") } else { (action == "layout").then_some("dialog") },
+            aria_expanded: menu.then_some("false"),
+            "data-table-ribbon-command": "table_edit:{action}",
+            onmousedown: move |event| event.prevent_default(),
+            onclick: move |_| on_action.call(format!("table_edit:{action}")),
+            span { class: "table-ribbon-symbol", aria_hidden: "true", {table_action_icon(action)} }
+            if !icon_only { "{label}" }
+            if menu {
+                span { class: "table-ribbon-caret", aria_hidden: "true", "▾" }
+            }
+        }
+    }
+}
+
+fn table_action_icon(action: &str) -> Element {
+    let path = match action {
+        "row-before" => "M2.5 8h13v7h-13zM2.5 11.5h13M7 8v7M11 8v7M9 2v4M7 4h4",
+        "row-after" => "M2.5 2h13v7h-13zM2.5 5.5h13M7 2v7M11 2v7M9 11v4M7 13h4",
+        "col-before" => "M8 2.5h7v13H8zM11.5 2.5v13M8 7h7M8 11h7M2 9h4M4 7v4",
+        "col-after" => "M2 2.5h7v13H2zM5.5 2.5v13M2 7h7M2 11h7M11 9h4M13 7v4",
+        "merge" => "M2 3h14v12H2zM2 11h14M9 11v4M5 7h8m-6-2 2 2-2 2m4-4-2 2 2 2",
+        "split" => "M2 3h14v12H2zM2 11h14M9 11v4M5 7h8m-6-2-2 2 2 2m4-4 2 2-2 2",
+        "select-all" => "M3 3h12v12H3zM3 7h12M3 11h12M7 3v12M11 3v12",
+        "delete-menu" => "M3 5h12m-7-3h2m-5 3v10h8V5M8 8v4m2-4v4",
+        "layout" => "M2 5h14v8H2zM5 5v3m3-3v2m3-2v3m3-3v2",
+        "distribute" => "M3 3v12m6-12v12m6-12v12M5 9h8m-6-2-2 2 2 2m4-4 2 2-2 2",
+        "page-break" => "M4 6V2h10v4M4 12v4h10v-4M2 9h3m2 0h4m2 0h3",
+        "header" => "M2 3h14v12H2zM2 7h14M2 11h14M7 7v8m4-8v8M5 5h8",
+        "banded" => "M2 3h14v12H2zM2 7h14M2 11h14M5 9h8",
+        _ => "m4 11 6-7 4 4-5 6H7zM9 14h7",
+    };
+    rsx! { svg { view_box: "0 0 18 18", fill: "none", stroke: "currentColor", stroke_width: "1.3", stroke_linecap: "round", stroke_linejoin: "round",
+        path { d: path }
+    } }
 }
 
 #[component]

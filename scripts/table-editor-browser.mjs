@@ -104,6 +104,49 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   checks.push('noncontiguous selection alignment; real column dragging; optional header; source preview retains layout');
   checks.push('Table ribbon tracks selection and mode; merge, split, alignment, borders and fill execute from controls');
 
+  await click(cell(1, 0), 0, 'right');
+  const menu = '.infinite-table-menu:not([hidden])';
+  await until(`document.querySelectorAll('${menu} [role="group"]').length === 3`, 'Context menu groups are missing');
+  const menuImage = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(output, 'table-menu.png'), Buffer.from(menuImage.data, 'base64'));
+  await key('ArrowDown', 'ArrowDown', 0, 40);
+  assert.equal(await evaluate('document.activeElement.dataset.tableCommand'), 'row-after');
+  await key('Escape', 'Escape', 0, 27);
+  await until(`!document.querySelector('${menu}')`, 'Context menu did not close on Escape');
+
+  const previousDimensions = await evaluate('window.InfiniteMarkdownEditor.getValue()');
+  await click(cell(1, 0), 0, 'right');
+  await click(menu + ' [data-table-command="layout"]');
+  const dialog = '.infinite-table-layout-dialog[open]';
+  await until(`!!document.querySelector('${dialog}')`, 'Table dimensions dialog did not open');
+  assert.equal(await evaluate(`document.activeElement.dataset.tableLayoutField`), 'rowHeightMm');
+  await evaluate(`document.querySelector('[data-table-layout-field="rowHeightMm"]').value = '19'`);
+  await click(dialog + ' [value="cancel"]');
+  await until(`!document.querySelector('${dialog}')`, 'Cancel did not close the dimensions dialog');
+  assert.equal(await evaluate('window.InfiniteMarkdownEditor.getValue()'), previousDimensions);
+  await click(ribbon('layout'));
+  await until(`!!document.querySelector('${dialog}')`, 'Table dimensions dialog did not reopen');
+  const layoutImage = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(output, 'table-dimensions.png'), Buffer.from(layoutImage.data, 'base64'));
+  await evaluate(`(() => {
+    const fields = { rowHeightMm: '13', columnWidthMm: '42', borderWidthPt: '1.25' };
+    for (const [name, value] of Object.entries(fields)) {
+      const field = document.querySelector('[data-table-layout-field="' + name + '"]');
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  })()`);
+  await click(dialog + ' [value="apply"]');
+  await until(`(() => {
+    const grid = document.querySelector(${JSON.stringify(table)});
+    return grid?.rows[1]?.style.height === '13mm' && grid.querySelector('col')?.style.width === '42mm'
+      && grid.style.getPropertyValue('--infinite-table-border-width') === '1.25pt';
+  })()`, 'Table dimensions did not apply to the correct row, column and table');
+  assert.match(await evaluate('window.InfiniteMarkdownEditor.getValue()'), /"widthsMm":\[42,/);
+  await key('z', 'KeyZ', 2, 90);
+  await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(previousDimensions)}`, 'One undo did not restore all three dimensions');
+  checks.push('grouped keyboard-accessible context menu and a single undoable dimensions dialog');
+
   await click(cell(1, 0)); await until(`!!document.querySelector('.infinite-table-tools:not([hidden]) [data-table-select]')`, 'Whole-table handle missing');
   await click('.infinite-table-tools [data-table-select]');
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 12);
@@ -126,7 +169,9 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(cell(1, 0));
   await click(ribbon('row-after'));
   await until(`document.querySelector(${JSON.stringify(table)}).rows.length===5`, 'Table ribbon insertion failed');
-  await click(ribbon('delete-rows'));
+  await click(ribbon('delete-menu'));
+  await until(`document.querySelector(${JSON.stringify(ribbon('delete-menu'))}).getAttribute('aria-expanded') === 'true'`, 'Delete menu did not open');
+  await click('.infinite-table-menu[data-kind="delete"] [data-table-command="delete-rows"]');
   await until(`document.querySelector(${JSON.stringify(table)}).rows.length===4`, 'Table ribbon did not delete the inserted row');
   await click('[data-table-picker]');
   await until(`!!document.querySelector('.infinite-table-picker')`, 'Table tab did not open the grid');

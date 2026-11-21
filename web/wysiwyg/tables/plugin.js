@@ -2,9 +2,10 @@ import { Plugin } from 'prosemirror-state';
 import { DOMSerializer, Fragment, Slice } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable, cellCaret } from './state.js';
-import { canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable, tablePageBreakRow } from './commands.js';
+import { applyTableDimensions, canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable, tablePageBreakRow } from './commands.js';
 import { resizeColumns } from './model.js';
 import { readHtmlTable } from './html.js';
+import { openTableLayoutDialog, populateTableMenu } from './menu.js';
 
 const tools = new WeakMap();
 export const tableToolsFor = view => tools.get(view);
@@ -31,26 +32,32 @@ class TableTools {
     const on = (target, type, callback, options) => { target.addEventListener(type, callback, options); this.listen.push(() => target.removeEventListener(type, callback, options)); };
     on(this.document, 'pointerdown', event => {
       const own = this.overlay.contains(event.target) || this.menu.contains(event.target);
-      if (view.dom.contains(event.target)) { this.engaged = !!event.target.closest('table'); this.menu.hidden = true; }
-      else if (!own && !event.target.closest('.ribbon-panel, .tabs-row')) { this.engaged = false; this.menu.hidden = true; }
+      if (!own && !this.menuTrigger?.contains(event.target)) this.closeMenu();
+      if (view.dom.contains(event.target)) this.engaged = !!event.target.closest('table');
+      else if (!own && !event.target.closest('.ribbon-panel, .tabs-row')) this.engaged = false;
       this.schedule();
     }, true);
     on(this.document, 'focusin', event => {
       if (view.dom.contains(event.target)) this.engaged = !!selectedTable(view.state);
-      else if (!this.menu.contains(event.target) && !this.overlay.contains(event.target) && !event.target.closest('.ribbon-panel')) { this.engaged = false; this.menu.hidden = true; }
+      else if (!this.menu.contains(event.target) && !this.overlay.contains(event.target) && !event.target.closest('.ribbon-panel')) { this.engaged = false; this.closeMenu(); }
       this.schedule();
     });
     on(view.dom, 'focusout', () => this.window.queueMicrotask(() => {
-      if (!view.hasFocus() && !this.menu.contains(this.document.activeElement) && !this.document.activeElement?.closest('.ribbon-panel')) { this.engaged = false; this.menu.hidden = true; }
+      if (!view.hasFocus() && !this.menu.contains(this.document.activeElement) && !this.document.activeElement?.closest('.ribbon-panel')) { this.engaged = false; this.closeMenu(); }
       this.schedule();
     }));
-    on(this.window, 'blur', () => { this.cancelGesture(); this.engaged = false; this.menu.hidden = true; this.schedule(); });
+    on(this.window, 'blur', () => { this.cancelGesture(); this.engaged = false; this.closeMenu(); this.schedule(); });
     on(this.window, 'scroll', () => this.schedule(), true);
     on(this.window, 'resize', () => this.schedule());
     on(this.document, 'pointermove', event => this.pointerMove(event));
     on(this.document, 'pointerup', () => this.finishGesture());
     on(this.document, 'pointercancel', () => this.cancelGesture());
-    on(this.document, 'keydown', event => { if (event.key === 'Escape') { this.cancelGesture(); this.menu.hidden = true; this.schedule(); } });
+    on(this.document, 'keydown', event => {
+      if (event.key !== 'Escape') return;
+      this.cancelGesture();
+      if (!this.menu.hidden) { event.preventDefault(); this.closeMenu(true); }
+      this.schedule();
+    });
     on(this.overlay, 'pointerdown', event => this.toolDown(event));
     on(this.overlay, 'click', event => { if (event.detail === 0) this.activate(event.target.closest('button')); });
     on(this.overlay, 'keydown', event => {
@@ -59,11 +66,31 @@ class TableTools {
     });
     on(this.menu, 'pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
     on(this.menu, 'click', event => {
-      const button = event.target.closest('[data-table-command]'); if (!button || button.disabled) return;
-      this.run(button.dataset.tableCommand, button.dataset.value === 'null' ? null : button.dataset.value || undefined); this.menu.hidden = true;
+      const button = event.target.closest('[data-table-command]');
+      if (!button || button.disabled) return;
+      const action = button.dataset.tableCommand;
+      if (action === 'delete-menu') {
+        const bounds = this.menu.getBoundingClientRect();
+        this.showMenu('delete', bounds.left, bounds.top);
+      } else if (action === 'layout') {
+        this.openLayout();
+      } else {
+        this.closeMenu();
+        this.run(action);
+      }
     });
-    on(this.menu, 'change', event => {
-      if (event.target.matches('[data-table-fill]')) this.run('fill', event.target.value);
+    on(this.menu, 'keydown', event => {
+      if (event.key === 'Tab') {
+        this.closeMenu(true);
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const items = [...this.menu.querySelectorAll('button:not(:disabled)')];
+      const index = items.indexOf(this.document.activeElement);
+      const step = event.key === 'ArrowUp' ? -1 : 1;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + step + items.length) % items.length;
+      event.preventDefault();
+      items[next]?.focus();
     });
     if (this.window.ResizeObserver) { this.resizeObserver = new this.window.ResizeObserver(() => this.schedule()); this.resizeObserver.observe(view.dom); }
     this.observer = new this.window.MutationObserver(() => this.schedule()); this.observer.observe(view.dom, { childList: true, subtree: true });
@@ -83,6 +110,7 @@ class TableTools {
   schedule() { if (!this.disposed && !this.frame) this.frame = this.window.requestAnimationFrame(() => { this.frame = 0; this.render(); }); }
   update(previous) {
     if (previous.doc !== this.view.state.doc || !previous.selection.eq(this.view.state.selection)) {
+      if (!this.menu.hidden) this.closeMenu();
       if (this.view.hasFocus()) this.engaged = !!selectedTable(this.view.state);
       this.updateRibbon(this.view.state);
     }
@@ -103,6 +131,7 @@ class TableTools {
     for (const button of buttons) {
       const { action, value } = parseTableRibbonCommand(button.dataset.tableRibbonCommand);
       button.disabled = !canEditTable(context, action);
+      if (button === this.menuTrigger && button.disabled) this.closeMenu();
       if (!button.hasAttribute('aria-pressed')) continue;
       const pressed = !button.disabled && (action === 'align' ? align === value
         : action === 'page-break' ? context.model.pageBreaks[tablePageBreakRow(context)] : context.model[action]);
@@ -121,11 +150,8 @@ class TableTools {
     const { view } = this, context = selectedTable(view.state);
     const editing = this.engaged && view.editable && context && (view.hasFocus() || this.menu.contains(this.document.activeElement) || this.document.activeElement?.closest('.ribbon-panel') || this.gesture);
     this.overlay.hidden = !editing;
-    if (!editing) { this.menu.hidden = true; this.overlay.replaceChildren(); return; }
-    const theme = this.window.getComputedStyle(view.dom);
-    for (const name of ['--ie-accent', '--ie-accent-background', '--ie-panel-background', '--ie-panel-border', '--ie-chrome-text']) {
-      const value = theme.getPropertyValue(name); if (value) { this.overlay.style.setProperty(name, value); this.menu.style.setProperty(name, value); }
-    }
+    if (!editing) { this.closeMenu(); this.overlay.replaceChildren(); return; }
+    this.copyTheme(this.overlay);
     const table = view.nodeDOM(context.pos); if (!(table instanceof this.window.HTMLElement)) return;
     const bounds = table.getBoundingClientRect(), surface = view.dom.closest('.editor-surface')?.getBoundingClientRect() || { top: 0, left: 0, right: this.window.innerWidth, bottom: this.window.innerHeight };
     const fragment = this.document.createDocumentFragment();
@@ -181,7 +207,7 @@ class TableTools {
   }
   toolDown(event) {
     const button = event.target.closest('button'); if (!button || event.button !== 0) return;
-    event.preventDefault(); this.menu.hidden = true; this.engaged = true;
+    event.preventDefault(); this.closeMenu(); this.engaged = true;
     const context = selectedTable(this.view.state); if (!context) return;
     if (button.dataset.resize !== undefined) {
       this.gesture = { kind: 'resize', doc: this.view.state.doc, pos: context.pos, model: context.model, boundary: +button.dataset.resize, x: event.clientX, width: this.view.nodeDOM(context.pos).getBoundingClientRect().width, delta: 0 };
@@ -207,8 +233,9 @@ class TableTools {
       if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 7) this.cancelGesture();
     } else if (gesture.kind === 'resize') {
       gesture.delta = (event.clientX - gesture.x) / gesture.width * 100;
-      const model = { ...gesture.model, widths: [...gesture.model.widths] }; resizeColumns(model, gesture.boundary, gesture.delta);
-      const table = this.view.nodeDOM(gesture.pos); table?.querySelectorAll(':scope > colgroup > col').forEach((column, c) => { column.style.width = `${model.widths[c]}%`; });
+      const model = { ...gesture.model, widths: [...gesture.model.widths], widthsMm: [...gesture.model.widthsMm] };
+      resizeColumns(model, gesture.boundary, gesture.delta);
+      this.paintColumnWidths(this.view.nodeDOM(gesture.pos), model);
     } else if (gesture.kind === 'move') {
       Object.assign(this.ghost.style, { left: `${event.clientX + 12}px`, top: `${event.clientY - 30}px` });
       const rect = this.view.dom.getBoundingClientRect();
@@ -232,37 +259,91 @@ class TableTools {
     this.ghost?.remove(); this.marker?.remove(); this.ghost = this.marker = null;
     const table = this.view.nodeDOM(gesture.pos); table?.classList.remove('infinite-table-moving');
     if (gesture.kind === 'resize') {
-      table?.querySelectorAll(':scope > colgroup > col').forEach((column, c) => { column.style.width = `${gesture.model.widths[c]}%`; });
+      this.paintColumnWidths(table, gesture.model);
       if (!cancel && gesture.delta && this.view.state.doc === gesture.doc) this.run('resize', { boundary: gesture.boundary, delta: gesture.delta });
     } else if (!cancel && gesture.kind === 'move' && gesture.to !== null && this.view.state.doc === gesture.doc) moveTable(this.view.state, transaction => this.view.dispatch(transaction), gesture.pos, gesture.to);
     this.schedule();
   }
   cancelGesture() { this.finishGesture(true); }
+  paintColumnWidths(table, model) {
+    const { widths, widthsMm } = model;
+    table?.querySelectorAll(':scope > colgroup > col').forEach((column, c) => {
+      column.style.width = widthsMm.length ? `${widthsMm[c]}mm` : `${widths[c]}%`;
+    });
+  }
+  copyTheme(target) {
+    const theme = this.window.getComputedStyle(this.view.dom);
+    for (const name of ['--ie-accent', '--ie-accent-background', '--ie-accent-text', '--ie-panel-background', '--ie-panel-border', '--ie-chrome-text', '--ie-muted-text', '--ie-chrome-hover']) {
+      const value = theme.getPropertyValue(name);
+      if (value) target.style.setProperty(name, value);
+    }
+  }
+  closeMenu(restoreFocus = false) {
+    const trigger = this.menuTrigger;
+    trigger?.setAttribute('aria-expanded', 'false');
+    this.menuTrigger = null;
+    this.menu.hidden = true;
+    if (restoreFocus) {
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
+      else this.view.focus();
+    }
+  }
+  showMenu(kind, x, y, trigger = null) {
+    const context = tableRibbonContext(this.view.state);
+    if (!context || !this.view.editable) return false;
+    this.closeMenu();
+    this.engaged = true;
+    this.menuTrigger = trigger;
+    trigger?.setAttribute('aria-expanded', 'true');
+    populateTableMenu(this.menu, context, kind);
+    this.copyTheme(this.menu);
+    this.menu.hidden = false;
+    this.menu.style.left = `${Math.max(8, Math.min(x, this.window.innerWidth - this.menu.offsetWidth - 8))}px`;
+    this.menu.style.top = `${Math.max(8, Math.min(y, this.window.innerHeight - this.menu.offsetHeight - 8))}px`;
+    this.menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    this.schedule();
+    return true;
+  }
+  openDeleteMenu() {
+    const trigger = this.ribbonRoot?.querySelector('[data-table-ribbon-command="table_edit:delete-menu"]');
+    if (!trigger || trigger.disabled) return false;
+    if (this.menuTrigger === trigger) { this.closeMenu(true); return true; }
+    const bounds = trigger.getBoundingClientRect();
+    return this.showMenu('delete', bounds.left, bounds.bottom + 5, trigger);
+  }
+  openLayout() {
+    const { view } = this;
+    const { doc } = view.state;
+    const context = tableRibbonContext(view.state);
+    if (!context || this.layoutDialog || !view.editable) return false;
+    const table = view.nodeDOM(context.pos);
+    if (!table) return false;
+    const measuredWidthMm = parseFloat(this.window.getComputedStyle(table).width) * 25.4 / 96;
+    this.closeMenu();
+    this.layoutDialog = openTableLayoutDialog(this.document, context, {
+      apply: changes => {
+        if (this.disposed || view.state.doc !== doc) return;
+        applyTableDimensions(view.state, transaction => view.dispatch(transaction), context, { ...changes, measuredWidthMm });
+      },
+      onClose: () => {
+        this.layoutDialog = null;
+        if (!this.disposed) view.focus();
+      },
+    });
+    this.copyTheme(this.layoutDialog);
+    return true;
+  }
   contextMenu(event, target) {
     event.preventDefault(); this.engaged = true;
     const selected = selectedTable(this.view.state);
     if (!selected || selected.pos !== target.model.pos || !selected.cells.some(item => item.pos === target.item.pos)) setCellSelection(this.view, target.model, [target.item]);
-    const entry = (name, label, value, disabled = false) => {
-      const button = this.document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'menuitem'); button.dataset.tableCommand = name;
-      if (value !== undefined) button.dataset.value = String(value); button.disabled = disabled; button.textContent = label; return button;
-    };
-    const { state } = this.view;
-    const pageBreakRow = tablePageBreakRow(selectedTable(state));
-    this.menu.replaceChildren(
-      entry('row-before', '在上方插入一行'), entry('row-after', '在下方插入一行'), entry('col-before', '在左侧插入一列'), entry('col-after', '在右侧插入一列'),
-      entry('page-break', target.model.pageBreaks[pageBreakRow] ? '取消行前分页' : '在本行前分页', undefined, pageBreakRow === null),
-      entry('merge', '合并所选单元格', undefined, !tableCommand('merge')(state)), entry('split', '拆分为单格', undefined, !tableCommand('split')(state)), entry('distribute', '平均分布列宽'),
-      entry('header', `${target.model.header ? '✓ ' : ''}首行为表头`), entry('banded', `${target.model.banded ? '✓ ' : ''}隔行底色`), entry('borders', '所有边框', 'all'), entry('borders', '仅外边框', 'outer'), entry('borders', '无边框', 'none'),
-      entry('valign', '垂直居中', 'middle'), entry('valign', '顶部对齐', 'top'), entry('valign', '底部对齐', 'bottom'),
-    );
-    const label = this.document.createElement('label'); label.textContent = '单元格底色'; const fill = this.document.createElement('input'); fill.type = 'color'; fill.value = selectedTable(state)?.cells[0]?.fill || '#ffffff'; fill.dataset.tableFill = ''; label.append(fill);
-    this.menu.append(label, entry('fill', '清除底色', 'null'), entry('clear', '清空所选内容'), entry('delete-rows', '删除所选行'), entry('delete-cols', '删除所选列'), entry('delete-table', '删除整张表格'));
-    this.menu.hidden = false;
-    Object.assign(this.menu.style, { left: `${Math.max(8, Math.min(event.clientX, this.window.innerWidth - this.menu.offsetWidth - 8))}px`, top: `${Math.max(8, Math.min(event.clientY, this.window.innerHeight - this.menu.offsetHeight - 8))}px` });
-    this.schedule();
+    const bounds = this.view.nodeDOM(target.item.pos)?.getBoundingClientRect();
+    this.showMenu('context', event.clientX || bounds?.left || 0, event.clientY || bounds?.bottom || 0);
   }
   destroy() {
     this.cancelGesture(); this.disposed = true;
+    this.closeMenu();
+    this.layoutDialog?.close();
     this.ribbonObserver?.disconnect();
     this.updateRibbon(null);
     if (this.frame) this.window.cancelAnimationFrame(this.frame);

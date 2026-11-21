@@ -3,10 +3,12 @@ import { Selection } from 'prosemirror-state';
 import { closeHistory } from 'prosemirror-history';
 import { insertRows, insertColumns, deleteRows, deleteColumns, mergeCells, splitCells, resizeColumns } from './model.js';
 import { TableSelection, selectedTable, readTable, writeTable, completeRectangle, cellCaret } from './state.js';
+import { sizeMm, sizePt } from './format.js';
 
 const ribbonButtons = new Set([
   'row-before', 'row-after', 'col-before', 'col-after', 'delete-rows', 'delete-cols',
   'merge', 'split', 'clear', 'delete-table', 'select-all', 'distribute', 'header', 'banded', 'page-break',
+  'layout', 'delete-menu',
 ]);
 const horizontalAlignments = ['left', 'center', 'right', 'justify'];
 const verticalAlignments = ['top', 'middle', 'bottom'];
@@ -64,6 +66,50 @@ export function tableRibbonCommand(name) {
     && tableCommand(command.action, command.value)(state, dispatch);
 }
 
+export function selectedTableAxes(cells) {
+  const indices = (start, span) => [...new Set(cells.flatMap(cell =>
+    Array.from({ length: cell[span] }, (_, offset) => cell[start] + offset)))].sort((left, right) => left - right);
+  return { rowIds: indices('r', 'rs'), colIds: indices('c', 'cs') };
+}
+
+export function applyTableDimensions(state, dispatch, context, changes) {
+  if (!context?.cells.length) return false;
+  const { model, cells, pos, node } = context;
+  const { rowIds, colIds } = selectedTableAxes(cells);
+  const { rowHeightMm, columnWidthMm, borderWidthPt, measuredWidthMm } = changes;
+  if (rowHeightMm != null && !sizeMm(rowHeightMm) || columnWidthMm != null && !sizeMm(columnWidthMm)
+    || borderWidthPt != null && !sizePt(borderWidthPt)) return false;
+
+  const transaction = closeHistory(state.tr).setMeta('infinite-structural-command', true);
+  if (rowHeightMm !== undefined) {
+    for (const row of rowIds) {
+      if (model.rowHeightsMm[row] !== rowHeightMm) {
+        transaction.setNodeAttribute(model.rowPositions[row], 'heightMm', rowHeightMm);
+      }
+    }
+  }
+  if (columnWidthMm === null && model.widthsMm.length) {
+    transaction.setNodeAttribute(pos, 'widthsMm', []);
+    transaction.setNodeAttribute(pos, 'widths', model.widths);
+  } else if (columnWidthMm !== undefined && columnWidthMm !== null) {
+    if (!model.widthsMm.length && !(measuredWidthMm > 0 && Number.isFinite(measuredWidthMm))) return false;
+    const widths = model.widthsMm.length ? model.widthsMm
+      : model.widths.map(percent => Math.round(measuredWidthMm * percent) / 100);
+    const updated = [...widths];
+    for (const column of colIds) updated[column] = columnWidthMm;
+    if (!updated.every(sizeMm)) return false;
+    if (updated.some((width, column) => width !== node.attrs.widthsMm[column])) {
+      transaction.setNodeAttribute(pos, 'widthsMm', updated);
+    }
+  }
+  if (borderWidthPt !== undefined && model.borderWidthPt !== borderWidthPt) {
+    transaction.setNodeAttribute(pos, 'borderWidthPt', borderWidthPt);
+  }
+  if (!transaction.docChanged) return false;
+  dispatch(transaction);
+  return true;
+}
+
 export function tableCommand(name, value) {
   return (state, dispatch) => {
     const context = selectedTable(state);
@@ -94,8 +140,7 @@ export function tableCommand(name, value) {
       if (transaction.docChanged) dispatch(transaction.scrollIntoView());
       return transaction.docChanged;
     }
-    const rowIds = [...new Set(cells.flatMap(item => Array.from({ length: item.rs }, (_, index) => item.r + index)))].sort((a, b) => a - b);
-    const colIds = [...new Set(cells.flatMap(item => Array.from({ length: item.cs }, (_, index) => item.c + index)))].sort((a, b) => a - b);
+    const { rowIds, colIds } = selectedTableAxes(cells);
     const transaction = closeHistory(state.tr).setMeta('infinite-structural-command', true).setMeta('uiEvent', 'table');
     let focus = { r: cells[0].r, c: cells[0].c }, selectionCells = null, remove = name === 'delete-table';
     if (name === 'row-before' || name === 'row-after') {

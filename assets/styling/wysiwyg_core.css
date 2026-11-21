@@ -203,16 +203,110 @@
 }
 .infinite-pm-host .infinite-table-borders-none td, .infinite-pm-host .infinite-table-borders-none th { border-color: transparent; }
 .infinite-pm-host .infinite-table-banded tr:nth-child(even) td:not([style*="background-color"]) { background-color: #f5f3f8; }
-.infinite-table-menu { position: fixed; z-index: 1001; width: 215px; max-height: min(620px, 85vh); overflow: auto; padding: 5px; border: 1px solid var(--ie-panel-border, #d7cce2); border-radius: 6px; box-shadow: 0 7px 24px #24202d30; background: var(--ie-panel-background, #fff); color: var(--ie-chrome-text, #334155); font: 12px system-ui, sans-serif; }
-.infinite-table-menu button { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 3px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
-.infinite-table-menu button:hover { background: var(--ie-accent-background, #eee7f4); }
-.infinite-table-menu button:disabled { opacity: .4; cursor: default; }
-.infinite-table-menu label { display: flex; align-items: center; justify-content: space-between; padding: 6px 9px; }
-.infinite-table-menu input[type="color"] { width: 32px; height: 25px; padding: 1px; border: 1px solid #ccc; }
+.infinite-table-menu {
+    position: fixed;
+    z-index: 1001;
+    box-sizing: border-box;
+    width: min(252px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    overflow: auto;
+    padding: 5px 7px;
+    border: 1px solid var(--ie-panel-border, #d7cce2);
+    border-radius: 8px;
+    box-shadow: 0 12px 30px #24202d2c;
+    background: var(--ie-panel-background, #fff);
+    color: var(--ie-chrome-text, #334155);
+    font: 12px system-ui, sans-serif;
+}
+.infinite-table-menu[data-kind="delete"] { width: min(166px, calc(100vw - 16px)); }
+.infinite-table-menu-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 4px;
+    padding: 5px 0;
+}
+.infinite-table-menu[data-kind="delete"] .infinite-table-menu-group { grid-template-columns: 1fr; }
+.infinite-table-menu-group + .infinite-table-menu-group { border-top: 1px solid var(--ie-panel-border, #d7cce2); }
+.infinite-table-menu-label {
+    grid-column: 1 / -1;
+    padding: 0 7px 3px;
+    color: var(--ie-muted-text, #6b7280);
+    font-size: 11px;
+    font-weight: 600;
+}
+.infinite-table-menu button {
+    min-height: 30px;
+    padding: 4px 7px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+}
+.infinite-table-menu [aria-checked="true"]::after { content: "✓"; margin-inline-start: 5px; color: var(--ie-accent, #745a94); }
+.infinite-table-menu button:disabled { opacity: .45; cursor: default; }
+.infinite-table-menu button:enabled:is(:hover, :focus-visible) { background: var(--ie-accent-background, #eee7f4); outline: none; }
+.infinite-table-menu button[data-table-command="delete-table"] {
+    color: color-mix(in srgb, var(--ie-chrome-text, #7a271a) 45%, #c23840);
+}
+.infinite-table-layout-dialog {
+    box-sizing: border-box;
+    width: min(430px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    padding: 0;
+    border: 1px solid var(--ie-panel-border, #d7cce2);
+    border-radius: 10px;
+    background: var(--ie-panel-background, #fff);
+    color: var(--ie-chrome-text, #334155);
+    box-shadow: 0 16px 50px #24202d38;
+    font: 13px system-ui, sans-serif;
+}
+.infinite-table-layout-dialog::backdrop { background: #24202d58; }
+.infinite-table-layout-dialog form { margin: 0; }
+.infinite-table-layout-dialog h2 { margin: 0; padding: 17px 20px 10px; font-size: 17px; font-weight: 650; }
+.infinite-table-layout-fields { margin: 0 20px; }
+.infinite-table-layout-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 76px) 20px 59px;
+    align-items: center;
+    gap: 7px;
+    min-height: 58px;
+}
+.infinite-table-layout-field + .infinite-table-layout-field { border-top: 1px solid var(--ie-panel-border, #d7cce2); }
+.infinite-table-layout-field label { min-width: 0; font-weight: 580; }
+.infinite-table-layout-field small, .infinite-table-layout-unit { display: block; color: var(--ie-muted-text, #6b7280); font-size: 11px; font-weight: 400; }
+.infinite-table-layout-field small { margin-top: 3px; overflow-wrap: anywhere; }
+.infinite-table-layout-dialog :is(input, button) {
+    min-height: 30px;
+    box-sizing: border-box;
+    border: 1px solid var(--ie-panel-border, #d7cce2);
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+}
+.infinite-table-layout-dialog input { width: 100%; min-width: 0; padding: 4px 6px; }
+.infinite-table-layout-dialog button { padding: 4px 8px; white-space: nowrap; cursor: pointer; }
+.infinite-table-layout-dialog button:enabled:hover { background: var(--ie-accent-background, #eee7f4); }
+.infinite-table-layout-dialog button:disabled { opacity: .45; cursor: default; }
+.infinite-table-layout-dialog :is(input, button):focus-visible { outline: 2px solid var(--ie-accent, #745a94); outline-offset: 1px; }
+.infinite-table-layout-dialog footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 7px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--ie-panel-border, #d7cce2);
+}
+.infinite-table-layout-dialog footer button { min-width: 58px; }
+.infinite-table-layout-dialog .infinite-table-layout-apply { border-color: var(--ie-accent, #745a94); background: var(--ie-accent, #745a94); color: #fff; }
+.infinite-table-layout-dialog .infinite-table-layout-apply:hover { filter: brightness(1.12); }
 .infinite-pm-host .infinite-table-moving { opacity: .4; }
 .infinite-table-moving-ghost { position: fixed; z-index: 1100; pointer-events: none; padding: 8px 13px; border-radius: 4px; background: #745a94; color: #fff; font: 12px system-ui, sans-serif; box-shadow: 0 3px 16px #3333; }
 .infinite-table-drop-marker { position: fixed; z-index: 1099; height: 3px; background: #9872bf; pointer-events: none; }
-@media print { .infinite-table-tools, .infinite-table-menu, .infinite-table-moving-ghost, .infinite-table-drop-marker { display: none !important; } }
+@media print { .infinite-table-tools, .infinite-table-menu, .infinite-table-layout-dialog, .infinite-table-moving-ghost, .infinite-table-drop-marker { display: none !important; } }
 
 .infinite-pm-host ul,
 .infinite-pm-host ol {

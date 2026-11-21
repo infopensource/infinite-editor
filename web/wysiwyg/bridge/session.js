@@ -3,6 +3,7 @@ import { blockCommands } from "../commands/blocks.js";
 import { tableDimensions } from "../../table_insert.js";
 import { openTablePicker, closeTablePicker } from "../../table_picker.js";
 import { tableRibbonCommand } from "../tables/commands.js";
+import { tableToolsFor } from "../tables/plugin.js";
 import { canUsePipeTable } from "../tables/html.js";
 import { tableAt } from "../tables/state.js";
 import { MinimalWysiwygEditor, wysiwygSchema } from "../editor.js";
@@ -407,6 +408,12 @@ export class WysiwygBridgeSession {
 
   command(name) {
     if (this.destroyed) return { ok: false, changed: false, error: "WYSIWYG 会话已销毁" };
+    if (name === 'table_edit:layout' || name === 'table_edit:delete-menu') {
+      if (this.editor.compositionActive || this.editor.view.composing) return { ok: true, changed: false, deferred: true };
+      const tools = tableToolsFor(this.editor.view);
+      const opened = name === 'table_edit:layout' ? tools?.openLayout() : tools?.openDeleteMenu();
+      return { ok: true, changed: false, opened: !!opened };
+    }
     if (name === 'table_picker') {
       if (this.editor.compositionActive || this.editor.view.composing) return { ok: true, changed: false, deferred: true };
       this.flushChange('wysiwyg-before-table-picker');
