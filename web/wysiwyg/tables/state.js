@@ -13,6 +13,22 @@ export const cellCaret = (doc, pos, direction = 1) => {
     ? text : Selection.near($inside, direction);
 };
 
+function containingCell(position) {
+  for (let depth = position.depth; depth > 0; depth--) {
+    if (isCell(position.node(depth))) return position.before(depth);
+  }
+  return null;
+}
+
+export function limitCellTextSelection($anchor, $head) {
+  const cell = containingCell($anchor);
+  if (cell === null || containingCell($head) === cell) return null;
+  const edge = cellCaret($anchor.doc, cell, $head.pos < $anchor.pos ? 1 : -1);
+  return $anchor.parent.inlineContent && edge.$head.parent.inlineContent && containingCell(edge.$head) === cell
+    ? new TextSelection($anchor, edge.$head)
+    : Selection.near($anchor);
+}
+
 export function tableAt(doc, position) {
   if (position < 0 || position > doc.content.size) return null;
   const $pos = doc.resolve(position);
@@ -125,7 +141,10 @@ export class TableSelection extends Selection {
     cells = [...new Set(cells)].sort((a, b) => a - b).filter(pos => isCell(doc.nodeAt(pos)) && !doc.nodeAt(pos).attrs.covered && tableAt(doc, pos + 1)?.pos === tablePos);
     if (!cells.length) throw new RangeError('Table selection requires a cell');
     const ranges = cells.map(pos => new SelectionRange(doc.resolve(pos + 1), doc.resolve(pos + doc.nodeAt(pos).nodeSize - 1)));
-    super(cellCaret(doc, cells.includes(anchor) ? anchor : cells[0]).$from, cellCaret(doc, cells.at(-1), -1).$to, ranges);
+    // The logical cell ranges own copy and editing. Keep the native caret in
+    // one cell so the browser cannot select the text between those ranges.
+    const caret = cellCaret(doc, cells.at(-1), -1).$to;
+    super(caret, caret, ranges);
     this.tablePos = tablePos; this.cells = cells; this.anchorCell = cells.includes(anchor) ? anchor : cells[0]; this.visible = false;
   }
   get empty() { return false; }
@@ -173,7 +192,12 @@ export class TableSelection extends Selection {
 Selection.jsonID('infinite-table', TableSelection);
 
 export function setCellSelection(view, model, cells, anchor = cells[0]?.pos) {
-  if (!cells.length) { const pos = view.state.selection.anchor; view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(pos)))); return; }
+  if (!cells.length) {
+    const { doc, selection } = view.state;
+    const caret = selection instanceof TableSelection ? cellCaret(doc, selection.anchorCell) : TextSelection.near(selection.$anchor);
+    view.dispatch(view.state.tr.setSelection(caret));
+    return;
+  }
   view.dispatch(view.state.tr.setSelection(new TableSelection(view.state.doc, model.pos, cells.map(item => item.pos), anchor)));
   view.focus();
 }

@@ -5,7 +5,7 @@ import { openTablePicker, closeTablePicker } from "../../table_picker.js";
 import { tableRibbonCommand } from "../tables/commands.js";
 import { tableToolsFor } from "../tables/plugin.js";
 import { canUsePipeTable } from "../tables/html.js";
-import { tableAt } from "../tables/state.js";
+import { cellCaret, tableAt, TableSelection } from "../tables/state.js";
 import { MinimalWysiwygEditor, wysiwygSchema } from "../editor.js";
 import { remarkReferenceBackend } from "../markdown/backend.js";
 import { assertInfiniteAst } from "../markdown/infinite_ast.js";
@@ -222,10 +222,11 @@ export class WysiwygBridgeSession {
   }
 
   mapSourceSelection(mapper, selection) {
-    const { anchor, head } = selection;
+    const anchor = selection instanceof TableSelection
+      ? cellCaret(selection.$anchor.doc, selection.anchorCell).from : selection.anchor;
     return {
       anchor: mapper.proseMirrorToSource(anchor),
-      head: mapper.proseMirrorToSource(head),
+      head: mapper.proseMirrorToSource(selection.head),
     };
   }
 

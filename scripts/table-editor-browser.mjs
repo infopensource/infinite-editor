@@ -54,7 +54,16 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(cell(1, 0)); await click(cell(2, 1), 8);
   await until(`!document.querySelector(${JSON.stringify(ribbon('merge'))}).disabled`, 'Merge should be enabled for a rectangular selection');
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 4);
+  assert.equal(await evaluate(`(() => {
+    const editor = document.querySelector(${JSON.stringify(rich)});
+    const native = document.getSelection();
+    return native.isCollapsed && editor.contains(native.anchorNode)
+      && editor.classList.contains('infinite-table-cell-selection')
+      && getComputedStyle(editor).caretColor === 'rgba(0, 0, 0, 0)'
+      && !document.querySelector('.infinite-selection-layer > div');
+  })()`), true, 'Selecting cells must not create a native text range across the table');
   await click(cell(3, 2), 2); assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 5);
+  assert.equal(await evaluate('document.getSelection().isCollapsed'), true);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(ribbon('merge'))}).disabled`));
   await click(cell(3, 2), 2); assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 4);
   await click(ribbon('merge'));
@@ -73,6 +82,61 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(cell(1, 0));
   await until(`!document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`, 'Split should be enabled for a merged cell');
   await click(ribbon('split'));
+  await click(cell(1, 2));
+  await evaluate(`(() => {
+    const text = document.querySelector(${JSON.stringify(cell(1, 2) + ' p')}).firstChild;
+    document.getSelection().setBaseAndExtent(text, 0, text, 2);
+  })()`);
+  await until(`(() => {
+    const editor = document.querySelector(${JSON.stringify(rich)});
+    return !editor.classList.contains('infinite-table-cell-selection')
+      && !!document.querySelector('.infinite-selection-layer > div')
+      && document.getSelection().toString() === '已完';
+  })()`, 'Ordinary text selection in a cell must stay visible');
+
+  const start = await evaluate(`(() => {
+    const text = document.querySelector(${JSON.stringify(cell(1, 2) + ' p')}).firstChild;
+    const range = document.createRange();
+    range.setStart(text, 2);
+    range.collapse(true);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.left, y: (rect.top + rect.bottom) / 2 };
+  })()`);
+  const end = await point(cell(1, 0));
+  // Start with a plain caret so the browser extends text instead of dragging
+  // the already highlighted text into the neighboring cell.
+  await click(cell(1, 2));
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, button: 'left', buttons: 1, clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, button: 'left', buttons: 1 });
+  const textStaysInCell = `(() => {
+    const selection = document.getSelection();
+    const paragraph = document.querySelector(${JSON.stringify(cell(1, 2) + ' p')});
+    return !selection.isCollapsed && paragraph.contains(selection.anchorNode)
+      && paragraph.contains(selection.focusNode) && selection.toString() === '已完';
+  })()`;
+  await until(textStaysInCell, 'Native text drag crossed into another cell while held');
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', clickCount: 1 });
+  assert.equal(await evaluate(textStaysInCell), true);
+  await evaluate(`(() => {
+    const text = document.querySelector(${JSON.stringify(cell(1, 2) + ' p')}).firstChild;
+    document.getSelection().collapse(text, 0);
+  })()`);
+  await key('ArrowLeft', 'ArrowLeft', 8, 37);
+  await pause(50);
+  assert.equal(await evaluate(`(() => {
+    const native = document.getSelection();
+    return native.isCollapsed && document.querySelector(${JSON.stringify(cell(1, 2))}).contains(native.anchorNode);
+  })()`), true, 'Shift+ArrowLeft must stop at the first character of the cell');
+  await evaluate(`(() => {
+    const before = document.querySelector(${JSON.stringify(rich + ' > p:first-child')}).firstChild;
+    const after = document.querySelector(${JSON.stringify(rich + ' > p:last-child')}).firstChild;
+    document.getSelection().setBaseAndExtent(before, 1, after, 2);
+  })()`);
+  await until(`(() => {
+    const native = document.getSelection();
+    return !native.isCollapsed && native.containsNode(document.querySelector(${JSON.stringify(table)}), true);
+  })()`, 'A document text selection starting outside the table should still cover it');
+  checks.push('mouse and keyboard text selection stop at the cell edge; cell multi-selection and document ranges stay distinct');
   await click(cell(1, 0)); await click(cell(3, 2), 2);
   await click(ribbon('align:center'));
   await until(`getComputedStyle(document.querySelector(${JSON.stringify(cell(1, 0))})).textAlign==='center'`, 'Cell alignment failed');

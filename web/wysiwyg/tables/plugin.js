@@ -1,7 +1,7 @@
 import { Plugin } from 'prosemirror-state';
 import { DOMSerializer, Fragment, Slice } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
-import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable, cellCaret } from './state.js';
+import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable, cellCaret, limitCellTextSelection } from './state.js';
 import { applyTableDimensions, canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable, tablePageBreakRow } from './commands.js';
 import { resizeColumns } from './model.js';
 import { readHtmlTable } from './html.js';
@@ -9,6 +9,8 @@ import { openTableLayoutDialog, populateTableMenu } from './menu.js';
 
 const tools = new WeakMap();
 export const tableToolsFor = view => tools.get(view);
+
+const cellElement = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest('td,th');
 
 function targetCell(view, target) {
   const element = target?.closest?.('td,th');
@@ -49,6 +51,7 @@ class TableTools {
     on(this.window, 'blur', () => { this.cancelGesture(); this.engaged = false; this.closeMenu(); this.schedule(); });
     on(this.window, 'scroll', () => this.schedule(), true);
     on(this.window, 'resize', () => this.schedule());
+    on(this.document, 'selectionchange', () => this.limitNativeSelection());
     on(this.document, 'pointermove', event => this.pointerMove(event));
     on(this.document, 'pointerup', () => this.finishGesture());
     on(this.document, 'pointercancel', () => this.cancelGesture());
@@ -105,6 +108,25 @@ class TableTools {
       this.updateRibbon(view.state);
     }
     this.schedule();
+  }
+  limitNativeSelection() {
+    const { view } = this;
+    if (!view.editable || view.composing || !view.hasFocus()) return;
+    const native = this.document.getSelection();
+    if (!native?.anchorNode || !native.focusNode || native.isCollapsed) return;
+    const cell = cellElement(native.anchorNode);
+    if (!cell || !view.dom.contains(cell) || cellElement(native.focusNode) === cell) return;
+    const { doc } = view.state;
+    const anchor = view.posAtDOM(native.anchorNode, native.anchorOffset);
+    const head = view.dom.contains(native.focusNode)
+      ? view.posAtDOM(native.focusNode, native.focusOffset)
+      : (native.anchorNode.compareDocumentPosition(native.focusNode) & this.window.Node.DOCUMENT_POSITION_PRECEDING)
+        ? 0 : doc.content.size;
+    const limited = limitCellTextSelection(doc.resolve(anchor), doc.resolve(head));
+    if (!limited) return;
+    // Chromium may defer ProseMirror's DOM update while a mouse drag is active.
+    const { node, offset } = view.domAtPos(limited.head);
+    native.extend(node, offset);
   }
   run(name, value) { const changed = tableCommand(name, value)(this.view.state, transaction => this.view.dispatch(transaction)); this.view.focus(); this.schedule(); return changed; }
   schedule() { if (!this.disposed && !this.frame) this.frame = this.window.requestAnimationFrame(() => { this.frame = 0; this.render(); }); }
@@ -354,6 +376,9 @@ class TableTools {
 export function tableEditingPlugin() {
   return new Plugin({
     props: {
+      attributes(state) {
+        return state.selection instanceof TableSelection ? { class: 'infinite-table-cell-selection' } : null;
+      },
       transformPastedHTML(html, view) {
         if (!/<table(?=[\s>])/i.test(html)) return html;
         const document = view.dom.ownerDocument;
@@ -402,7 +427,8 @@ export function tableEditingPlugin() {
       },
       createSelectionBetween(view, $anchor, $head) {
         const selection = view.state.selection;
-        return selection instanceof TableSelection && selection.anchor === $anchor.pos && selection.head === $head.pos ? selection : null;
+        if (selection instanceof TableSelection && selection.anchor === $anchor.pos && selection.head === $head.pos) return selection;
+        return view.composing ? null : limitCellTextSelection($anchor, $head);
       },
       handleKeyDown(view, event) {
         if (event.isComposing || event.keyCode === 229) return false;
