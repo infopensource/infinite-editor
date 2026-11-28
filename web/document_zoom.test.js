@@ -1,7 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { installDocumentZoom, reconcileDocumentScroll } from './document_zoom.js';
+import { installDocumentFitWidth, installDocumentZoom, reconcileDocumentScroll } from './document_zoom.js';
+
+test('fit width follows available space, pauses for manual zoom, and resumes after editor replacement', async () => {
+  const { window } = new JSDOM(`<div class="word-shell"><div class="document-workspace">
+    <aside></aside><main class="editor-surface"><div class="infinite-pm-surface" style="padding:0 32px">
+    <article class="infinite-pm-page"></article></div></main></div><input class="zoom-fit-bridge" type="hidden"></div>`);
+  let frame, onResize;
+  window.requestAnimationFrame = callback => { frame = callback; return 1; };
+  window.cancelAnimationFrame = () => { frame = null; };
+  const observed = new Set();
+  window.ResizeObserver = class {
+    constructor(callback) { onResize = callback; }
+    observe(element) { observed.add(element); }
+    disconnect() { observed.clear(); }
+  };
+  const flush = () => { const callback = frame; frame = null; callback?.(); };
+  const workspace = window.document.querySelector('.document-workspace');
+  const viewport = window.document.querySelector('main');
+  const bridge = window.document.querySelector('input');
+  let width = 1000, sidebar = 46;
+  Object.defineProperty(workspace, 'clientWidth', { get: () => width });
+  workspace.getBoundingClientRect = () => ({ left: 0 });
+  viewport.getBoundingClientRect = () => ({ left: sidebar });
+  Object.defineProperty(viewport.querySelector('article'), 'offsetWidth', { value: 794 });
+  let percentage = 100, updates = 0;
+  bridge.addEventListener('input', () => { percentage = Number(bridge.value); updates++; });
+  const dispose = installDocumentFitWidth(window);
+  const toggle = enabled => window.dispatchEvent(new window.CustomEvent('infinite-editor-fit-width', { detail: enabled }));
+  flush(); assert.equal(percentage, 100);
+  width = 680; onResize(); flush(); assert.ok(percentage < 75);
+  const collapsed = percentage;
+  sidebar = 260; onResize(); flush(); assert.ok(percentage < collapsed);
+  assert.ok(observed.has(workspace.firstElementChild));
+  const count = updates;
+  onResize(); flush(); assert.equal(updates, count, 'unchanged dimensions should not emit new zoom updates');
+  toggle(false); percentage = 150;
+  width = 1000; onResize(); flush(); assert.equal(percentage, 150);
+  toggle(true); flush(); assert.ok(percentage < 100);
+  viewport.classList.add('markdown-mode'); onResize(); flush();
+  assert.equal(observed.size, 0);
+  viewport.classList.remove('markdown-mode');
+  const replacement = viewport.querySelector('article').cloneNode();
+  Object.defineProperty(replacement, 'offsetWidth', { value: 560 });
+  viewport.querySelector('article').replaceWith(replacement);
+  await Promise.resolve(); flush();
+  assert.ok(observed.has(replacement));
+  assert.equal(percentage, 100);
+  viewport.firstElementChild.classList.add('seamless');
+  width = 480; onResize(); flush(); assert.equal(percentage, 100);
+  dispose(); assert.equal(observed.size, 0);
+  window.close();
+});
 
 test('zoom clamps retained horizontal scroll using new paper geometry, preserving vertical position', () => {
   const { window } = new JSDOM('<main class="editor-surface" style="padding:0 32px"><article class="infinite-pm-page"></article></main>');

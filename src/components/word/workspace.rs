@@ -1,153 +1,40 @@
+use super::chrome::{ResizeHandles, RibbonPanel, RibbonTab, StatusBar, TabsRow, TitleBar};
+use super::dialogs::{
+    OpenDocumentDialog, PageFurnitureDialogTemplate, UnsavedAction, UnsavedChangesDialog,
+    WarningAlert,
+};
+use super::editor::analysis::{use_document_statistics, use_markdown_source};
+use super::editor::session::run_markdown_command;
 #[cfg(feature = "desktop")]
-use super::file_actions::{browse_document_dialog, browse_import_dialog};
-use super::file_actions::{
-    file_name_or, handle_export_document, handle_open_document_from_path, handle_save_as_document,
+use super::editor::session::ClipboardPasteRequest;
+use super::editor::session::{request_editor_mode, MarkdownChangeEnvelope, PageStatus};
+use super::editor::{prosemirror, EditorSurface};
+#[cfg(feature = "desktop")]
+use super::files::actions::{browse_document_dialog, browse_import_dialog, file_name_or};
+use super::files::actions::{
+    handle_export_document, handle_open_document_from_path, handle_save_as_document,
     handle_save_document, save_document_now, OpenDocumentState,
 };
-use super::file_backstage::{FileBackstage, NewDocumentDialog, OpenConfigDialog, WarningAlert};
-use super::resize_handles::ResizeHandles;
-use super::{
-    document_renderer, prosemirror_surface, ribbon_groups, EditorSurface, RibbonTab, StatusBar,
-    TabsRow, TitleBar,
-};
+use super::files::backstage::FileBackstage;
 use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
-use crate::engine::{EditorMode, ParserGateway};
+use crate::engine::EditorMode;
 use crate::storage::DocumentLocation;
 use crate::theme::ThemeSettings;
 #[cfg(feature = "desktop")]
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 
-#[derive(Debug, serde::Deserialize)]
-struct MarkdownChangeEnvelope {
-    document_revision: u64,
-    edit_revision: u64,
-    #[serde(default)]
-    origin: Option<String>,
-    #[serde(default)]
-    selection: Option<MarkdownSelection>,
-    markdown: String,
-    #[serde(default)]
-    page_furniture: Option<crate::document::PageFurnitureSettings>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct MarkdownSelection {
-    anchor: usize,
-    head: usize,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct PageStatus {
-    current: usize,
-    total: usize,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct SelectionStatus {
-    selected: bool,
-    #[serde(default)]
-    markdown: Option<String>,
-    #[serde(default)]
-    text: Option<String>,
-}
-
-#[derive(Clone, PartialEq)]
-enum SelectedCountText {
-    Markdown(String),
-    Plain(String),
-}
-
-#[cfg(feature = "desktop")]
-#[derive(Debug, serde::Deserialize)]
-struct ClipboardPasteRequest {
-    request_id: u64,
-}
-
-// JS owns transition tickets; Rust only commits the accepted snapshot to UI
-// signals. The previous view stays usable if preparation or communication fails.
-fn request_editor_mode(
-    target: EditorMode,
-    mut editor_mode: Signal<EditorMode>,
-    mut pending: Signal<Option<(EditorMode, EditorMode, u64)>>,
-    mut document: Signal<ProjectDocument>,
-    document_revision: Signal<u64>,
-    mut editor_revision: Signal<u64>,
-    mut status_hint: Signal<String>,
-) {
-    if editor_mode() == target || pending().is_some() {
-        return;
-    }
-    let expected_revision = document_revision();
-    let source = editor_mode();
-    let name = if target == EditorMode::MarkdownSource {
-        "source"
-    } else {
-        "wysiwyg"
-    };
-    spawn(async move {
-        let result = document::eval(&format!(
-            "return JSON.stringify(window.InfiniteMarkdownEditor?.requestModeSwitch('{name}') ?? {{ ok: false, error: '编辑调度器尚未就绪' }});"
-        )).join::<String>().await
-            .map_err(|error| error.to_string())
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|error| error.to_string()));
-        match result {
-            Ok(value)
-                if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
-                    && value
-                        .get("document_revision")
-                        .and_then(serde_json::Value::as_u64)
-                        == Some(expected_revision)
-                    && document_revision() == expected_revision
-                    && editor_mode() == source =>
-            {
-                if let Some(revision) = value
-                    .get("edit_revision")
-                    .and_then(serde_json::Value::as_u64)
-                {
-                    // A bridge event may have delivered a newer edit while the
-                    // mode-switch response was in flight. Never roll it back.
-                    if revision >= editor_revision() {
-                        if let Some(markdown) =
-                            value.get("markdown").and_then(serde_json::Value::as_str)
-                        {
-                            document.write().markdown = markdown.to_string();
-                        }
-                        editor_revision.set(revision);
-                    }
-                }
-                pending.set(Some((source, target, expected_revision)));
-                editor_mode.set(target);
-            }
-            Ok(value) => {
-                if let Some(id) = value.get("switch_id").and_then(serde_json::Value::as_u64) {
-                    let _ = document::eval(&format!(
-                        "window.InfiniteMarkdownEditor?.cancelModeSwitch({id});"
-                    ));
-                }
-                status_hint.set(
-                    value
-                        .get("error")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("编辑器正在切换或输入尚未完成，请稍后重试")
-                        .to_string(),
-                );
-            }
-            Err(error) => status_hint.set(format!("切换编辑模式失败：{error}")),
-        }
-    });
-}
-
 #[component]
 pub fn WordWorkspace() -> Element {
-    let explorer = super::file_explorer::use_explorer();
+    let explorer = super::files::explorer::use_explorer();
     let mut active_tab = use_signal(|| RibbonTab::Home);
     let mut zoom = use_signal(|| 100u16);
+    let mut fit_width = use_signal(|| true);
     let mut editor_mode = use_signal(|| EditorMode::Wysiwyg);
     let mut mode_switch_pending = use_signal(|| None::<(EditorMode, EditorMode, u64)>);
     let mut markdown_preview_open = use_signal(|| true);
-    let mut document = use_signal(|| ProjectDocument::new(String::new()));
-    let mut saved_document = use_signal(|| ProjectDocument::new(String::new()));
+    let mut document = use_signal(|| ProjectDocument::new_package(String::new()));
+    let mut saved_document = use_signal(|| ProjectDocument::new_package(String::new()));
     let mut document_revision = use_signal(|| 0u64);
     let mut editor_revision = use_signal(|| 0u64);
     #[allow(unused_mut)]
@@ -156,6 +43,14 @@ pub fn WordWorkspace() -> Element {
     let mut current_location = use_signal(|| None::<DocumentLocation>);
     #[allow(unused_mut)]
     let mut status_hint = use_signal(|| "就绪".to_string());
+    use_context_provider(move || super::files::package::PackageSession {
+        document,
+        resources,
+        location: current_location,
+        revision: document_revision,
+        editor_revision,
+        status: status_hint,
+    });
     let mut new_dialog_visible = use_signal(|| false);
     let mut new_saving = use_signal(|| false);
     let mut new_save_feedback = use_signal(String::new);
@@ -177,8 +72,6 @@ pub fn WordWorkspace() -> Element {
     let mut open_dialog_visible = use_signal(|| false);
     let mut warning_alert = use_signal(|| None::<String>);
     let mut open_path_input = use_signal(String::new);
-    let mut open_read_only_mode = use_signal(|| false);
-    let mut open_auto_detect_encoding = use_signal(|| true);
     let mut dialog_style_b = use_signal(|| false);
     let mut theme = use_signal(ThemeSettings::default);
     let mut global_note_kind = use_signal(NoteKind::default);
@@ -325,58 +218,21 @@ pub fn WordWorkspace() -> Element {
             }
         }
     });
-    let title_name = if !document.read().layout.document.title.is_empty() {
-        document.read().layout.document.title.clone()
-    } else {
-        current_location()
-            .as_ref()
-            .map(|location| file_name_or(location.path(), "未命名文档"))
-            .unwrap_or_else(|| "未命名文档".to_string())
-    };
-    let current_document = document();
-    let count_source = use_memo(move || document.read().markdown.clone());
-    let mut word_count = use_signal(|| 0usize);
-    let mut selection_active = use_signal(|| false);
-    let mut selected_source = use_signal(|| None::<SelectedCountText>);
-    let mut selected_word_count = use_signal(|| None::<usize>);
+    let layout = use_memo(move || document.read().layout.clone());
+    let current_layout = layout();
+    let title_name =
+        super::files::actions::document_file_name(&document.read(), current_location().as_ref());
+    let source = use_markdown_source(document);
+    let statistics = use_document_statistics(source);
+    let word_count = statistics.word_count;
+    let selection_active = statistics.selection_active;
+    let selected_word_count = statistics.selected_word_count;
     let mut page_status = use_signal(|| PageStatus {
         current: 1,
         total: 1,
     });
-    use_resource(move || {
-        let source = count_source();
-        async move {
-            if let Ok(count) = super::background::run(move || {
-                ParserGateway::markdown_rs().word_count(&source)
-            })
-            .await
-            {
-                word_count.set(count);
-            }
-        }
-    });
-    use_resource(move || {
-        let source = selected_source();
-        async move {
-            let Some(source) = source else { return };
-            let requested_source = source.clone();
-            if let Ok(count) = super::background::run(move || {
-                let parser = ParserGateway::markdown_rs();
-                match source {
-                    SelectedCountText::Markdown(source) => parser.word_count(&source),
-                    SelectedCountText::Plain(text) => parser.plain_text_word_count(&text),
-                }
-            })
-            .await
-            {
-                if selected_source.read().as_ref() == Some(&requested_source) {
-                    selected_word_count.set(Some(count));
-                }
-            }
-        }
-    });
-    let paper = current_document.layout.paper.clone();
-    let margins = current_document.layout.margins.clone();
+    let paper = current_layout.paper.clone();
+    let margins = current_layout.margins.clone();
 
     let mut create_document = move || {
         pending_import.set(None);
@@ -385,16 +241,14 @@ pub fn WordWorkspace() -> Element {
         open_dialog_visible.set(false);
         open_path_input.set(String::new());
         warning_alert.set(None);
-        let blank = ProjectDocument::new(String::new());
+        let blank = ProjectDocument::new_package(String::new());
         document.set(blank.clone());
         saved_document.set(blank);
         resources.set(ResourceBundle::default());
         current_location.set(None);
         document_revision.with_mut(|value| *value = value.wrapping_add(1));
         editor_revision.set(0);
-        selection_active.set(false);
-        selected_source.set(None);
-        selected_word_count.set(None);
+        statistics.clear_selection();
         page_status.set(PageStatus {
             current: 1,
             total: 1,
@@ -417,9 +271,7 @@ pub fn WordWorkspace() -> Element {
         current_location.set(None);
         document_revision.with_mut(|value| *value = value.wrapping_add(1));
         editor_revision.set(0);
-        selection_active.set(false);
-        selected_source.set(None);
-        selected_word_count.set(None);
+        statistics.clear_selection();
         page_status.set(PageStatus {
             current: 1,
             total: 1,
@@ -427,7 +279,7 @@ pub fn WordWorkspace() -> Element {
         auto_save_error.set(None);
         auto_save_enabled.set(false);
         new_dialog_visible.set(false);
-        status_hint.set("已导入，请另存为 .md 或 .infdoc".into());
+        status_hint.set("已导入，请保存为 .ipkg".into());
         active_tab.set(RibbonTab::Home);
     };
 
@@ -436,8 +288,6 @@ pub fn WordWorkspace() -> Element {
         crate::import::StartupDocument::Open(path) => {
             handle_open_document_from_path(
                 path.to_string_lossy().into_owned(),
-                false,
-                true,
                 OpenDocumentState {
                     active_tab,
                     document,
@@ -460,14 +310,15 @@ pub fn WordWorkspace() -> Element {
             let revision = document_revision();
             spawn(async move {
                 let converted =
-                    super::background::run(move || crate::import::import_document(&path))
+                    super::platform::background::run(move || crate::import::import_document(&path))
                         .await
                         .and_then(|result| result);
                 match converted {
                     Ok(imported) => {
                         let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
                         let snapshot =
-                            super::javascript::eval_reply::<Option<String>>(&script).await;
+                            super::platform::javascript::eval_reply::<Option<String>>(&script)
+                                .await;
                         import_pending.set(false);
                         if document_revision() != revision {
                             return;
@@ -539,7 +390,7 @@ pub fn WordWorkspace() -> Element {
         let revision = document_revision();
         spawn(async move {
             let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-            let snapshot = super::javascript::eval_reply::<Option<String>>(&script).await;
+            let snapshot = super::platform::javascript::eval_reply::<Option<String>>(&script).await;
             drop_pending.set(false);
             if document_revision() != revision {
                 return;
@@ -638,11 +489,11 @@ pub fn WordWorkspace() -> Element {
                 #[cfg(not(feature = "desktop"))]
                 let _ = event;
             },
-            "data-page-furniture": serde_json::to_string(&current_document.layout.page_furniture).unwrap_or_default(),
-            "data-page-layout": serde_json::to_string(&current_document.layout).unwrap_or_default(),
+            "data-page-furniture": serde_json::to_string(&current_layout.page_furniture).unwrap_or_default(),
+            "data-page-layout": serde_json::to_string(&current_layout).unwrap_or_default(),
             {drop_bridge}
             ResizeHandles {}
-            super::close_guard::CloseDocumentGuard {
+            super::files::close_guard::CloseDocumentGuard {
                 requested: close_requested,
                 document,
                 saved_document,
@@ -654,7 +505,7 @@ pub fn WordWorkspace() -> Element {
                     || new_dialog_visible() || new_saving() || auto_save_start_pending()
                     || browse_pending() || export_pending(),
             }
-            super::page_furniture_dialog::PageFurnitureDialogTemplate {}
+            PageFurnitureDialogTemplate {}
             TitleBar {
                 document_title: title_name.clone(),
                 dirty: document_dirty(),
@@ -685,14 +536,18 @@ pub fn WordWorkspace() -> Element {
                         }
                     });
                 },
-                on_rename: move |title| document.write().layout.document.title = title,
+                on_rename: move |name| {
+                    super::files::actions::rename_document(name, document, saved_document, current_location, status_hint);
+                    let mut explorer = explorer;
+                    explorer.refresh.with_mut(|value| *value = value.wrapping_add(1));
+                },
                 on_save: move |_| handle_save_document(document, resources, current_location, status_hint, saved_document),
                 on_close: move |_| close_requested.set(true),
                 on_command: move |command| {
                     if editor_mode() == EditorMode::Wysiwyg {
-                        prosemirror_surface::run_command(command);
+                        prosemirror::run_command(command);
                     } else {
-                        document_renderer::run_markdown_command(command);
+                        run_markdown_command(command);
                     }
                 },
             }
@@ -701,7 +556,7 @@ pub fn WordWorkspace() -> Element {
                 on_switch: move |tab| active_tab.set(tab),
             }
             if active_tab() != RibbonTab::File {
-                ribbon_groups::RibbonPanel {
+                RibbonPanel {
                     active_tab: active_tab(),
                     paper_mode: paper.mode,
                     custom_width_mm: paper.width_mm.round() as u16,
@@ -714,23 +569,23 @@ pub fn WordWorkspace() -> Element {
                     on_custom_width_change: move |width| { document.write().layout.paper.width_mm = width as f32 },
                     on_custom_height_change: move |height| { document.write().layout.paper.height_mm = height as f32 },
                     on_toggle_ruler: move |_| show_ruler.set(!show_ruler()),
-                    on_reset_zoom: move |_| zoom.set(100),
+                    on_reset_zoom: move |_| { fit_width.set(false); zoom.set(100); },
                     on_editor_command: move |command| {
                         if command == "page_furniture" {
                             let _ = document::eval("const prepared = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host'); if (!prepared?.deferred) window.InfiniteMarkdownEditor?.openPageFurniture();");
                         } else if editor_mode() == EditorMode::Wysiwyg {
-                            prosemirror_surface::run_command(command);
+                            prosemirror::run_command(command);
                         } else {
-                            document_renderer::run_markdown_command(command);
+                            run_markdown_command(command);
                         }
                     },
                     on_clipboard_action: move |action: String| {
                         if action == "paste" {
                             #[cfg(feature = "desktop")]
                             {
-                                if super::clipboard::has_image() {
+                                if super::platform::clipboard::has_image() {
                                     let _ = document::eval("window.InfiniteToolbarClipboard?.pasteImage();");
-                                } else if let Some(text) = super::clipboard::read_text() {
+                                } else if let Some(text) = super::platform::clipboard::read_text() {
                                     if let Ok(value) = serde_json::to_string(&text) {
                                         let _ = document::eval(&format!("window.InfiniteToolbarClipboard?.insertText({value});"));
                                     }
@@ -743,14 +598,13 @@ pub fn WordWorkspace() -> Element {
                 }
             }
             div { class: if active_tab() == RibbonTab::File { "document-workspace backstage-workspace" } else { "document-workspace" },
-                super::file_explorer::FileExplorer {
+                super::files::explorer::FileExplorer {
                     state: explorer,
                     hidden: active_tab() == RibbonTab::File,
-                    document,
+                    source,
                     editor_mode: editor_mode(),
                     current_file: current_location().map(|location| location.path().to_path_buf()),
-                    title: title_name.clone(),
-                    dirty: document_dirty(),
+                    has_package: document.read().package.is_some(),
                     busy: open_pending() || import_pending() || new_request_pending()
                         || new_saving() || new_dialog_visible() || auto_save_start_pending(),
                     on_open: move |path| {
@@ -762,6 +616,7 @@ pub fn WordWorkspace() -> Element {
                 }
             if active_tab() == RibbonTab::File {
                 FileBackstage {
+                    file_name: title_name.clone(),
                     current_file: current_location().map(|location| location.path().display().to_string()),
                     status_hint: status_hint(),
                     export_pending: export_pending(),
@@ -835,7 +690,7 @@ pub fn WordWorkspace() -> Element {
                             // The source controller survives leaving the File tab. Read its
                             // latest content before deciding whether unsaved work exists.
                             let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-                            let result = super::javascript::eval_reply::<Option<String>>(&script).await;
+                            let result = super::platform::javascript::eval_reply::<Option<String>>(&script).await;
                             new_request_pending.set(false);
                             if document_revision() != revision { return; }
                             match result {
@@ -871,7 +726,7 @@ pub fn WordWorkspace() -> Element {
                                 };
                                 status_hint.set("正在导入文档…".into());
                                 let import_path = path.clone();
-                                let converted = super::background::run(move || crate::import::import_document(&import_path))
+                                let converted = super::platform::background::run(move || crate::import::import_document(&import_path))
                                     .await
                                     .and_then(|result| result);
                                 if document_revision() != revision {
@@ -881,7 +736,7 @@ pub fn WordWorkspace() -> Element {
                                 match converted {
                                     Ok(imported) => {
                                         let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-                                        let snapshot = super::javascript::eval_reply::<Option<String>>(&script).await;
+                                        let snapshot = super::platform::javascript::eval_reply::<Option<String>>(&script).await;
                                         import_pending.set(false);
                                         match snapshot {
                                             Ok(markdown) => {
@@ -922,15 +777,16 @@ pub fn WordWorkspace() -> Element {
                         );
                     },
                     on_export: move |target| {
-                        handle_export_document(target, document, global_note_kind(), resources, status_hint, export_pending);
+                        handle_export_document(target, super::files::actions::document_file_name(&document.read(), current_location().as_ref()), document, global_note_kind(), resources, status_hint, export_pending);
                     },
                 }
             } else {
                 EditorSurface {
-                    default_note_kind: current_document.layout.notes.resolve(global_note_kind()),
+                    default_note_kind: current_layout.notes.resolve(global_note_kind()),
                     editor_mode: editor_mode(),
                     markdown_preview_open: markdown_preview_open(),
                     document,
+                    source,
                     resources,
                     document_revision,
                     editor_revision,
@@ -964,10 +820,11 @@ pub fn WordWorkspace() -> Element {
                         let should_refresh_wysiwyg = document.read().markdown != change.markdown && editor_mode() == EditorMode::Wysiwyg
                             && matches!(change.origin.as_deref(), Some("undo" | "redo" | "plugin"));
                         let markdown = change.markdown;
-                        document.write().markdown = markdown.clone();
+                        let refresh_markdown = should_refresh_wysiwyg.then(|| markdown.clone());
+                        document.write().markdown = markdown;
                         editor_revision.set(change.edit_revision);
-                        if should_refresh_wysiwyg {
-                            prosemirror_surface::set_document(
+                        if let Some(markdown) = refresh_markdown {
+                            prosemirror::set_document(
                                 markdown,
                                 change.document_revision,
                                 change.edit_revision,
@@ -980,7 +837,7 @@ pub fn WordWorkspace() -> Element {
                     on_clipboard_paste: move |payload: String| {
                         #[cfg(feature = "desktop")]
                         if let Ok(request) = serde_json::from_str::<ClipboardPasteRequest>(&payload) {
-                            match super::clipboard::read_png() {
+                            match super::platform::clipboard::read_png() {
                                 Ok(data_url) => {
                                     let configured_root = document.read().layout.resources.root.clone();
                                     let resource_root = if configured_root.is_empty() {
@@ -1031,20 +888,7 @@ pub fn WordWorkspace() -> Element {
                         }
                     },
                     on_selection_status_change: move |payload: String| {
-                        let Ok(status) = serde_json::from_str::<SelectionStatus>(&payload) else {
-                            return;
-                        };
-                        selection_active.set(status.selected);
-                        if !status.selected {
-                            selected_source.set(None);
-                            selected_word_count.set(None);
-                        } else if let Some(text) = status.text {
-                            selected_word_count.set(None);
-                            selected_source.set(Some(SelectedCountText::Plain(text)));
-                        } else if let Some(source) = status.markdown {
-                            selected_word_count.set(None);
-                            selected_source.set(Some(SelectedCountText::Markdown(source)));
-                        }
+                        statistics.update_selection(&payload);
                     },
                     paper_mode: paper.mode,
                     custom_width_mm: paper.width_mm,
@@ -1057,12 +901,13 @@ pub fn WordWorkspace() -> Element {
                 }
                 }
             }
-            NewDocumentDialog {
+            UnsavedChangesDialog {
                 visible: new_dialog_visible(),
                 saving: new_saving(),
                 status: new_save_feedback(),
-                importing: pending_import().is_some() || drop_is_import,
-                opening: drop_is_open,
+                action: if drop_is_open { UnsavedAction::Open }
+                    else if pending_import.read().is_some() || drop_is_import { UnsavedAction::Import }
+                    else { UnsavedAction::New },
                 on_cancel: move |_| {
                     pending_import.set(None);
                     #[cfg(feature = "desktop")]
@@ -1076,7 +921,7 @@ pub fn WordWorkspace() -> Element {
                         open_external(request);
                         return;
                     }
-                    if pending_import().is_some() { finish_import(); } else { create_document(); }
+                    if pending_import.peek().is_some() { finish_import(); } else { create_document(); }
                 },
                 on_save: move |_| {
                     if new_saving() { return; }
@@ -1094,7 +939,7 @@ pub fn WordWorkspace() -> Element {
                                 open_external(request);
                                 return;
                             }
-                            if pending_import().is_some() { finish_import(); } else { create_document(); }
+                            if pending_import.peek().is_some() { finish_import(); } else { create_document(); }
                         } else if saved {
                             new_save_feedback.set("保存期间文档有新修改，请再次保存或取消新建。".into());
                         } else {
@@ -1103,11 +948,9 @@ pub fn WordWorkspace() -> Element {
                     });
                 },
             }
-            OpenConfigDialog {
+            OpenDocumentDialog {
                 visible: open_dialog_visible(),
                 path_input: open_path_input(),
-                read_only_mode: open_read_only_mode(),
-                auto_detect_encoding: open_auto_detect_encoding(),
                 browse_pending: browse_pending(),
                 open_pending: open_pending(),
                 on_close: move |_| {
@@ -1116,8 +959,6 @@ pub fn WordWorkspace() -> Element {
                     open_dialog_visible.set(false);
                 },
                 on_path_input: move |value| open_path_input.set(value),
-                on_toggle_read_only: move |_| open_read_only_mode.set(!open_read_only_mode()),
-                on_toggle_auto_detect: move |_| { open_auto_detect_encoding.set(!open_auto_detect_encoding()) },
                 on_browse: move |_| {
                     #[cfg(feature = "desktop")]
                     {
@@ -1139,8 +980,6 @@ pub fn WordWorkspace() -> Element {
                 on_confirm: move |_| {
                     handle_open_document_from_path(
                         open_path_input(),
-                        open_read_only_mode(),
-                        open_auto_detect_encoding(),
                         OpenDocumentState {
                             active_tab,
                             document,
@@ -1164,6 +1003,7 @@ pub fn WordWorkspace() -> Element {
             }
             StatusBar {
                 zoom,
+                fit_width,
                 editor_mode: editor_mode(),
                 markdown_preview_open: markdown_preview_open(),
                 status_hint: status_hint(),

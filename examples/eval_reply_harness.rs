@@ -1,7 +1,7 @@
 //! Desktop regression: emulate prompt JS query collection before Rust polls
 //! a result. Run with `cargo run --offline --example eval_reply_harness`.
 #[cfg(feature = "desktop")]
-#[path = "../src/components/word/javascript.rs"]
+#[path = "../src/components/word/platform/javascript.rs"]
 mod javascript;
 #[cfg(feature = "desktop")]
 use dioxus::prelude::*;
@@ -49,7 +49,8 @@ async fn check() -> Result<(), String> {
     // Dioxus normally receives this `drop` message from FinalizationRegistry.
     // Trigger it deterministically after query completion to test the same
     // ownership path without relying on a particular WebKit GC schedule.
-    eval_reply::<()>(r#"
+    eval_reply::<()>(
+        r#"
         // The fixture supplies collection notifications itself; avoid a later
         // duplicate notification for a slab index that has already been reused.
         window.finalizationRegistry = { register() {} };
@@ -65,20 +66,34 @@ async fn check() -> Result<(), String> {
             };
             return query;
         };
-    "#).await?;
+    "#,
+    )
+    .await?;
     let raw = document::eval("return 'snapshot';");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    if !matches!(raw.join::<String>().await, Err(document::EvalError::Finished)) {
+    if !matches!(
+        raw.join::<String>().await,
+        Err(document::EvalError::Finished)
+    ) {
         return Err("Fixture did not reproduce the original Finished error".into());
     }
     for index in 0..20 {
         let text: String = eval_reply(&format!("return '正文-{index}';")).await?;
-        if text != format!("正文-{index}") { return Err("Snapshot mismatch".into()); }
+        if text != format!("正文-{index}") {
+            return Err("Snapshot mismatch".into());
+        }
     }
-    if eval_reply::<Option<String>>("return null;").await?.is_some() {
+    if eval_reply::<Option<String>>("return null;")
+        .await?
+        .is_some()
+    {
         return Err("Null response changed".into());
     }
-    if !eval_reply::<String>("throw new Error('expected-test-error');").await.unwrap_err().contains("expected-test-error") {
+    if !eval_reply::<String>("throw new Error('expected-test-error');")
+        .await
+        .unwrap_err()
+        .contains("expected-test-error")
+    {
         return Err("JS error was swallowed".into());
     }
     let pending = spawn(async {
@@ -88,6 +103,8 @@ async fn check() -> Result<(), String> {
     pending.cancel();
     tokio::time::sleep(Duration::from_millis(200)).await;
     let active: usize = eval_reply("return window.__msg_queues.filter(Boolean).length;").await?;
-    if active != 1 { return Err(format!("Leaked query after cancellation: {active}")); }
+    if active != 1 {
+        return Err(format!("Leaked query after cancellation: {active}"));
+    }
     Ok(())
 }

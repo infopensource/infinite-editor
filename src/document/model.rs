@@ -12,6 +12,28 @@ pub const LAYOUT_VERSION: u32 = 1;
 pub struct ProjectDocument {
     pub markdown: String,
     pub layout: LayoutDocument,
+    /// Only package documents have internal entries. A standalone Markdown file has none.
+    pub package: Option<PackageContents>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageContents {
+    pub document: String,
+    pub layout: String,
+    pub files: std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    /// Includes resource-only changes so deletion also participates in dirty checks.
+    pub revision: u64,
+}
+
+impl Default for PackageContents {
+    fn default() -> Self {
+        Self {
+            document: "document.md".into(),
+            layout: "document.layout.toml".into(),
+            files: Default::default(),
+            revision: 0,
+        }
+    }
 }
 
 impl ProjectDocument {
@@ -19,7 +41,30 @@ impl ProjectDocument {
         Self {
             markdown,
             layout: LayoutDocument::default(),
+            package: None,
         }
+    }
+
+    pub fn new_package(markdown: String) -> Self {
+        Self::new(markdown).into_package()
+    }
+
+    /// Explicit conversion used when creating or saving a document package.
+    pub fn into_package(mut self) -> Self {
+        self.package.get_or_insert_with(PackageContents::default);
+        self
+    }
+
+    pub fn package_contents(&self) -> Result<&PackageContents, String> {
+        self.package
+            .as_ref()
+            .ok_or_else(|| "当前是独立 Markdown 文件，没有文档包".into())
+    }
+
+    pub fn package_contents_mut(&mut self) -> Result<&mut PackageContents, String> {
+        self.package
+            .as_mut()
+            .ok_or_else(|| "当前是独立 Markdown 文件，没有文档包".into())
     }
 
     /// Freeze inherited presentation preferences for an asynchronous export.

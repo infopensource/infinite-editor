@@ -6,7 +6,7 @@
 
 /* Compact application title bar. */
 .title-bar {
-    grid-template-columns: minmax(160px, 1fr) minmax(140px, 460px) auto;
+    grid-template-columns: minmax(0, 1fr) clamp(160px, 24vw, 280px) auto;
     gap: 20px;
     padding: 0 0 0 12px;
     background: var(--ie-title-background, #244f77);
@@ -48,7 +48,7 @@
 .title-search-trigger:hover { background: #ffffff16; }
 .title-search-trigger kbd { margin-left: auto; font: inherit; font-size: 10px; opacity: .6; }
 .title-search-panel {
-    position: absolute; right: 0; top: calc(100% + 6px); width: 100%;
+    position: absolute; right: 0; top: calc(100% + 6px); width: min(340px, calc(100vw - 120px));
     max-width: calc(100vw - 24px); box-sizing: border-box; padding: 6px 8px; border-radius: 5px;
     background: #fff; color: #344454; border: 1px solid #d8e0e7;
     box-shadow: 0 3px 10px #152a401a;
@@ -99,4 +99,3 @@
 #title-replace-toggle { padding: 3px 6px; border-color: transparent; background: transparent; }
 #title-replace-toggle[aria-expanded="true"] { background: #e8f0f7; }
 #title-replace-section[hidden] { display: none; }
-@media (max-width: 760px) { .title-search-panel { width: 320px; } }

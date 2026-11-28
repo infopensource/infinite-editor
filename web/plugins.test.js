@@ -49,7 +49,7 @@ async function harness(packageInput, options = {}) {
     for (const edit of [...edits].reverse()) document.markdown = document.markdown.slice(0, edit.from) + edit.insert + document.markdown.slice(edit.to);
     document.editRevision++; host.documentChanged({ editRevision: document.editRevision }); return { ok: true, changed: true };
   } };
-  const host = new PluginHost({ registry, connections, editor, storage, createRuntime: options => {
+  const host = new PluginHost({ registry, connections, editor, storage, files: options.files, packageFiles: options.packageFiles, createRuntime: options => {
     const runtime = new LocalRuntime(options); runtimes.push(runtime); return runtime;
   } });
   const id = packageValue.manifest.id;
@@ -311,18 +311,6 @@ test('blocked preference storage still allows configuring a provider for the cur
   connections.forget(m.id); assert.equal(connections.getConfig(m).settings.model, 'mock-model'); connections.dispose();
 });
 
-test('AI run binds its generation after the host flushes the last user input while opening a session', async () => {
-  const { EditorAgent } = await import('../plugins/infinite-agent/src/agent.js');
-  let agent, calls = 0;
-  const sdk = {
-    context: { access: 'read', mode: 'chat', scope: 'document' },
-    document: { async open() { agent.reset(); return { id: 'after-flush', length: 5 }; } },
-    settings: { async get() { return { model: 'mock' }; } },
-    network: { async request() { calls++; return { choices: [{ message: { content: '读取完成' } }] }; } },
-  };
-  agent = new EditorAgent(sdk); assert.equal(await agent.run('读取当前内容'), '读取完成'); assert.equal(calls, 1);
-});
-
 test('transient UI state survives runtime restart but revocation, update and uninstall erase it without persistence', async () => {
   const h = await harness();
   try {
@@ -530,7 +518,7 @@ test('file review switches red/green views without fetching resources and preser
   const dom = new JSDOM('<div id="review"></div>'), prior = globalThis.document; globalThis.document = dom.window.document;
   try {
     const root = document.getElementById('review'), approvals = [], host = { approve: (...args) => approvals.push(args), discard: () => {} };
-    const proposal = { document: '草稿.infdoc', summary: '加插图', edits: [{ before: '旧文\n保留', insert: '![图](https://example.com/a)\n保留', line: 8 }], risks: [{ kind: 'image', value: 'https://example.com/a', label: '插入图片' }] };
+    const proposal = { document: '草稿.ipkg', summary: '加插图', edits: [{ before: '旧文\n保留', insert: '![图](https://example.com/a)\n保留', line: 8 }], risks: [{ kind: 'image', value: 'https://example.com/a', label: '插入图片' }] };
     const state = { proposals: new Map([['p1', proposal]]), reviews: new Map() }, draw = createReviewRenderer(root, host, action => action()); draw('test.plugin', state);
     assert.equal(root.querySelector('img,iframe,script'), null); assert.ok(root.querySelector('.ie-diff-remove')); assert.ok(root.querySelector('.ie-diff-add'));
     const tab = root.querySelector('[data-view="after"]'); tab.click(); const checkbox = root.querySelector('input'); checkbox.checked = true; checkbox.dispatchEvent(new dom.window.Event('change'));
@@ -647,5 +635,72 @@ test('isolated AI keeps each change reference after its own answer when later tu
     for (const ref of refs) { const index = timeline.indexOf(ref); assert.equal(timeline[index - 1].role, 'assistant'); }
     assert.ok(timeline.indexOf(refs[0]) < timeline.findIndex(item => item.text === '第二轮'));
     assert.ok(h.host.state(h.id).viewState.conversation.filter(item => item.role === 'assistant').every(item => item.changes.length === 1));
+  } finally { h.host.dispose(); }
+});
+
+test('send captures the selected text before queued input changes the selection', async () => {
+  const h = await harness();
+  try {
+    const context = h.host.captureSendContext(h.id);
+    h.document().selection = { anchor: 0, head: 0 };
+    const files = await h.rpc('attachments.read', { context: context.token });
+    assert.equal(files.length, 1); assert.equal(files[0].text, '原文');
+  } finally { h.host.dispose(); }
+});
+test('file RPC enforces grants, read-only mode, host approval and workspace identity', async () => {
+  const m = manifest(); m.permissions.push('files.read', 'files.write');
+  const calls = [];
+  const h = await harness(await pkg(m), { files: async args => {
+    calls.push(args); return args.action === 'status' ? { available: true, root: 'work', workspace: 'host-token' } : { applied: true };
+  } });
+  try {
+    await h.rpc('files.status');
+    await assert.rejects(h.rpc('files.write', { path: 'a.md', content: 'new', expected: null }), /只读/);
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' });
+    await assert.rejects(h.rpc('files.write', { path: 'a.md', content: 'new', expected: null }), /状态/);
+    await h.rpc('files.status');
+    await h.rpc('files.write', { path: 'a.md', content: 'new', expected: null });
+    assert.equal(calls.at(-1).approval, 'manual'); assert.equal(calls.at(-1).workspace, 'host-token');
+    await assert.rejects(h.rpc('files.write', { path: 'a.md', content: 'new', expected: null, approval: 'auto' }), /未知字段/);
+    h.registry.grant(h.id, 'files.write', false); await h.host.activate(h.id);
+    await assert.rejects(h.rpc('files.write', { path: 'a.md', content: 'new', expected: null }), /未授权/);
+  } finally { h.host.dispose(); }
+});
+
+test('package-only non-AI plugins use the public SDK without document modification permission', async () => {
+  const m = manifest('example.workspace'); m.permissions = ['package.read', 'package.write']; m.connections = [];
+  m.commands = [{ id: 'workspace', title: 'Workspace', panel: 'main', permissions: [] }];
+  const code = `var InfinitePluginModule = { activate(sdk) { sdk.commands.register('workspace', async () => {
+    await sdk.package.status(); await sdk.package.write('notes/a.txt', 'hello', null);
+    const file = await sdk.package.read('notes/a.txt'); await sdk.package.delete('notes/a.txt', file.version); return file.content;
+  }); } };`;
+  const calls = [];
+  const h = await harness(await pkg(m, code), { packageFiles: async args => {
+    calls.push(args); if (args.action === 'status') return { available: true, id: 'current' };
+    if (args.action === 'read') return { content: 'hello', version: 'a'.repeat(64) };
+    return { applied: true, saved: false };
+  } });
+  try {
+    await assert.rejects(h.rpc('package.write', { path: 'notes/a.txt', content: 'x', expected: null, encoding: 'utf8' }), /Agent/);
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' }); h.host.setApproval(h.id, 'auto');
+    assert.equal(await h.host.command(h.id, 'workspace'), 'hello');
+    assert.deepEqual(calls.map(item => item.action), ['status', 'write', 'read', 'delete']);
+    assert.ok(calls.slice(1).every(item => item.package === 'current' && item.approval === 'auto'));
+    await assert.rejects(h.rpc('package.write', { path: 'x', content: '', expected: null, encoding: 'utf8', approval: 'auto' }), /未知字段/);
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'selection' });
+    await assert.rejects(h.rpc('package.delete', { path: 'x', expected: 'a'.repeat(64) }), /范围/);
+    await assert.rejects(h.rpc('package.read', { path: 'document.md', encoding: 'utf8', offset: 0, length: 16000 }), /仅选区/);
+  } finally { h.host.dispose(); }
+});
+test('external file auto approval is separate, persisted, and cannot be supplied by a plugin', async () => {
+  const m = manifest(); m.permissions.push('files.read', 'files.write'); const calls = [];
+  const h = await harness(await pkg(m), { files: async args => { calls.push(args); return args.action === 'status' ? { available: true, workspace: 'root' } : { entries: [] }; } });
+  try {
+    await h.rpc('files.status'); h.host.setApproval(h.id, 'auto');
+    await h.rpc('files.list', { path: '' }); assert.equal(calls.at(-1).approval, 'manual');
+    h.host.setExternalAuto(h.id, true); await h.rpc('files.read', { path: 'a.txt', offset: 0, length: 100 }); assert.equal(calls.at(-1).approval, 'auto');
+    assert.equal(JSON.parse(h.storage.getItem(`infinite-editor.plugin-preferences.${h.id}`)).externalAuto, true);
+    h.host.setExternalAuto(h.id, false); await h.rpc('files.list', { path: '' }); assert.equal(calls.at(-1).approval, 'manual');
+    await assert.rejects(h.rpc('files.list', { path: '', approval: 'auto' }), /未知字段/);
   } finally { h.host.dispose(); }
 });

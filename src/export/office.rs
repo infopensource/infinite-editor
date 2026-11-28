@@ -196,15 +196,34 @@ mod tests {
 <tr><td>Below</td></tr>
 </tbody></table>"#.into());
         for (extension, format, part, markup) in [
-            ("docx", OfficeFormat::Docx, "word/document.xml", ["<w:vMerge", "<w:gridSpan", "<w:numPr"]),
-            ("odt", OfficeFormat::Odt, "content.xml", ["table:number-rows-spanned", "table:number-columns-spanned", "<text:list"]),
+            (
+                "docx",
+                OfficeFormat::Docx,
+                "word/document.xml",
+                ["<w:vMerge", "<w:gridSpan", "<w:numPr"],
+            ),
+            (
+                "odt",
+                OfficeFormat::Odt,
+                "content.xml",
+                [
+                    "table:number-rows-spanned",
+                    "table:number-columns-spanned",
+                    "<text:list",
+                ],
+            ),
         ] {
             let target = directory.join(format!("table.{extension}"));
             export_office(&target, &document, &ResourceBundle::default(), format).unwrap();
             let mut archive = zip::ZipArchive::new(std::fs::File::open(target).unwrap()).unwrap();
             let mut xml = String::new();
             std::io::Read::read_to_string(&mut archive.by_name(part).unwrap(), &mut xml).unwrap();
-            for token in markup.into_iter().chain(["First paragraph", "Second paragraph", "List item", "Below"]) {
+            for token in markup.into_iter().chain([
+                "First paragraph",
+                "Second paragraph",
+                "List item",
+                "Below",
+            ]) {
                 assert!(xml.contains(token), "{extension} missing {token}: {xml}");
             }
         }

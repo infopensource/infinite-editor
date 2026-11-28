@@ -4,6 +4,7 @@ import { createAttachmentViewer } from './attachment_view.js';
 import { readAttachment } from './attachments.js';
 import { createReviewRenderer } from './review.js';
 import { createManager } from './manager.js';
+import { createPluginSettings } from './settings.js';
 const input = (type, value = '') => { const el = node('input', null, { type, autocomplete: 'off' }); el.value = value; return el; };
 export function createPluginPanel({ target, root, host, registry, connections, catalog, onDispose }) {
   let selected = null, selectedPanel = null, view = 'manager', treeReference = null, scheduled = false, disposed = false, noticeReference, contributionsSignature = '';
@@ -18,7 +19,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     await host.activate(id); draw(); content.querySelector('textarea')?.focus();
   }));
   const settingsToggle = iconButton('settings', '连接与插件设置', () => {
-    const settings = controls.querySelector('.plugin-settings'); if (settings) { settings.hidden = !settings.hidden; if (!settings.hidden) settings.querySelector('input')?.focus(); }
+    const settings = controls.querySelector('.plugin-settings'); if (settings) { settings.hidden = !settings.hidden; if (!settings.hidden) { settings.loadModels?.(); settings.querySelector('input')?.focus(); } }
   });
   const refresh = iconButton('refresh', '刷新插件列表', () => manager.draw());
   headerActions.append(newSession, settingsToggle, refresh, iconButton('close', '隐藏侧栏', close)); header.append(heading, headerActions);
@@ -37,7 +38,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   function notify(error) { status.textContent = error?.message || String(error); status.hidden = false; status.dataset.hostError = 'true'; status.dataset.hostMessage = status.textContent; }
   async function safe(action) { delete status.dataset.hostError; try { return await action(); } catch (error) { notify(error); } }
   const manager = createManager({ registry, host, catalog, safe, notify, openPanel: showExtension,
-    openSettings: async id => { await showExtension(id, host.manifest(id).panels?.[0]?.id); controls.querySelector('.plugin-settings')?.removeAttribute('hidden'); }, changed: () => draw(true) });
+    openSettings: async id => { await showExtension(id, host.manifest(id).panels?.[0]?.id); const settings = controls.querySelector('.plugin-settings'); settings?.removeAttribute('hidden'); settings?.loadModels?.(); }, changed: () => draw(true) });
   const sharedResize = document.getElementById('workspace-sidebar-resize');
   const resize = sharedResize || node('div', null, { class: 'plugin-panel-resize', role: 'separator', tabindex: '0', 'aria-label': '调整侧栏宽度', 'aria-orientation': 'vertical', 'aria-valuemin': '280', 'aria-valuemax': '640' });
   let dragging = false;
@@ -117,45 +118,22 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     approvalMenu = menu(state.approval === 'auto' ? '自动批准' : '审阅', '修改批准方式', [
       { id: 'manual', title: '逐次审阅' }, { id: 'auto', title: '自动批准普通修改' },
     ], state.approval, value => host.setApproval(owner, value));
+    const externalAuto = input('checkbox'); externalAuto.checked = state.externalAuto;
+    externalAuto.dataset.externalAuto = 'true';
+    externalAuto.addEventListener('change', () => safe(() => host.setExternalAuto(owner, externalAuto.checked)));
+    approvalMenu.querySelector('.plugin-access-options').append(field('自动批准包外文件操作', externalAuto), node('small', '仅在开启自动批准后生效；关闭后，包外目录浏览、读取和写入均逐次授权。'));
     approvalMenu.classList.add('plugin-approval-menu'); approvalMenu.querySelector('summary').prepend(icon('shield', 13));
-    if (!manifest.permissions.includes('document.propose')) approvalMenu.hidden = true;
+    if (!['document.propose', 'package.write', 'files.write'].some(permission => manifest.permissions.includes(permission))) approvalMenu.hidden = true;
     controls.append(attachmentMenu, approvalMenu);
 
-    const config = connections.getConfig(manifest), settings = node('section', null, { class: 'plugin-settings', 'aria-label': '连接与插件设置' }); settings.hidden = true;
-    const settingsHeader = node('div', null, { class: 'plugin-settings-header' }); settingsHeader.append(node('strong', '连接与设置'), iconButton('close', '关闭设置', () => { settings.hidden = true; })); settings.append(settingsHeader);
-    if (connections.warning) settings.append(node('p', connections.warning, { class: 'plugin-tone-error' }));
-    const settingInputs = new Map(), baseInputs = new Map(), keyInputs = new Map();
-    for (const spec of manifest.settings ?? []) {
-      const el = spec.type === 'select' ? node('select') : input(spec.type === 'boolean' ? 'checkbox' : 'text');
-      if (spec.type === 'select') for (const option of spec.options) el.append(node('option', option, { value: option }));
-      if (spec.type === 'boolean') el.checked = config.settings[spec.id]; else el.value = config.settings[spec.id];
-      el.dataset.setting = spec.id; settingInputs.set(spec.id, { el, spec }); settings.append(field(spec.title, el));
-    }
-    for (const connection of manifest.connections ?? []) {
-      const base = input('url', config.bases[connection.id]); base.dataset.connection = connection.id; baseInputs.set(connection.id, base);
-      const key = input('password'); key.placeholder = connections.hasKey(owner, connection.id) ? '已保存；留空保留当前密钥' : '输入密钥或粘贴连接 JSON'; key.dataset.private = 'true'; keyInputs.set(connection.id, key);
-      key.addEventListener('paste', event => {
-        const value = event.clipboardData?.getData('text')?.trim(); if (!value?.startsWith('{')) return;
-        try {
-          const imported = JSON.parse(value); if (imported._type !== 'newapi_channel_conn' || typeof imported.key !== 'string' || typeof imported.url !== 'string') return;
-          const url = new URL(imported.url); if (url.pathname === '/') url.pathname = new URL(connection.defaultBase).pathname;
-          event.preventDefault(); base.value = url.href.replace(/\/+$/, ''); key.value = imported.key;
-        } catch { /* Ordinary text paste remains available. */ }
-      });
-      settings.append(field(`${connection.title} · 地址`, base), field('API 密钥', key));
-    }
-    if (settingInputs.size || baseInputs.size) settings.append(button('保存设置', () => safe(async () => {
-      const next = { settings: {}, bases: {} }, secrets = {};
-      for (const [id, { el, spec }] of settingInputs) next.settings[id] = spec.type === 'boolean' ? el.checked : el.value;
-      for (const [id, el] of baseInputs) next.bases[id] = el.value.trim();
-      for (const [id, el] of keyInputs) if (el.value.trim()) secrets[id] = el.value;
-      await connections.configure(manifest, next, secrets);
-      for (const el of keyInputs.values()) el.value = '';
-      host.deactivate(owner); await host.activate(owner); host.state(owner).notice = '设置已保存'; treeReference = null; draw(true);
-    })));
-    if (keyInputs.size) settings.append(button('删除已保存的密钥', () => safe(async () => {
-      host.deactivate(owner); await connections.clearSaved(manifest); await host.activate(owner); host.state(owner).notice = '已保存的密钥已删除'; treeReference = null; draw(true);
-    })));
+    const settings = createPluginSettings({ manifest, connections,
+      onSave: async () => {
+        host.deactivate(owner); await host.activate(owner); host.state(owner).notice = '设置已保存'; treeReference = null; draw(true);
+      },
+      onDelete: async () => {
+        host.deactivate(owner); await connections.clearSaved(manifest); await host.activate(owner); host.state(owner).notice = '已保存的密钥已删除'; treeReference = null; draw(true);
+      },
+    });
     controls.append(settings);
     stopButton = button('', () => safe(async () => {
       host.deactivate(owner); await host.activate(owner); host.state(owner).notice = '任务已停止'; treeReference = null; draw();
@@ -220,7 +198,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
           const generation = state.generation;
           try {
             const submit = tree.type === 'conversation' && tree.children[1].children.some(item => item.type === 'row' ? item.children.some(child => child.shortcut && child.action === action) : item.shortcut && item.action === action);
-            if (submit && state.attachments.pending.length) payload.context = host.captureAttachments(owner);
+            if (submit) payload.context = host.captureSendContext(owner);
             await host.invoke(owner, 'action', action, payload);
           }
           catch (error) { if (state.generation === generation) notify(error); }
@@ -242,7 +220,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
         if (approvalMenu.parentNode !== row) accessBar.after(approvalMenu);
         const modelText = row.querySelector(':scope > .plugin-node-text');
         if (modelText) {
-          const modelChip = button(modelText.textContent, () => { const settings = controls.querySelector('.plugin-settings'); settings.hidden = false; settings.querySelector('input')?.focus(); });
+          const modelChip = button(modelText.textContent, () => { const settings = controls.querySelector('.plugin-settings'); settings.hidden = false; settings.openTab?.('models'); settings.querySelector('[data-setting="model"]')?.focus(); });
           modelChip.className = 'plugin-model-chip'; modelChip.title = `模型：${modelText.textContent} · 点击配置`;
           const existing = row.querySelector('.plugin-model-chip');
           if (existing) { existing.textContent = modelText.textContent; existing.title = modelChip.title; } else modelText.after(modelChip);

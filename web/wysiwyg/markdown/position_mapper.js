@@ -1,4 +1,5 @@
 import { BLOCK_METADATA, blockMetadata } from "./block_metadata.js";
+import { parseFontSpan } from "../../font_format.js";
 import { isTableMetadata } from "../tables/format.js";
 import { tableNoteDefinitions, tableTextRanges } from "../tables/html.js";
 import { readGridTable } from "../tables/grid.js";
@@ -22,8 +23,11 @@ function astLeaves(documentNode) {
   ]));
   const output = [];
   const visit = (nodes, parentPath = []) => {
+    let fontDepth = 0;
     nodes.forEach((node, index) => {
       const path = [...parentPath, index];
+      if (node.kind === "opaque_inline" && parseFontSpan(node.source)) { fontDepth++; return; }
+      if (node.kind === "opaque_inline" && node.source === "</span>" && fontDepth > 0) { fontDepth--; return; }
       if (node.kind === "opaque_inline" && (BLOCK_METADATA.test(node.source) || isTableMetadata(node.source))
         && nodes.slice(index + 1).every(next => next.kind === "opaque_inline" && (BLOCK_METADATA.test(next.source) || isTableMetadata(next.source)))) return;
       if (node.kind === "paragraph") {

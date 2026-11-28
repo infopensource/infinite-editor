@@ -9,13 +9,17 @@ import { tableNoteDefinitions } from '../tables/html.js';
 export class MarkdownProjection {
   constructor() {
     this.blocks = new WeakMap();
-    this.documents = new WeakMap();
-    this.originals = new WeakMap();
+    // Undo history keeps old document nodes alive. A WeakMap keyed by those
+    // nodes would retain a full Markdown string and index for every edit.
+    // Keep only the current full snapshot; block caches still share unchanged
+    // content across edits and history restores.
+    this.latest = null;
+    this.original = null;
     this.stats = { serializedBlocks: 0, parsedBlocks: 0 };
   }
 
   remember(documentNode, markdown, mapper) {
-    this.originals.set(documentNode, { markdown, mapper });
+    this.original = { documentNode, markdown, mapper };
   }
 
   block(node) {
@@ -75,8 +79,7 @@ export class MarkdownProjection {
   }
 
   snapshot(documentNode) {
-    let result = this.documents.get(documentNode);
-    if (result) return result;
+    if (this.latest?.documentNode === documentNode) return this.latest.result;
     const chunks = [];
     const entries = [];
     let length = 0;
@@ -124,14 +127,14 @@ export class MarkdownProjection {
       sourceToProseMirror: position => map(Math.max(0, Math.min(Number(position) || 0, length)), 'source', 'pm', 'sourceToProseMirror', 1),
       proseMirrorToSource: position => map(Math.max(0, Math.min(Number(position) || 0, documentNode.content.size)), 'pm', 'source', 'proseMirrorToSource', 0),
     };
-    result = { markdown: chunks.join(''), mapper };
-    this.documents.set(documentNode, result);
+    const result = { markdown: chunks.join(''), mapper };
+    this.latest = { documentNode, result };
     return result;
   }
 
   sourceMapper(documentNode, markdown) {
-    const original = this.originals.get(documentNode);
-    if (original?.markdown === markdown) return original.mapper;
+    const original = this.original;
+    if (original?.documentNode === documentNode && original.markdown === markdown) return original.mapper;
     const snapshot = this.snapshot(documentNode);
     if (snapshot.markdown === markdown) return snapshot.mapper;
     // An externally supplied source may preserve noncanonical spelling.

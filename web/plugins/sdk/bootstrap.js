@@ -39,6 +39,19 @@ export const SDK_BOOTSTRAP = String.raw`
         } finally { await call('network.stream.close', { stream: opened.stream }).catch(() => {}); }
       }
     }),
+    package: Object.freeze({
+      status: () => call('package.status'),
+      list: (path = '') => call('package.list', { path }),
+      read: (path, encoding = 'utf8', offset = 0, length = 16000) => call('package.read', { path, encoding, offset, length }),
+      write: (path, content, expected = null, encoding = 'utf8') => call('package.write', { path, content, expected, encoding }),
+      delete: (path, expected) => call('package.delete', { path, expected }),
+    }),
+    files: Object.freeze({
+      status: () => call('files.status'),
+      list: (path = '') => call('files.list', { path }),
+      read: (path, offset = 0, length = 16000) => call('files.read', { path, offset, length }),
+      write: (path, content, expected = null) => call('files.write', { path, content, expected }),
+    }),
     changes: Object.freeze({ get: id => call('changes.get', { id }), list: () => call('changes.list'), show: (id, hunk = 0) => call('changes.show', { id, hunk }), hide: () => call('changes.hide') }),
     attachments: Object.freeze({ read: context => call('attachments.read', { context }) }),
     settings: Object.freeze({ get: () => call('settings.get') }),

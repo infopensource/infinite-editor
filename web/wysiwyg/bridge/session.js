@@ -1,4 +1,4 @@
-import { toolbarCommands } from "../commands/toolbar.js";
+import { toolbarCommands, fontFormattingCommand } from "../commands/toolbar.js";
 import { blockCommands } from "../commands/blocks.js";
 import { tableDimensions } from "../../table_insert.js";
 import { openTablePicker, closeTablePicker } from "../../table_picker.js";
@@ -409,14 +409,13 @@ export class WysiwygBridgeSession {
 
   command(name) {
     if (this.destroyed) return { ok: false, changed: false, error: "WYSIWYG 会话已销毁" };
+    if (this.editor.compositionActive || this.editor.view.composing) return { ok: true, changed: false, deferred: true };
     if (name === 'table_edit:layout' || name === 'table_edit:delete-menu') {
-      if (this.editor.compositionActive || this.editor.view.composing) return { ok: true, changed: false, deferred: true };
       const tools = tableToolsFor(this.editor.view);
       const opened = name === 'table_edit:layout' ? tools?.openLayout() : tools?.openDeleteMenu();
       return { ok: true, changed: false, opened: !!opened };
     }
     if (name === 'table_picker') {
-      if (this.editor.compositionActive || this.editor.view.composing) return { ok: true, changed: false, deferred: true };
       this.flushChange('wysiwyg-before-table-picker');
       const doc = this.editor.state.doc;
       openTablePicker({ onInsert: (rows, columns, header) => {
@@ -430,7 +429,7 @@ export class WysiwygBridgeSession {
       return this.historyCommand(name);
     }
     const dimensions = tableDimensions(name);
-    const command = this.commands[name] ?? tableRibbonCommand(name) ?? (dimensions
+    const command = this.commands[name] ?? tableRibbonCommand(name) ?? fontFormattingCommand(name, wysiwygSchema) ?? (dimensions
       ? blockCommands(wysiwygSchema).table(dimensions.rows, dimensions.columns)
       : null);
     if (!command) return { ok: false, changed: false, error: `未知 WYSIWYG 命令：${name}` };

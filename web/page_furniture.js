@@ -79,9 +79,6 @@ export function parsePageFields(text) {
   return text.split(/(\{pages?\})/g).filter(Boolean).map(value => value === '{page}'
     ? { kind: 'page' } : value === '{pages}' ? { kind: 'pages' } : { kind: 'text', value });
 }
-export function formatPageFields(parts = []) {
-  return parts.filter(part => part.kind !== 'image').map(part => part.kind === 'text' ? part.value : `{${part.kind}}`).join('');
-}
 export function resolvePageFields(parts = [], page, pages) {
   return parts.map(part => part.kind === 'page' ? page : part.kind === 'pages' ? pages : part.value ?? '').join('');
 }

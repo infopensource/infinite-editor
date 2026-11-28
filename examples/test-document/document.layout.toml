@@ -4,7 +4,7 @@ version = 1
 [document]
 title = "Infinite Editor 全功能演示"
 source = "document.md"
-source_hash = "sha256:5c0c78183d7fa53cbd3ad7bf58d8efbfefb51b701d8285b156f7aab82437c45a"
+source_hash = "sha256:2e56d13e114a45c1af9d9fb4a61b5e63a76b2e55554e3898823c6daccafb204b"
 
 [paper]
 mode = "a4"

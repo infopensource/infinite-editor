@@ -1,11 +1,11 @@
 use markdown::mdast::Node;
 use std::collections::HashSet;
 
-use super::{document_html, grid_table, html_table};
 use super::table_alignment::render_cell_alignment;
 use super::table_format::render_table_format;
 use super::word_count::WordCounter;
 use super::InfiniteAstDocument;
+use super::{document_html, grid_table, html_table};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditorMode {
@@ -36,7 +36,9 @@ impl ParserGateway {
     }
 
     pub fn render_html(&self, source: &str) -> Result<String, ParseError> {
-        if let Some(html) = document_html::render_grid_markdown(source).map_err(|message| ParseError { message })? {
+        if let Some(html) =
+            document_html::render_grid_markdown(source).map_err(|message| ParseError { message })?
+        {
             return Ok(html);
         }
         self.render_html_with_table_notes(source, None)
@@ -51,7 +53,9 @@ impl ParserGateway {
         let markdown = tables.as_ref().map_or(source, |(markdown, _)| markdown);
         markdown::to_html_with_options(markdown, &math_options())
             .map(|html| {
-                let mut html = render_cell_alignment(&render_table_format(&render_paragraph_metadata(&render_explicit_line_breaks(&html))));
+                let mut html = render_cell_alignment(&render_table_format(
+                    &render_paragraph_metadata(&render_explicit_line_breaks(&html)),
+                ));
                 if let Some((_, replacements)) = tables {
                     for (marker, table) in replacements {
                         html = html.replace(&marker, &table);
@@ -72,7 +76,12 @@ impl ParserGateway {
     pub fn word_count(&self, source: &str) -> usize {
         let mut counter = WordCounter::default();
         match grid_table::parse(source, None) {
-            Ok(document) => count_visible_words(&document.root, &mut counter, &document.grids, &document.notes),
+            Ok(document) => count_visible_words(
+                &document.root,
+                &mut counter,
+                &document.grids,
+                &document.notes,
+            ),
             Err(_) => counter.push_str(source),
         }
         counter.finish()
@@ -186,9 +195,13 @@ fn render_paragraph_metadata(html: &str) -> String {
 fn render_explicit_line_breaks(html: &str) -> String {
     let mut output = String::with_capacity(html.len());
     let mut rest = html;
+    let mut font_depth = 0;
     while let Some(code_start) = rest.find("<code") {
         let (ordinary, code_and_rest) = rest.split_at(code_start);
-        output.push_str(&replace_escaped_br(ordinary));
+        output.push_str(&render_font_spans(
+            &replace_escaped_br(ordinary),
+            &mut font_depth,
+        ));
         let Some(code_end) = code_and_rest.find("</code>") else {
             output.push_str(code_and_rest);
             return output;
@@ -197,7 +210,10 @@ fn render_explicit_line_breaks(html: &str) -> String {
         output.push_str(&code_and_rest[..end]);
         rest = &code_and_rest[end..];
     }
-    output.push_str(&replace_escaped_br(rest));
+    output.push_str(&render_font_spans(
+        &replace_escaped_br(rest),
+        &mut font_depth,
+    ));
     // markdown-rs formats a hard break as `<br>\n`. With `white-space:
     // break-spaces`, that source-formatting newline would paint a second blank
     // line after the actual BR. Soft line breaks remain untouched.
@@ -213,6 +229,54 @@ fn replace_escaped_br(value: &str) -> String {
         .replace("&lt;br/&gt;", "<br>")
         .replace("&lt;br /&gt;", "<br>")
         .replace("&lt;br&gt;", "<br>")
+}
+
+// Accept only the font spans emitted by the editor. All other raw HTML stays escaped.
+fn render_font_spans(value: &str, depth: &mut usize) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("&lt;") {
+        output.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some(end) = rest.find("&gt;") else { break };
+        let end = end + "&gt;".len();
+        let token = rest[..end].replace("&quot;", "\"");
+        let style = token
+            .strip_prefix("&lt;span style=\"")
+            .and_then(|token| token.strip_suffix("\"&gt;"));
+        let valid = style.is_some_and(|style| {
+            if let Some(family) = style.strip_prefix("font-family:") {
+                !family.is_empty()
+                    && family.chars().count() <= 100
+                    && family
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-'))
+            } else if let Some(size) = style
+                .strip_prefix("font-size:")
+                .and_then(|size| size.strip_suffix("pt"))
+            {
+                !size.is_empty()
+                    && size.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                    && size
+                        .parse::<f32>()
+                        .is_ok_and(|size| (1.0..=512.0).contains(&size))
+            } else {
+                false
+            }
+        });
+        if valid {
+            output.push_str(&format!("<span style=\"{}\">", style.unwrap()));
+            *depth += 1;
+        } else if token == "&lt;/span&gt;" && *depth > 0 {
+            output.push_str("</span>");
+            *depth -= 1;
+        } else {
+            output.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    output.push_str(rest);
+    output
 }
 
 pub(crate) fn math_parse_options() -> markdown::ParseOptions {
@@ -236,7 +300,10 @@ fn count_visible_words(
     notes: &HashSet<String>,
 ) {
     if matches!(node, Node::Paragraph(_) | Node::Table(_)) {
-        if let Some(grid) = node.position().and_then(|position| grids.get(&position.start.offset)) {
+        if let Some(grid) = node
+            .position()
+            .and_then(|position| grids.get(&position.start.offset))
+        {
             for cell in grid.table.rows.iter().flat_map(|row| &row.cells) {
                 counter.boundary();
                 if let Ok(document) = grid_table::parse(&cell.source, Some(notes)) {
@@ -283,7 +350,10 @@ fn count_visible_words(
         Node::ImageReference(node) => count_atomic_words(&node.alt, counter),
         Node::Break(_) => counter.boundary(),
         Node::Html(node)
-            if matches!(node.value.trim().to_ascii_lowercase().as_str(), "<br>" | "<br/>" | "<br />") =>
+            if matches!(
+                node.value.trim().to_ascii_lowercase().as_str(),
+                "<br>" | "<br/>" | "<br />"
+            ) =>
         {
             counter.boundary();
         }
@@ -325,7 +395,8 @@ mod tests {
     fn word_count_preserves_inline_words_and_separates_blocks() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/word_count_documents.json"
-        )).unwrap();
+        ))
+        .unwrap();
         for case in cases.as_array().unwrap() {
             let source = case["markdown"].as_str().unwrap();
             let expected = case["count"].as_u64().unwrap() as usize;
@@ -339,6 +410,27 @@ mod tests {
                 expected,
                 "selected text: {source:?}"
             );
+        }
+    }
+
+    #[test]
+    fn renders_font_spans_and_preserves_other_inline_formatting() {
+        let source = r#"前<span style="font-family:宋体"><span style="font-size:18pt">**正文** `code`</span></span>后"#;
+        let html = ParserGateway::markdown_rs().render_html(source).unwrap();
+        assert!(html.contains(r#"<span style="font-family:宋体"><span style="font-size:18pt"><strong>正文</strong> <code>code</code></span></span>"#), "{html}");
+        assert_eq!(ParserGateway::markdown_rs().word_count(source), 5);
+    }
+
+    #[test]
+    fn font_spans_do_not_allow_css_injection_or_format_code_examples() {
+        for source in [
+            r#"<span style="font-family:Arial;color:red">正文</span>"#,
+            r#"<span style="font-size:999pt">正文</span>"#,
+            r#"`<span style="font-size:18pt">正文</span>`"#,
+        ] {
+            let html = ParserGateway::markdown_rs().render_html(source).unwrap();
+            assert!(!html.contains("<span style="), "{html}");
+            assert!(html.contains("&lt;span"), "{html}");
         }
     }
 
@@ -505,10 +597,22 @@ mod tests {
         let html = parser.render_html(source).unwrap();
         assert!(html.contains(r#"<td rowspan="2" style="text-align:center"><p>First <strong>paragraph</strong></p><p>Second paragraph</p><ul><li>List item</li></ul></td>"#), "{html}");
         assert!(html.contains(r#"<col style="width:40%">"#), "{html}");
-        assert!(html.contains(r#"<img src="document.assets/logo.png" alt="Logo">"#), "{html}");
+        assert!(
+            html.contains(r#"<img src="document.assets/logo.png" alt="Logo">"#),
+            "{html}"
+        );
         assert!(html.contains("&lt;div&gt;Raw markup&lt;/div&gt;"), "{html}");
-        assert!(html.contains("&lt;table&gt;&lt;tr&gt;&lt;td&gt;Code example"), "{html}");
-        for removed in ["onclick", "onerror", "javascript:", "position:absolute", "hidden"] {
+        assert!(
+            html.contains("&lt;table&gt;&lt;tr&gt;&lt;td&gt;Code example"),
+            "{html}"
+        );
+        for removed in [
+            "onclick",
+            "onerror",
+            "javascript:",
+            "position:absolute",
+            "hidden",
+        ] {
             assert!(!html.contains(removed), "{removed}: {html}");
         }
         assert_eq!(parser.word_count(source), 11);

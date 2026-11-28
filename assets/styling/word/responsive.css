@@ -1,0 +1,40 @@
+/* Keep application chrome inside tiled and short desktop windows. */
+.word-shell { grid-template-rows: 44px 38px 124px minmax(0, 1fr) 30px; }
+.tabs-row { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.tab-item { flex: none; white-space: nowrap; }
+.title-search-inline { min-width: 0; width: 100%; }
+.status-fit-width { white-space: nowrap; }
+
+@media (max-width: 1000px) {
+    .status-left .status-file,
+    .status-left .status-dot,
+    .status-language { display: none; }
+    .status-state { flex: 1; }
+    .status-bar, .status-left, .status-right { gap: 4px; }
+    .status-bar { padding: 0 6px; }
+    .status-view { padding-left: 5px; padding-right: 5px; }
+    .zoom-slider { width: 64px; }
+}
+
+@media (max-width: 760px) {
+    .title-bar { grid-template-columns: minmax(0, 1fr) minmax(80px, 120px) auto; }
+    .title-auto-save > span:first-child { display: none; }
+    .title-bar .doc-title-trigger { padding: 3px 4px; }
+    .title-edit-hint { display: none; }
+    .title-bar .window-btn { width: 30px; }
+    .file-sidebar { --ie-current-sidebar-width: min(var(--ie-sidebar-width, 220px), 36vw); }
+    .status-left .status-state, .status-language { display: none; }
+    .zoom-slider { width: 48px; }
+}
+
+@media (max-width: 560px) {
+    .status-page-count { display: none; }
+    .status-view { padding-left: 3px; padding-right: 3px; }
+    .status-right { gap: 2px; }
+    .zoom-slider { display: none; }
+}
+
+@media (max-height: 600px) {
+    .word-shell { grid-template-rows: 36px 32px 124px minmax(0, 1fr) 30px; }
+    .word-shell.file-mode { grid-template-rows: 36px 32px minmax(0, 1fr) 30px; }
+}

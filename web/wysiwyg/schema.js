@@ -1,6 +1,7 @@
 import { Schema } from "prosemirror-model";
 import { tablePageBreakAttribute } from "../table_layout.js";
 import { bulletList, listItem, orderedList } from "prosemirror-schema-list";
+import { normalizeFontFamily, normalizeFontSize } from "../font_format.js";
 import { cellDOMAttrs, tableDOMAttrs, readDOMCell, readDOMTable, rowDOMAttrs, sizeMm, tableColumnStyles } from "./tables/format.js";
 
 const alignmentAttrs = (node) => {
@@ -279,6 +280,23 @@ const baseSchema = new Schema({
     text: { group: "inline" },
   },
   marks: {
+    font_family: {
+      attrs: { value: {} },
+      parseDOM: [{ style: "font-family", getAttrs: value => {
+        const family = normalizeFontFamily(value.replace(/^["']|["']$/gu, ""));
+        return family ? { value: family } : false;
+      } }],
+      toDOM: mark => ["span", { style: `font-family:${mark.attrs.value}` }, 0],
+    },
+    font_size: {
+      attrs: { value: {} },
+      parseDOM: [{ style: "font-size", getAttrs: value => {
+        const match = /^([\d.]+)(pt|px)$/u.exec(value);
+        const size = match && normalizeFontSize(String(Number(match[1]) * (match[2] === "px" ? 0.75 : 1)));
+        return size ? { value: size } : false;
+      } }],
+      toDOM: mark => ["span", { style: `font-size:${mark.attrs.value}pt` }, 0],
+    },
     link: {
       attrs: { href: {}, title: { default: null } },
       inclusive: false,

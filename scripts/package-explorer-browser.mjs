@@ -1,0 +1,62 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export async function testPackageExplorer({ send, evaluate, until, output }) {
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const input = (selector, value) => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const key = (selector, key) => evaluate(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true }))`);
+  const create = async (folder, name) => {
+    await click(`[aria-label="${folder ? '新建文件夹' : '新建文件'}"]`);
+    await until(`!!document.querySelector('.package-create-row input')`, 'Create input did not mount');
+    await input('.package-create-row input', name);
+    await key('.package-create-row input', 'Enter');
+  };
+  if (await evaluate(`document.body.innerText.includes('打开的编辑器')`)) throw new Error('Redundant open editors section is still present');
+  await click('.doc-title-trigger');
+  await until(`!!document.querySelector('.doc-title-input')`, 'Filename field did not mount');
+  await input('.doc-title-input', '会议记录');
+  await key('.doc-title-input', 'Enter');
+  await until(`document.querySelector('.doc-title-trigger').textContent.includes('会议记录.ipkg')`, 'Filename extension did not apply');
+  await evaluate(`document.querySelector('.ProseMirror').focus()`);
+  await send('Input.insertText', { text: '正文保持不变' });
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('正文保持不变')`, 'Body did not reach the editor snapshot');
+  const markdown = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
+  await create(true, 'notes');
+  await until(`!!document.querySelector('[data-package-folder="notes/"]')`, 'Created folder is missing');
+  await create(false, 'readme.md');
+  await until(`!!document.querySelector('.package-text-editor')`, 'New file did not open for editing');
+  await input('.package-text-editor', '包内文件内容😀');
+  await click('.explorer-package-preview .explorer-open-folder');
+  await until(`!document.querySelector('.explorer-package-preview') && !!document.querySelector('[data-package-path="notes/readme.md"]')`, 'File was not created in selected folder');
+  await evaluate(`(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(['副本'], 'readme.md', { type: 'text/markdown' }));
+    data.items.add(new File([new Uint8Array([0, 255, 3])], 'raw.bin'));
+    document.querySelector('[data-package-folder="notes/"]').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+  })()`);
+  await until(`!!document.querySelector('[data-package-path="notes/readme (1).md"]') && !!document.querySelector('[data-package-path="notes/raw.bin"]')`, 'Dropped files or numbered copy missing');
+  await click('[data-package-path="notes/readme.md"]');
+  await until(`document.querySelector('.package-text-editor')?.value === '包内文件内容😀'`, 'Drop overwrote the original file');
+  await click('.explorer-package-preview header button');
+  await click('.package-root-row');
+  await create(true, 'empty');
+  await until(`!!document.querySelector('[data-package-folder="empty/"]')`, 'Empty folder is not visible');
+  await click('.package-root-row');
+  await create(false, 'notes');
+  await until(`document.querySelector('#package-browser [role="alert"]')?.textContent.includes('冲突')`, 'File and directory conflict was not rejected');
+  await click('[aria-label="取消新建"]');
+  await input('[aria-label="筛选包内全部文件"]', 'raw.bin');
+  await until(`document.querySelectorAll('[data-package-path]').length === 1 && !!document.querySelector('[data-package-path="notes/raw.bin"]')`, 'Nested file filtering failed');
+  await input('[aria-label="筛选包内全部文件"]', '');
+  await until(`!!document.querySelector('[data-package-path="document.md"]')`, 'Main file is missing');
+  await click('[data-package-path="document.md"]');
+  if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(markdown)}`)) throw new Error('Package operations changed the document body: ' + JSON.stringify({ before: markdown, after: await evaluate(`window.InfiniteMarkdownEditor.getValue()`) }));
+  if (await evaluate(`!!document.querySelector('.explorer-package-preview')`)) throw new Error('Main file opened a redundant preview');
+  await evaluate(`[...document.querySelectorAll('.tabs-row button')].find(button => button.textContent === '文件').click()`);
+  await until(`document.querySelector('.document-summary h2')?.textContent === '会议记录.ipkg'`, 'File information did not use the renamed filename');
+  await evaluate(`[...document.querySelectorAll('.tabs-row button')].find(button => button.textContent === '开始').click()`);
+  await until(`!!document.querySelector('.ProseMirror')`, 'Editor did not return from File tab');
+  const screenshot = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(join(output, 'package-explorer.png'), Buffer.from(screenshot.data, 'base64'));
+  return { ok: true, checks: ['real filename', 'removed redundant section', 'new empty folders', 'new nested editable file', 'binary and text drop', 'numbered copies preserve originals', 'file/folder conflict', 'nested filtering', 'body preserved', 'filename in File information'], output };
+}

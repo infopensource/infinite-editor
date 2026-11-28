@@ -11,6 +11,8 @@ const request = (kind, data, signal, milliseconds = 65000) => new Promise((resol
     signal?.addEventListener('abort', abort, { once: true }); dioxus.send({ kind, id, ...data });
 });
 const native = (data, signal) => request('request', data, signal);
+native.files = (data, signal) => request('files', data, signal, 300000);
+native.package = (data, signal) => request('package', data, signal, 300000);
 native.credentials = Object.freeze({
     get: (plugin, connection) => request('credential', { action: 'get', plugin, connection }, null, 30000),
     set: (plugin, connection, key) => request('credential', { action: 'set', plugin, connection, key }, null, 30000),

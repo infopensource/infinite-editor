@@ -21,6 +21,10 @@ impl ResourceBundle {
             .get(&normalize_resource_path(path))
             .map(String::as_str)
     }
+
+    pub fn remove(&mut self, path: &str) {
+        self.entries.remove(&normalize_resource_path(path));
+    }
 }
 
 fn normalize_resource_path(path: &str) -> String {

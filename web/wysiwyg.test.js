@@ -6,7 +6,7 @@ import { redo, undo } from "prosemirror-history";
 import { NodeSelection, TextSelection } from "prosemirror-state";
 import { blockCommands } from "./wysiwyg/commands/blocks.js";
 import { listCommands } from "./wysiwyg/commands/lists.js";
-import { toolbarCommands } from "./wysiwyg/commands/toolbar.js";
+import { toolbarCommands, fontFormattingCommand } from "./wysiwyg/commands/toolbar.js";
 import { installWysiwygBridge, WysiwygBridgeSession } from "./wysiwyg/bridge.js";
 import { remarkReferenceBackend } from "./wysiwyg/markdown/backend.js";
 import { MarkdownPositionMapper } from "./wysiwyg/markdown/position_mapper.js";
@@ -203,6 +203,80 @@ function harness(markdown) {
     },
   };
 }
+
+test("font commands format only the selected text and preserve the other font attribute", () => {
+  const session = new WysiwygBridgeSession({ host: document.getElementById("host"),
+    ast: remarkReferenceBackend.parse("前正文后"), markdown: "前正文后", documentRevision: 1 });
+  activeEditor = session.editor;
+  const editor = session.editor;
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 2, 4)));
+  assert.equal(session.command("font_family:宋体").changed, true);
+  assert.equal(session.command("font_size:18").changed, true);
+  assert.equal(editor.state.doc.firstChild.childCount, 3);
+  assert.equal(editor.state.doc.firstChild.child(1).text, "正文");
+  assert.deepEqual(editor.state.doc.firstChild.child(1).marks.map(mark => [mark.type.name, mark.attrs.value]),
+    [["font_family", "宋体"], ["font_size", "18"]]);
+  const saved = editor.getMarkdown();
+  assert.ok(saved.includes('font-family:宋体'));
+  assert.ok(saved.includes('font-size:18pt'));
+  assert.ok(parseMarkdown(saved).eq(editor.state.doc));
+  assert.equal(editor.state.selection.from, 2);
+  assert.equal(editor.state.selection.to, 4);
+});
+
+test("font formatting at the caret applies to subsequent typing and can be undone", () => {
+  const h = harness("正文");
+  h.select("正文", 2);
+  h.run(fontFormattingCommand("font_family:Times New Roman", wysiwygSchema));
+  h.run(fontFormattingCommand("font_size:10.5", wysiwygSchema));
+  assert.equal(h.state.doc.textContent, "正文");
+  h.dispatch(h.state.tr.insertText("新文字"));
+  const inserted = h.state.doc.firstChild.lastChild;
+  assert.equal(inserted.text, "新文字");
+  assert.equal(wysiwygSchema.marks.font_family.isInSet(inserted.marks).attrs.value, "Times New Roman");
+  assert.equal(wysiwygSchema.marks.font_size.isInSet(inserted.marks).attrs.value, "10.5");
+  assert.ok(parseMarkdown(serializeMarkdown(h.state.doc)).eq(h.state.doc));
+  assert.equal(h.run(undo), true);
+  assert.equal(h.state.doc.textContent, "正文");
+});
+
+test("font spans round trip alongside emphasis, links, tables and source positions", () => {
+  const source = '<span style="font-family:Arial">甲 **乙** [链接](https://example.com)</span> 后\n\n'
+    + '| 标题 |\n| --- |\n| <span style="font-size:24pt">表格</span> |';
+  const parsed = parseMarkdown(source);
+  assert.ok(parseMarkdown(serializeMarkdown(parsed)).eq(parsed));
+  const ast = remarkReferenceBackend.parse(source);
+  const mapper = new MarkdownPositionMapper(ast, parsed, source);
+  assert.equal(mapper.sourceToProseMirror(source.indexOf("乙")), textPosition(parsed, "乙"));
+  assert.equal(mapper.sourceToProseMirror(source.indexOf("后")), textPosition(parsed, " 后", 1));
+  assert.equal(mapper.proseMirrorToSource(textPosition(parsed, "表格")), source.indexOf("表格"));
+});
+
+test("font toolbar follows the selection, shows mixed values, and handles remounts", async () => {
+  document.body.insertAdjacentHTML("afterbegin", '<section class="ribbon-panel"><input data-font-control="font_family"><input data-font-control="font_size"></section>');
+  activeEditor = new MinimalWysiwygEditor(document.getElementById("host"),
+    '<span style="font-family:Arial"><span style="font-size:18pt">甲</span></span>乙');
+  const editor = activeEditor;
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1, 2)));
+  assert.equal(document.querySelector('[data-font-control="font_family"]').value, "Arial");
+  assert.equal(document.querySelector('[data-font-control="font_size"]').value, "18");
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1, 3)));
+  assert.equal(document.querySelector('[data-font-control="font_size"]').value, "");
+  assert.equal(document.querySelector('[data-font-control="font_size"]').placeholder, "混合");
+  document.querySelector('.ribbon-panel').innerHTML = '<input data-font-control="font_family"><input data-font-control="font_size">';
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 1, 2)));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(document.querySelector('[data-font-control="font_size"]').value, "18");
+});
+
+test("font commands reject invalid values and do not format code blocks", () => {
+  for (const name of ["font_size:0", "font_size:513", "font_size:NaN", "font_family:Arial; color:red", 'font_family:a"b']) {
+    assert.equal(fontFormattingCommand(name, wysiwygSchema), null);
+  }
+  const h = harness("```\ncode\n```");
+  h.select("code");
+  assert.equal(h.run(fontFormattingCommand("font_size:18", wysiwygSchema)), false);
+});
 
 function keydown(editor, key, options = {}) {
   const event = new KeyboardEvent("keydown", {

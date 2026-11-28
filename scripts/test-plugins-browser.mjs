@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { resolve, join, extname, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -77,7 +78,10 @@ try {
   const evaluate = async expression => {
     let result;
     try { result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId); } catch (error) { throw new Error(error.message + ': ' + expression.slice(0, 600)); }
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'Evaluation failed');
+    if (result.exceptionDetails) {
+      const debug = await send('Runtime.evaluate', {expression: `({settings:document.querySelector('.plugin-settings')?.innerText, scripts:[...document.scripts].map(s=>s.src)})`,returnByValue:true},sessionId);
+      throw new Error((result.exceptionDetails.exception?.description ?? 'Evaluation failed')+' in '+expression.slice(0,200)+' '+JSON.stringify(debug.result.value));
+    }
     return result.result.value;
   };
   const until = async (expression, message) => {
@@ -139,8 +143,21 @@ try {
   await evaluate(`(() => { const data = new DataTransfer(); data.setData('text', JSON.stringify({_type:'newapi_channel_conn',url:'https://provider.example',key:'browser-test-secret'})); document.querySelector('#plugin-panel input[type="password"]').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true})); })()`);
   if (!await evaluate(`document.querySelector('[data-connection="provider"]').value === 'https://provider.example/v1'`)) throw new Error('Connection JSON was not imported');
   if (!await evaluate(`document.getElementById('plugin-panel').dataset.runtime === 'active' && !document.querySelector('.plugin-settings').textContent.includes('重新激活')`)) throw new Error('Typing settings interrupted the plugin or requires reactivation');
-  await click('保存设置');
-  await until(`!!document.querySelector('[data-field="prompt"]') && document.getElementById('plugin-panel').dataset.runtime === 'active'`, 'AI did not reactivate');
+  await evaluate(`window.InfinitePluginNative = async request => ({data:[{id:'gpt-6.1-sol'},...Array.from({length:125},(_,i)=>({id:'api-model-'+i}))]})`);
+  await evaluate(`document.querySelector('.plugin-settings-tabs button[data-group="models"]').click()`);
+  await click('获取全部模型');
+  await until(`document.querySelector('.plugin-model-list')?.options.length === 126`, 'API model list was truncated');
+  await set('.plugin-settings input[type="search"]', 'api-model-124');
+  if (!await evaluate(`document.querySelector('.plugin-model-list').options.length===1`)) throw new Error('Model search failed');
+  await evaluate(`document.querySelector('.plugin-model-list').value='api-model-124'; document.querySelector('.plugin-model-list').dispatchEvent(new Event('change',{bubbles:true}))`);
+  if (!await evaluate(`document.querySelector('[data-setting="model"]').value==='api-model-124'`)) throw new Error('Model selection failed');
+  await set('.plugin-settings input[type="search"]', '');
+  await set('#plugin-panel [data-setting="model"]', 'gpt-6.1-sol');
+  const settingsShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
+  writeFileSync(join(output, 'agent-settings.png'), Buffer.from(settingsShot.data, 'base64'));
+  checks.push('unsaved connection discovers all 126 API models; search and selection work');
+  await click('保存并应用');
+  await until(`!!document.querySelector('[data-field="prompt"]') && document.getElementById('plugin-panel').dataset.runtime === 'active' && document.querySelector('input[type="password"]')?.placeholder.includes('已保存') && document.querySelector('.plugin-settings').hidden`, 'AI settings did not finish saving');
   await send('Page.reload', {}, sessionId);
   await until(`document.getElementById('plugin-panel')?.dataset.mounted==='true' && !!document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`, 'Enabled package did not survive reload');
   await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
@@ -375,6 +392,18 @@ try {
   await until(`window.contextRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Readonly request did not finish');
   if (!await evaluate(`!window.contextRequests[0].body.tools.some(tool=>tool.function.name==='propose_edits') && window.InfiniteMarkdownEditor.getValue()===${JSON.stringify('ALPHA\n\nBETA')} && document.querySelector('.plugin-approval-menu summary').textContent.includes('自动批准')`)) throw new Error('Automatic approval bypassed Chat readonly mode');
   checks.push('composer + attaches real text/image files only on send; automatic approval continues, retains diff/undo, and Chat stays readonly');
+  await evaluate(`window.InfiniteWysiwygEditor.search('infinite-prosemirror-host','ALPHA',0); window.selectionRequests=[]; window.InfinitePluginNative=async request=>{window.selectionRequests.push(request);return {choices:[{message:{content:'已读取选区。'}}]};}`);
+  await set('[data-field="prompt"]', '解释我选中的内容'); await click('发送');
+  await until(`window.selectionRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Rich selection request did not finish');
+  if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('"markdown":"ALPHA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('ALPHA'))`)) throw new Error('Rich selection was lost on composer focus');
+  await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown')).click()`);
+  await until(`!!document.querySelector('.cm-content') && !document.querySelector('[data-slot="dialog-content"]')`, 'Cannot open source for selection test');
+  await evaluate(`window.InfiniteMarkdownEditor.search('BETA',0); window.selectionRequests=[];`);
+  await set('[data-field="prompt"]', '解释这个新选区'); await click('发送');
+  await until(`window.selectionRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Source selection request did not finish');
+  if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('"markdown":"BETA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('BETA'))`)) throw new Error('Source selection was lost on composer focus');
+  checks.push('rich and source selections survive composer focus and reach the first model request plus visible sent context');
+
   await evaluate(`document.querySelector('button[aria-label="新会话"]').click()`);
   await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('一起完成这篇文档') && !document.querySelector('.plugin-node-message')`, 'New conversation did not clear the transcript');
   await evaluate(`document.getElementById('open-plugins').click()`);
@@ -390,6 +419,39 @@ try {
   await click('统计与大纲');
   await until(`document.querySelector('.plugin-extension-content')?.textContent.includes('字符：11')`, 'Non-AI SDK command did not read document');
   checks.push('non-AI plugin works after AI package is fully uninstalled');
+  // A separate, package-only plugin exercises the same public workspace API.
+  const workspaceSource = `var InfinitePluginModule={async activate(sdk){
+    let version='';
+    async function render(result=''){await sdk.ui.render('workspace',{type:'stack',children:[{type:'text',text:result||'通用 Workspace 接口'},...['create','update','remove'].map((id,i)=>({type:'button',text:['创建包内文件','更新包内文件','删除包内文件'][i],action:id}))]});}
+    sdk.ui.onAction('create',async()=>{await sdk.package.status();await sdk.package.write('notes/api-test.txt','非 AI 插件创建',null);let file=await sdk.package.read('notes/api-test.txt');version=file.version;await sdk.package.write('data/raw.bin','AP8E',null,'base64');const binary=await sdk.package.read('data/raw.bin','base64');await sdk.package.delete('data/raw.bin',binary.version);await render('创建成功：'+file.content+'，二进制：'+binary.content);});
+    sdk.ui.onAction('update',async()=>{await sdk.package.write('notes/api-test.txt','更新后的包内内容',version);version=(await sdk.package.read('notes/api-test.txt')).version;await render('更新成功');});
+    sdk.ui.onAction('remove',async()=>{await sdk.package.delete('notes/api-test.txt',version);await render('删除成功');});await render();}};`;
+  const workspaceManifest = {apiVersion:1,id:'example.workspace',name:'Workspace API',version:'1.0.0',description:'非 AI 的公共 workspace 接口测试',engines:{infinite:'^1.9.0'},permissions:['package.read','package.write'],panels:[{id:'workspace',title:'Workspace',icon:'puzzle',modes:[{id:'read',title:'只读',access:'read'},{id:'edit',title:'可修改',access:'propose'}]}]};
+  const workspacePackage = {format:'infinite-plugin',formatVersion:1,manifest:workspaceManifest,entry:'plugin.js',files:{'plugin.js':workspaceSource},integrity:{'plugin.js':createHash('sha256').update(workspaceSource).digest('hex')}};
+  const workspacePath=join(output,'workspace.infplugin.json');writeFileSync(workspacePath,JSON.stringify(workspacePackage));
+  await evaluate(`document.getElementById('open-plugins').click()`);
+  const {root:workspaceRoot}=await send('DOM.getDocument',{},sessionId);
+  const {nodeId:workspaceUpload}=await send('DOM.querySelector',{nodeId:workspaceRoot.nodeId,selector:'#plugin-panel input[type="file"]'},sessionId);
+  await send('DOM.setFileInputFiles',{nodeId:workspaceUpload,files:[workspacePath]},sessionId);
+  await until(`!!document.querySelector('.plugin-card[data-plugin="example.workspace"]')`,'Workspace test plugin not installed');
+  await enable('example.workspace',2);
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="example.workspace"]').click()`);
+  await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && !![...document.querySelectorAll('.plugin-extension-content button')].find(el=>el.textContent==='创建包内文件')`,'Generic workspace plugin did not activate');
+  await evaluate(`document.querySelector('.plugin-mode-bar > summary').click()`);await click('可修改');
+  await until(`document.querySelector('.plugin-mode-bar button[aria-pressed="true"]')?.dataset.value==='edit' && document.getElementById('plugin-panel').dataset.runtime==='active'`,'Package-only plugin cannot enter editable mode');
+  await evaluate(`document.querySelector('.plugin-approval-menu > summary').click()`);await click('自动批准普通修改');
+  await click('创建包内文件');
+  await until(`document.querySelector('.plugin-extension-content').textContent.includes('创建成功：非 AI 插件创建，二进制：AP8E')`,'Generic SDK did not create/read binary and text workspace files');
+  await evaluate(`window.InfiniteSidebar.open('files')`);
+  await until(`!!document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]')`,'Created file missing from shared package explorer');
+  await evaluate(`document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]').click()`);
+  await until(`document.querySelector('.explorer-package-preview pre')?.textContent==='非 AI 插件创建'`,'Package explorer preview differs from SDK state');
+  await evaluate(`document.querySelector('[aria-label="关闭包内文件预览"]').click();document.querySelector('#plugin-contributions [data-plugin="example.workspace"]').click()`);
+  await click('更新包内文件');await until(`document.querySelector('.plugin-extension-content').textContent.includes('更新成功')`,'Workspace overwrite failed');
+  await click('删除包内文件');await until(`document.querySelector('.plugin-extension-content').textContent.includes('删除成功') && !document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]')`,'Workspace delete failed');
+  await evaluate(`document.getElementById('open-plugins').click()`);await cardClick('example.workspace','卸载');
+  checks.push('non-AI package-only plugin creates, reads, updates and deletes shared workspace files; binary Base64 and explorer preview agree');
+
   await send('Page.reload', {}, sessionId);
   await until(`document.getElementById('plugin-panel')?.dataset.mounted === 'true'`, 'Host reload failed');
   await evaluate(`document.getElementById('open-plugins').click()`);

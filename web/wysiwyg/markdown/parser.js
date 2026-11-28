@@ -1,6 +1,7 @@
 import { Fragment } from "prosemirror-model";
 import { assertInfiniteAst } from "./infinite_ast.js";
 import { blockMetadata } from "./block_metadata.js";
+import { parseFontSpan } from "../../font_format.js";
 import { readTableMetadata } from "../tables/format.js";
 import { normalizeTable } from "../tables/state.js";
 import { readHtmlTable, tableNoteDefinitions } from "../tables/html.js";
@@ -46,29 +47,49 @@ export function documentFromInfiniteAst(input, schema, inherited = null) {
     kind: node.syntax ?? node.kind,
   });
 
-  const inline = (nodes) => nodes.flatMap((node) => {
+  const inline = (nodes, inherited = []) => {
+    const stack = [inherited];
+    return nodes.flatMap((node) => {
+      const opening = node.kind === "opaque_inline" && parseFontSpan(node.source);
+      if (opening) {
+        stack.push(schema.marks[opening.type].create({ value: opening.value }).addToSet(stack.at(-1)));
+        return [];
+      }
+      if (node.kind === "opaque_inline" && node.source === "</span>" && stack.length > 1) {
+        stack.pop();
+        return [];
+      }
+      const marks = stack.at(-1);
+      const result = inlineNode(node, marks);
+      return node.children || node.kind === "code_inline" ? result
+        : result.map(child => child.mark(marks.reduce((current, mark) => mark.addToSet(current), child.marks)));
+    });
+  };
+
+  const inlineNode = (node, marks) => {
+    const children = () => inline(node.children, marks);
     switch (node.kind) {
       case "text":
         return node.value ? [schema.text(node.value)] : [];
       case "emphasis":
-        return withMark(inline(node.children), schema.marks.em.create());
+        return withMark(children(), schema.marks.em.create());
       case "strong":
-        return withMark(inline(node.children), schema.marks.strong.create());
+        return withMark(children(), schema.marks.strong.create());
       case "strike":
-        return withMark(inline(node.children), schema.marks.strike.create());
+        return withMark(children(), schema.marks.strike.create());
       case "code_inline":
         return [schema.text(node.value, [schema.marks.code.create()])];
       case "hard_break":
         return [schema.nodes.hard_break.create()];
       case "link":
-        return withMark(inline(node.children), schema.marks.link.create({
+        return withMark(children(), schema.marks.link.create({
           href: node.href,
           title: node.title ?? null,
         }));
       case "link_reference": {
         const definition = definitions.get(node.identifier.toLowerCase());
         if (!definition) return [opaque("opaque_inline", node)];
-        return withMark(inline(node.children), schema.marks.link.create({
+        return withMark(children(), schema.marks.link.create({
           href: definition.href,
           title: definition.title ?? null,
         }));
@@ -96,7 +117,7 @@ export function documentFromInfiniteAst(input, schema, inherited = null) {
       default:
         return [opaque("opaque_inline", node)];
     }
-  });
+  };
 
   const alignedBlock = (node, type, attrs = {}) => {
     const { children, attrs: metadata } = blockMetadata(node.children);

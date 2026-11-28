@@ -94,7 +94,7 @@ try {
     if (!progressPlacement) throw new Error('Initial progress was clipped by the zoomed editor');
     await until(`window.InfiniteMarkdownEditor?.getSnapshot()?.documentRevision != null`, 'Document did not initialize');
     await evaluate(`(() => {
-      document.querySelector('.status-state').textContent = '已导入 超级惊悚直播（字文长写）(z-library.sk, 1lib.sk, z-lib.sk).epub，请另存为 .md 或 .infdoc';
+      document.querySelector('.status-state').textContent = '已导入 超级惊悚直播（字文长写）(z-library.sk, 1lib.sk, z-lib.sk).epub，请保存为 .ipkg';
       document.querySelector('.status-file').textContent = '超级惊悚直播（字文长写）(z-library.sk, 1lib.sk, z-lib.sk).epub';
     })()`);
     for (const width of [1996, 1280, 1000]) {

@@ -2,15 +2,19 @@
   "apiVersion": 1,
   "id": "infinite.ai",
   "name": "Infinite Agent",
-  "version": "1.7.1",
-  "description": "通过受限文档工具进行只读对话或生成可撤销的修改建议。",
+  "version": "1.9.0",
+  "description": "支持联网搜索、选区上下文、文档编辑与工作文件夹操作的 AI 助手。",
   "engines": {
-    "infinite": "^1.7.1"
+    "infinite": "^1.9.0"
   },
   "permissions": [
     "document.read",
     "document.propose",
-    "network"
+    "network",
+    "files.read",
+    "files.write",
+    "package.read",
+    "package.write"
   ],
   "commands": [
     {
@@ -46,9 +50,21 @@
   "settings": [
     {
       "id": "model",
-      "title": "模型 ID",
+      "title": "模型",
       "type": "string",
       "default": "gpt-6.1-sol"
+    },
+    {
+      "id": "search-enabled",
+      "title": "启用联网搜索（需配置 Tavily 密钥）",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "files-enabled",
+      "title": "启用工作文件夹工具",
+      "type": "boolean",
+      "default": true
     }
   ],
   "connections": [
@@ -63,6 +79,17 @@
         },
         {
           "path": "/chat/completions",
+          "method": "POST"
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "title": "联网搜索 · Tavily",
+      "defaultBase": "https://api.tavily.com",
+      "routes": [
+        {
+          "path": "/search",
           "method": "POST"
         }
       ]

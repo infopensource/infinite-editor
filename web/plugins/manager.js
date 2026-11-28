@@ -1,7 +1,7 @@
 import { node, button, field } from './ui.js';
 import { LIMITS, compareVersions } from './manifest.js';
 import { icon } from './icons.js';
-export const PERMISSION_LABELS = { 'document.read': '读取选区或当前文档', 'document.propose': '提出修改建议（应用前需确认）', network: '连接配置的网络服务', storage: '保存插件独立数据' };
+export const PERMISSION_LABELS = { 'document.read': '读取选区或当前文档', 'document.propose': '提出修改建议（应用前需确认）', network: '连接配置的网络服务', storage: '保存插件独立数据', 'package.read': '读取当前文档包内的文件', 'package.write': '新增、修改和删除包内文件', 'files.read': '经授权读取文档包以外的文件', 'files.write': '在 Agent 模式创建或修改工作文件夹中的文本文件' };
 export function createManager({ registry, host, catalog, safe, notify, openPanel, openSettings, changed }) {
   const element = node('div', null, { class: 'plugin-manager' });
   const searchBox = node('div', null, { class: 'plugin-manager-search' });

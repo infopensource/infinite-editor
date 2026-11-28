@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-infinite-editor-document">
-    <comment>Infinite Editor document</comment>
+    <comment>Infinite Editor workspace</comment>
+    <glob pattern="*.ipkg"/>
     <glob pattern="*.infdoc"/>
     <glob pattern="*.idoc"/>
   </mime-type>

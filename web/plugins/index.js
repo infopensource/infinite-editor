@@ -62,6 +62,13 @@ export function installPluginHost(target) {
       const connections = new ConnectionBroker({ storage, native: () => target.InfinitePluginNative,
         secrets: createSecretStore({ native: () => target.InfinitePluginNative, indexedDB: target.indexedDB, crypto: target.crypto }) });
       const host = new PluginHost({ registry, editor, connections, storage,
+        packageFiles: (args, signal) => {
+          const bridge = target.InfinitePluginNative?.package || target.InfinitePackage?.request;
+          return bridge ? bridge({ ...args, ...(args.action === 'status' ? {} : { snapshot: editor.snapshot() }) }, signal) : Promise.resolve({ available: false });
+        },
+        files: (args, signal) => target.InfinitePluginNative?.files
+          ? target.InfinitePluginNative.files(args, signal)
+          : args.action === 'status' ? Promise.resolve({ available: false, reason: '本地文件工具需要桌面版' }) : Promise.reject(new Error('本地文件工具需要桌面版')),
         createRuntime: options => new LazyWorkerRuntime({ loadWorkerURL, ...options }) });
       let stamp = `${scheduler.documentRevision}:${scheduler.editRevision}`;
       const onDocument = () => {

@@ -24,8 +24,23 @@ if (process.argv[2] === 'dialog') {
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = mkdtempSync(join(tmpdir(), 'infinite-pagination-'));
 const scenarios = process.argv.length > 2 ? process.argv.slice(2) : ['nested', 'table', 'table-long-cell', 'table-long-header', 'mixed', 'math-input', 'page-furniture'];
+const fixtures = {
+  focus: 'focus_browser.js',
+  'scroll-progress': 'scroll_progress_browser.js',
+  notes: 'notes_browser.js',
+  'list-editing': 'list_editing_browser.js',
+  links: 'links_browser.js',
+  alignment: 'alignment_browser.js',
+  zoom: 'zoom_browser.js',
+  'tables-rendering': 'tables_browser.js',
+  lists: 'lists_browser.js',
+  selection: 'selection_browser.js',
+  performance: 'performance_browser.js',
+};
+const fixture = Object.entries(fixtures).find(([scenario]) => scenarios.includes(scenario))?.[1]
+  ?? 'pagination_browser.js';
 const bundle = await build({
-  entryPoints: [resolve(root, scenarios.includes('focus') ? 'web/wysiwyg/focus_browser.js' : scenarios.includes('scroll-progress') ? 'web/scroll_progress_browser.js' : scenarios.includes('notes') ? 'web/wysiwyg/notes_browser.js' : scenarios.includes('list-editing') ? 'web/wysiwyg/list_editing_browser.js' : scenarios.includes('links') ? 'web/wysiwyg/links_browser.js' : scenarios.includes('alignment') ? 'web/wysiwyg/alignment_browser.js' : scenarios.includes('zoom') ? 'web/zoom_browser.js' : scenarios.includes('tables-rendering') ? 'web/document_renderer/tables_browser.js' : scenarios.includes('lists') ? 'web/document_renderer/lists_browser.js' : scenarios.includes('selection') ? 'web/wysiwyg/selection_browser.js' : scenarios.includes('performance') ? 'web/wysiwyg/performance_browser.js' : 'web/wysiwyg/pagination_browser.js')],
+  entryPoints: [resolve(root, 'web/tests/browser', fixture)],
   loader: { '.md': 'text', '.png': 'dataurl' }, bundle: true, write: false, format: 'iife',
 });
 const wordStyleFiles = [...readFileSync(resolve(root, 'src/styling.rs'), 'utf8')

@@ -68,10 +68,10 @@ async function send(value, retry = false, queued = false, context = null) {
       if (update.kind === 'request') { phase = '正在思考…'; streaming = ''; }
       else if (update.kind === 'text' || update.kind === 'draft') { streaming = update.content.slice(0, 60000); phase = update.kind === 'draft' ? '正在生成文档草稿…' : '正在回复…'; }
       else if (update.kind === 'reasoning') { thinking = update.content.slice(-8000); }
-      else if (update.kind === 'planning') { phase = update.name === 'propose_edits' ? '正在生成修改建议…' : '正在准备读取文档…'; }
+      else if (update.kind === 'planning') { phase = update.name === 'propose_edits' ? '正在生成修改建议…' : '正在准备使用工具…'; }
       else {
         if (update.changeSet && !currentChanges.includes(update.changeSet)) { currentChanges.push(update.changeSet); await remember(); }
-        const label = { read_document: '读取文档', read_selection: '读取选区', get_outline: '查看文档大纲', propose_edits: '生成修改建议' }[update.name] || '执行文档工具';
+        const label = { read_document: '读取文档', read_selection: '读取选区', get_outline: '查看文档大纲', propose_edits: '生成修改建议', web_search: '联网搜索', list_files: '浏览文件夹', read_file: '读取文件', write_file: '写入包外文件', list_package_files: '浏览包内文件', read_package_file: '读取包内文件', write_package_file: '写入包内文件', delete_package_file: '删除包内文件' }[update.name] || '执行文档工具';
         if (update.kind === 'start') { phase = label; activity.push({ id: update.id, text: label, status: 'running' }); }
         else {
           const item = [...activity].reverse().find(item => item.id === update.id);
@@ -114,7 +114,7 @@ export async function activate(api) {
     try {
       const response = await sdk.network.request('provider', '/models');
       if (!Array.isArray(response.data)) throw new Error('模型列表响应无效');
-      models = response.data.map(item => item.id).filter(id => typeof id === 'string').slice(0, 60).join('、');
+      models = `连接成功 · API 返回 ${response.data.length} 个模型。点击模型名称或顶部设置按钮，可搜索并选择全部可用模型。`;
       await sdk.ui.notify(`连接成功 · ${response.data.length} 个模型`); await render();
     } catch (cause) { await sdk.ui.notify(cause.message); }
   });

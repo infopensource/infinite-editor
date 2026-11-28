@@ -1,4 +1,11 @@
 import { documentChanges } from './changes/store.js';
+import { fontCommand, fontSpan } from './font_format.js';
+import { installFontPicker } from './font_picker.js';
+
+if (typeof window !== "undefined") {
+  if (document.body) installFontPicker(window);
+  else document.addEventListener("DOMContentLoaded", () => installFontPicker(window), { once: true });
+}
 import { installChangeSurface } from './changes/surface.js';
 import { sourceChanges } from './changes/codemirror.js';
 import { findTextMatches, searchIndex } from "./text_search.js";
@@ -412,6 +419,17 @@ function updateAttachedViews(transactions, sourceView = null) {
   }
 }
 
+function updateSourceFontToolbar() {
+  if (documentScheduler().scope?.mode !== "source") return;
+  for (const control of document.querySelectorAll("[data-font-control]")) {
+    control.disabled = false;
+    if (document.activeElement !== control) {
+      control.value = "";
+      control.placeholder = "选区格式";
+    }
+  }
+}
+
 function applyTransactions(transactions, origin = "transaction", sourceView = null) {
   if (!controller || transactions.length === 0) {
     return { changed: false, revision: controller?.editRevision ?? null };
@@ -444,6 +462,7 @@ function applyTransactions(transactions, origin = "transaction", sourceView = nu
   updateAttachedViews(transactions, sourceView);
   if (transactions.some((transaction) => transaction.selection || transaction.docChanged)) {
     scheduleSelectionStatus();
+    updateSourceFontToolbar();
   }
   if (furnitureChanged) publishPageFurniture(controller.state.field(pageFurnitureField));
   if (changed) emitChange(origin, furnitureChanged);
@@ -772,6 +791,8 @@ function sourceCommand(name) {
     openTablePicker({ onInsert: (rows, columns, header) => { if (controller === session) insertMarkdownTable(rows, columns, header); }, onClose: () => { if (controller === session) sourceView?.focus(); } });
     return { ok: true, changed: false, opened: true };
   }
+  const format = fontCommand(name);
+  if (format) return toggleInlineMark(fontSpan(format.type, format.value), "</span>");
   if (name === "undo" || name === "redo") {
     const changed = historyCommand(name === "undo" ? undo : redo, name);
     return { ok: true, changed, revision: controller?.editRevision ?? null };
@@ -928,6 +949,7 @@ window.InfiniteMarkdownEditor = {
       });
       documentScheduler().completeMount(scope);
       scheduleSelectionStatus();
+      updateSourceFontToolbar();
       const viewMs = performance.now() - viewStarted;
       const pendingPreviewId = pendingScrollSyncs.get(hostId);
       if (pendingPreviewId) connectScrollSync(hostId, pendingPreviewId);

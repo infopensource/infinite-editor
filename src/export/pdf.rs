@@ -1,4 +1,4 @@
-use crate::components::{embedded_font_css, escape_css_string, render_html_with_page_breaks};
+use crate::document::render::{embedded_font_css, escape_css_string, render_html_with_page_breaks};
 use crate::document::{ProjectDocument, ResourceBundle};
 use std::path::Path;
 
@@ -36,7 +36,11 @@ pub(super) fn build_print_html(
         layout.page_furniture.validate(&layout.margins)?;
     }
     let furniture = json_for_inline_script(&layout.page_furniture)?;
-    let font_css = embedded_font_css(layout, resources);
+    let font_css = format!(
+        "{}{}",
+        crate::fonts::export_css(document),
+        embedded_font_css(layout, resources)
+    );
     let resources = json_for_inline_script(resources.entries())?;
     let typography = &layout.typography;
     let mut style = format!(

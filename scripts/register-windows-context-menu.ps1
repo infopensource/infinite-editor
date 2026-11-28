@@ -2,7 +2,7 @@
 param([switch]$Unregister)
 
 $extensions = @(
-    '.infdoc', '.idoc', '.md', '.markdown', '.mdown', '.mkd', '.txt',
+    '.ipkg', '.infdoc', '.idoc', '.md', '.markdown', '.mdown', '.mkd', '.txt',
     '.doc', '.docx', '.docm', '.ppt', '.pps', '.pot', '.pptx', '.pptm',
     '.ppsx', '.ppsm', '.xls', '.xlsx', '.xlsm', '.xlsb', '.odt', '.ods',
     '.odp', '.rtf', '.epub', '.csv', '.pdf'

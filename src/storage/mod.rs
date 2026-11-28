@@ -1,6 +1,6 @@
 #![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
-use crate::document::{LayoutDocument, ProjectDocument, ResourceBundle};
+use crate::document::{LayoutDocument, PackageContents, ProjectDocument, ResourceBundle};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const PACKAGE_FORMAT: &str = "infinite-editor-package";
 const PACKAGE_VERSION: u32 = 1;
+pub const PACKAGE_EXTENSION: &str = "ipkg";
 const MAX_PACKAGE_FILES: usize = 10_000;
 const MAX_PACKAGE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PACKAGE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
@@ -74,15 +75,88 @@ pub fn default_assets_path(markdown_path: &Path) -> PathBuf {
     markdown_path.with_file_name(format!("{stem}.assets"))
 }
 
-pub fn open_document(path: &Path) -> Result<LoadedDocument, String> {
-    if path
-        .extension()
+pub fn is_package_path(path: &Path) -> bool {
+    path.extension()
         .and_then(|value| value.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("infdoc"))
-    {
+        .is_some_and(|extension| {
+            [PACKAGE_EXTENSION, "infdoc", "idoc"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+pub fn open_document(path: &Path) -> Result<LoadedDocument, String> {
+    if is_package_path(path) {
         open_package(path)
     } else {
         open_loose(path)
+    }
+}
+
+/// Rename in the same directory without changing the document's format.
+/// A loose Markdown file keeps its original asset root and gets a matching sidecar.
+pub fn rename_document(
+    location: &DocumentLocation,
+    name: &str,
+) -> Result<DocumentLocation, String> {
+    let old = location.path();
+    if name.is_empty()
+        || Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name)
+        || name.contains(['/', '\\', ':'])
+        || matches!(name, "." | "..")
+    {
+        return Err("无效的文件名".into());
+    }
+    let next = old.with_file_name(name);
+    if old == next {
+        return Ok(location.clone());
+    }
+    if next.try_exists().map_err(|e| e.to_string())? {
+        return Err("同名文件已存在，未覆盖".into());
+    }
+    match location {
+        DocumentLocation::Package { .. } => {
+            std::fs::rename(old, &next).map_err(|e| format!("重命名失败：{e}"))?;
+            Ok(DocumentLocation::Package { package_path: next })
+        }
+        DocumentLocation::Loose { .. } => {
+            let old_layout = sidecar_path(old);
+            let next_layout = sidecar_path(&next);
+            if next_layout != old_layout && next_layout.try_exists().map_err(|e| e.to_string())? {
+                return Err("同名布局文件已存在，未覆盖".into());
+            }
+            let mut layout: LayoutDocument = if old_layout.exists() {
+                toml::from_str(&std::fs::read_to_string(&old_layout).map_err(|e| e.to_string())?)
+                    .map_err(|e| format!("读取布局失败：{e}"))?
+            } else {
+                LayoutDocument::default()
+            };
+            if layout.resources.root.is_empty() {
+                layout.resources.root = default_assets_path(old)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            layout.document.source = name.into();
+            let source = toml::to_string_pretty(&layout).map_err(|e| e.to_string())?;
+            std::fs::rename(old, &next).map_err(|e| format!("重命名失败：{e}"))?;
+            if let Err(error) = atomic_write(&next_layout, source.as_bytes()) {
+                return match std::fs::rename(&next, old) {
+                    Ok(()) => Err(error),
+                    Err(rollback) => Err(format!(
+                        "{error}；恢复原文件名失败：{rollback}，文件位于 {}",
+                        next.display()
+                    )),
+                };
+            }
+            if old_layout != next_layout {
+                let _ = std::fs::remove_file(old_layout);
+            }
+            Ok(DocumentLocation::Loose {
+                markdown_path: next,
+            })
+        }
     }
 }
 
@@ -158,17 +232,34 @@ pub fn save_package(
     loose_source: Option<&Path>,
     package_source: Option<&Path>,
 ) -> Result<(), String> {
-    let document_name = loose_source
+    // Package structure is created only at this explicit serialization boundary.
+    let converted;
+    let document = if document.package.is_none() {
+        converted = document.clone().into_package();
+        &converted
+    } else {
+        document
+    };
+    let package = document.package_contents()?;
+    let empty = ResourceBundle::default();
+    package_entries(document, resources.unwrap_or(&empty))?;
+    let document_name = package.document.clone();
+    let layout_name = package.layout.clone();
+    let resources_name = loose_source
+        .map(default_assets_path)
+        .as_deref()
         .and_then(Path::file_name)
         .and_then(|value| value.to_str())
-        .unwrap_or("document.md")
-        .to_string();
-    let document_stem = Path::new(&document_name)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("document");
-    let layout_name = format!("{document_stem}.layout.toml");
-    let resources_name = format!("{document_stem}.assets");
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "{}.assets",
+                Path::new(&document_name)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            )
+        });
 
     validate_package_path(&document_name)?;
     validate_package_path(&layout_name)?;
@@ -218,19 +309,38 @@ pub fn save_package(
     )?;
     write_zip_entry(&mut writer, &layout_name, layout_source.as_bytes(), options)?;
 
+    for (name, bytes) in &package.files {
+        validate_package_path(name)?;
+        if name == "manifest.toml"
+            || name == &document_name
+            || name == &layout_name
+            || resources.is_some_and(|r| r.get(name).is_some())
+        {
+            continue;
+        }
+        if name.ends_with('/') {
+            writer
+                .add_directory(name, options)
+                .map_err(|error| error.to_string())?;
+        } else {
+            write_zip_entry(&mut writer, name, bytes, options)?;
+        }
+    }
     if let Some(resources) = resources {
         add_resource_bundle_to_zip(&mut writer, resources, &layout.resources.root, options)?;
     } else if let Some(assets_path) = loose_assets.filter(|path| path.is_dir()) {
         add_directory_to_zip(&mut writer, &assets_path, &resources_name, options)?;
-    } else if let Some(source) = package_source.filter(|path| path.exists()) {
+    } else if let Some(source) =
+        package_source.filter(|path| path.exists() && package.files.is_empty())
+    {
         copy_package_resources(&mut writer, source, &layout.resources.root, options)?;
     }
 
     let file = writer
         .finish()
-        .map_err(|error| format!("完成 INFDoc 写入失败: {error}"))?;
+        .map_err(|error| format!("完成 IPKG 写入失败: {error}"))?;
     file.sync_all()
-        .map_err(|error| format!("同步 INFDoc 到磁盘失败: {error}"))?;
+        .map_err(|error| format!("同步 IPKG 到磁盘失败: {error}"))?;
     replace_file(&temporary, package_path)
 }
 
@@ -240,14 +350,8 @@ fn add_resource_bundle_to_zip<W: Write + Seek>(
     resources_root: &str,
     options: SimpleFileOptions,
 ) -> Result<(), String> {
-    if resources_root.is_empty() {
-        return Ok(());
-    }
-    let prefix = format!("{}/", resources_root.trim_end_matches('/'));
+    let _ = resources_root;
     for (path, data_url) in resources.entries() {
-        if !path.starts_with(&prefix) {
-            continue;
-        }
         validate_package_path(path)?;
         write_zip_entry(writer, path, &decode_data_url(data_url)?, options)?;
     }
@@ -278,7 +382,11 @@ fn open_loose(path: &Path) -> Result<LoadedDocument, String> {
     };
 
     Ok(LoadedDocument {
-        document: ProjectDocument { markdown, layout },
+        document: ProjectDocument {
+            markdown,
+            layout,
+            package: None,
+        },
         location: DocumentLocation::Loose {
             markdown_path: path.to_path_buf(),
         },
@@ -288,21 +396,26 @@ fn open_loose(path: &Path) -> Result<LoadedDocument, String> {
 }
 
 fn open_package(path: &Path) -> Result<LoadedDocument, String> {
-    let file = File::open(path).map_err(|error| format!("打开 INFDoc 失败: {error}"))?;
-    let mut archive =
-        ZipArchive::new(file).map_err(|error| format!("读取 INFDoc 失败: {error}"))?;
+    let file = File::open(path).map_err(|error| format!("打开 IPKG 失败: {error}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|error| format!("读取 IPKG 失败: {error}"))?;
     validate_archive(&mut archive)?;
     let manifest_source = read_zip_text(&mut archive, "manifest.toml")?;
-    let manifest: PackageManifest = toml::from_str(&manifest_source)
-        .map_err(|error| format!("解析 INFDoc 清单失败: {error}"))?;
+    let manifest: PackageManifest =
+        toml::from_str(&manifest_source).map_err(|error| format!("解析 IPKG 清单失败: {error}"))?;
     if manifest.format != PACKAGE_FORMAT || manifest.version != PACKAGE_VERSION {
         return Err(format!(
-            "不支持的 INFDoc 格式或版本：{} v{}",
+            "不支持的 IPKG 格式或版本：{} v{}",
             manifest.format, manifest.version
         ));
     }
     validate_package_path(&manifest.entry.document)?;
     validate_package_path(&manifest.entry.layout)?;
+    if manifest.entry.document == manifest.entry.layout
+        || manifest.entry.document == "manifest.toml"
+        || manifest.entry.layout == "manifest.toml"
+    {
+        return Err("包内入口路径重复".into());
+    }
     if !manifest.entry.resources.is_empty() {
         validate_package_path(&manifest.entry.resources)?;
     }
@@ -314,9 +427,30 @@ fn open_package(path: &Path) -> Result<LoadedDocument, String> {
     let mut warnings = layout.validate_and_normalize()?;
     warn_if_hash_mismatch(&layout, &markdown, &mut warnings);
     let resources = load_package_resources(&mut archive, &manifest.entry.resources)?;
+    let mut package = PackageContents {
+        document: manifest.entry.document.clone(),
+        layout: manifest.entry.layout.clone(),
+        ..Default::default()
+    };
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        let name = entry.name().to_string();
+        if name == "manifest.toml" || name == package.document || name == package.layout {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        package.files.insert(name, std::sync::Arc::new(bytes));
+    }
 
     Ok(LoadedDocument {
-        document: ProjectDocument { markdown, layout },
+        document: ProjectDocument {
+            markdown,
+            layout,
+            package: Some(package),
+        },
         location: DocumentLocation::Package {
             package_path: path.to_path_buf(),
         },
@@ -404,17 +538,15 @@ fn load_package_resources<R: Read + Seek>(
     resources_root: &str,
 ) -> Result<ResourceBundle, String> {
     let mut bundle = ResourceBundle::default();
-    if resources_root.is_empty() {
-        return Ok(bundle);
+    if !resources_root.is_empty() {
+        validate_package_path(resources_root)?;
     }
-    validate_package_path(resources_root)?;
-    let prefix = format!("{}/", resources_root.trim_end_matches('/'));
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| format!("读取包内资源失败: {error}"))?;
         let name = entry.name().to_string();
-        if entry.is_dir() || !name.starts_with(&prefix) {
+        if entry.is_dir() {
             continue;
         }
         let Some(mime) = resource_mime(Path::new(&name)) else {
@@ -429,11 +561,11 @@ fn load_package_resources<R: Read + Seek>(
     Ok(bundle)
 }
 
-fn encode_data_url(mime: &str, bytes: &[u8]) -> String {
+pub(crate) fn encode_data_url(mime: &str, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{}", BASE64.encode(bytes))
 }
 
-fn decode_data_url(data_url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_data_url(data_url: &str) -> Result<Vec<u8>, String> {
     let (header, encoded) = data_url
         .split_once(',')
         .ok_or_else(|| "资源 Data URL 格式无效".to_string())?;
@@ -445,7 +577,7 @@ fn decode_data_url(data_url: &str) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("解码资源失败: {error}"))
 }
 
-fn resource_mime(path: &Path) -> Option<&'static str> {
+pub(crate) fn resource_mime(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -553,7 +685,7 @@ fn write_zip_entry<W: Write + Seek>(
     writer
         .start_file(name, options)
         .and_then(|_| writer.write_all(bytes).map_err(Into::into))
-        .map_err(|error: zip::result::ZipError| format!("写入 INFDoc 条目 {name} 失败: {error}"))
+        .map_err(|error: zip::result::ZipError| format!("写入 IPKG 条目 {name} 失败: {error}"))
 }
 
 fn add_directory_to_zip<W: Write + Seek>(
@@ -592,15 +724,15 @@ fn copy_package_resources<W: Write + Seek>(
     }
     validate_package_path(resources_root)?;
     let file =
-        File::open(source_package).map_err(|error| format!("读取原 INFDoc 资源失败: {error}"))?;
+        File::open(source_package).map_err(|error| format!("读取原 IPKG 资源失败: {error}"))?;
     let mut archive =
-        ZipArchive::new(file).map_err(|error| format!("读取原 INFDoc 失败: {error}"))?;
+        ZipArchive::new(file).map_err(|error| format!("读取原 IPKG 失败: {error}"))?;
     validate_archive(&mut archive)?;
     let prefix = format!("{}/", resources_root.trim_end_matches('/'));
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
-            .map_err(|error| format!("读取原 INFDoc 资源失败: {error}"))?;
+            .map_err(|error| format!("读取原 IPKG 资源失败: {error}"))?;
         let name = entry.name().to_string();
         if entry.is_dir() || !name.starts_with(&prefix) {
             continue;
@@ -620,41 +752,125 @@ fn read_zip_text<R: Read + Seek>(
 ) -> Result<String, String> {
     let mut file = archive
         .by_name(name)
-        .map_err(|error| format!("INFDoc 缺少 {name}: {error}"))?;
+        .map_err(|error| format!("IPKG 缺少 {name}: {error}"))?;
     if file.size() > MAX_PACKAGE_FILE_BYTES {
-        return Err(format!("INFDoc 条目 {name} 超过大小限制"));
+        return Err(format!("IPKG 条目 {name} 超过大小限制"));
     }
     let mut source = String::new();
     file.read_to_string(&mut source)
-        .map_err(|error| format!("读取 INFDoc 条目 {name} 失败: {error}"))?;
+        .map_err(|error| format!("读取 IPKG 条目 {name} 失败: {error}"))?;
     Ok(source)
 }
 
 fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), String> {
     if archive.len() > MAX_PACKAGE_FILES {
-        return Err("INFDoc 包含的文件数量超过限制".to_string());
+        return Err("IPKG 包含的文件数量超过限制".to_string());
     }
     let mut total = 0u64;
+    let mut names = std::collections::BTreeSet::new();
     for index in 0..archive.len() {
         let file = archive
             .by_index(index)
-            .map_err(|error| format!("检查 INFDoc 条目失败: {error}"))?;
+            .map_err(|error| format!("检查 IPKG 条目失败: {error}"))?;
         if file.enclosed_name().is_none() || file.is_symlink() {
-            return Err(format!("INFDoc 包含不安全路径：{}", file.name()));
+            return Err(format!("IPKG 包含不安全路径：{}", file.name()));
+        }
+        validate_package_path(file.name())?;
+        if !names.insert(file.name().to_string()) {
+            return Err("文档包包含重复路径".into());
         }
         if file.size() > MAX_PACKAGE_FILE_BYTES {
-            return Err(format!("INFDoc 条目过大：{}", file.name()));
+            return Err(format!("IPKG 条目过大：{}", file.name()));
         }
         total = total.saturating_add(file.size());
         if total > MAX_PACKAGE_TOTAL_BYTES {
-            return Err("INFDoc 解压后总大小超过限制".to_string());
+            return Err("IPKG 解压后总大小超过限制".to_string());
         }
     }
     Ok(())
 }
 
-fn validate_package_path(path: &str) -> Result<(), String> {
-    if path.is_empty() || path.contains('\\') {
+/// The same generated core files are used by the browser and package tools.
+pub(crate) fn package_entries(
+    document: &ProjectDocument,
+    resources: &ResourceBundle,
+) -> Result<std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>, String> {
+    let package = document.package_contents()?;
+    let mut entries = package.files.clone();
+    let source = &package.document;
+    let layout_name = &package.layout;
+    for name in [source.as_str(), layout_name.as_str()] {
+        validate_package_path(name)?;
+    }
+    if source.ends_with('/')
+        || layout_name.ends_with('/')
+        || source == layout_name
+        || source == "manifest.toml"
+        || layout_name == "manifest.toml"
+    {
+        return Err("文档包的入口路径不能重复".into());
+    }
+    let mut layout = document.layout.clone();
+    layout.document.source = source.clone();
+    layout.document.source_hash = markdown_hash(&document.markdown);
+    let manifest = PackageManifest {
+        format: PACKAGE_FORMAT.into(),
+        version: PACKAGE_VERSION,
+        entry: PackageEntry {
+            document: source.clone(),
+            layout: layout_name.clone(),
+            resources: layout.resources.root.clone(),
+        },
+    };
+    for (name, data) in resources.entries() {
+        entries.insert(name.clone(), std::sync::Arc::new(decode_data_url(data)?));
+    }
+    entries.insert(
+        "manifest.toml".into(),
+        std::sync::Arc::new(
+            toml::to_string_pretty(&manifest)
+                .map_err(|e| e.to_string())?
+                .into_bytes(),
+        ),
+    );
+    entries.insert(
+        source.clone(),
+        std::sync::Arc::new(document.markdown.as_bytes().to_vec()),
+    );
+    entries.insert(
+        layout_name.clone(),
+        std::sync::Arc::new(
+            toml::to_string_pretty(&layout)
+                .map_err(|e| e.to_string())?
+                .into_bytes(),
+        ),
+    );
+    let mut total = 0u64;
+    if entries.len() > MAX_PACKAGE_FILES {
+        return Err("文档包文件数量超过限制".into());
+    }
+    for (name, bytes) in &entries {
+        validate_package_path(name)?;
+        total += bytes.len() as u64;
+        if bytes.len() as u64 > MAX_PACKAGE_FILE_BYTES || total > MAX_PACKAGE_TOTAL_BYTES {
+            return Err("文档包文件大小超过限制".into());
+        }
+    }
+    Ok(entries)
+}
+
+pub(crate) fn validate_package_path(path: &str) -> Result<(), String> {
+    if path.is_empty()
+        || path.contains(['\\', '\0', ':'])
+        || path.split('/').any(|part| part == "." || part == "..")
+    {
+        return Err(format!("无效的包内路径：{path}"));
+    }
+    if path
+        .trim_end_matches('/')
+        .split('/')
+        .any(|part| part.is_empty())
+    {
         return Err(format!("无效的包内路径：{path}"));
     }
     let candidate = Path::new(path);
@@ -681,6 +897,92 @@ mod tests {
         let path = std::env::temp_dir().join(format!("infinite-editor-{suffix}"));
         std::fs::create_dir_all(&path).expect("应创建测试目录");
         path
+    }
+
+    #[test]
+    fn markdown_gets_package_contents_only_when_explicitly_saved_as_a_package() {
+        let directory = test_directory();
+        let path = directory.join("notes.md");
+        std::fs::write(&path, "# Markdown only").unwrap();
+        let loaded = open_document(&path).unwrap();
+        assert!(loaded.document.package.is_none());
+        assert!(package_entries(&loaded.document, &loaded.resources).is_err());
+        save_document(&loaded.location, &loaded.document, &loaded.resources).unwrap();
+        assert!(open_document(&path).unwrap().document.package.is_none());
+        let package_path = path.with_extension("ipkg");
+        assert!(!package_path.exists());
+        save_package(
+            &package_path,
+            &loaded.document,
+            Some(&loaded.resources),
+            Some(&path),
+            None,
+        )
+        .unwrap();
+        let package = open_document(&package_path).unwrap();
+        assert!(package.document.package.is_some());
+        assert_eq!(package.document.markdown, loaded.document.markdown);
+        assert!(loaded.document.package.is_none());
+        let markdown_path = directory.join("unpacked.md");
+        save_loose_with_resources(&markdown_path, &package.document, &package.resources).unwrap();
+        assert!(open_document(&markdown_path)
+            .unwrap()
+            .document
+            .package
+            .is_none());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rename_changes_the_real_path_and_preserves_loose_resources_and_layout() {
+        let directory = test_directory();
+        let old = directory.join("original.md");
+        let next = directory.join("新名称.md");
+        let mut document = ProjectDocument::new("![image](original.assets/cover.png)".into());
+        document.layout.document.title = "旧元数据标题".into();
+        let mut resources = ResourceBundle::default();
+        resources.insert(
+            "original.assets/cover.png".into(),
+            encode_data_url("image/png", &[1, 2, 3]),
+        );
+        save_loose_with_resources(&old, &document, &resources).unwrap();
+        let location = rename_document(
+            &DocumentLocation::Loose {
+                markdown_path: old.clone(),
+            },
+            "新名称.md",
+        )
+        .unwrap();
+        assert_eq!(location.path(), next);
+        assert!(!old.exists());
+        assert!(!sidecar_path(&old).exists());
+        let loaded = open_document(&next).unwrap();
+        assert_eq!(loaded.document.markdown, document.markdown);
+        assert_eq!(loaded.document.layout.resources.root, "original.assets");
+        assert_eq!(loaded.resources, resources);
+        assert_eq!(loaded.document.layout.document.source, "新名称.md");
+        save_document(&location, &loaded.document, &loaded.resources).unwrap();
+        assert_eq!(open_document(&next).unwrap().resources, resources);
+        std::fs::write(&old, "existing").unwrap();
+        assert!(rename_document(&location, "original.md").is_err());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "existing");
+        assert!(rename_document(&location, "../escape.md").is_err());
+        let package = directory.join("original.ipkg");
+        save_package(&package, &document, Some(&resources), None, None).unwrap();
+        let renamed = rename_document(
+            &DocumentLocation::Package {
+                package_path: package.clone(),
+            },
+            "新名称.ipkg",
+        )
+        .unwrap();
+        assert!(!package.exists());
+        assert_eq!(
+            open_document(renamed.path()).unwrap().document.markdown,
+            document.markdown
+        );
+        assert!(rename_document(&location, "missing/escape.md").is_err());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -751,7 +1053,7 @@ mod tests {
     #[test]
     fn package_save_includes_in_memory_resources() {
         let directory = test_directory();
-        let package_path = directory.join("notes.infdoc");
+        let package_path = directory.join("notes.ipkg");
         let mut document =
             ProjectDocument::new("![粘贴的图片](document.assets/pasted-image.png)".to_string());
         document.layout.resources.root = "document.assets".to_string();
@@ -762,9 +1064,9 @@ mod tests {
         );
 
         save_package(&package_path, &document, Some(&resources), None, None)
-            .expect("INFDoc 应保存内存图片资源");
+            .expect("IPKG 应保存内存图片资源");
 
-        let loaded = open_document(&package_path).expect("应重新打开 INFDoc");
+        let loaded = open_document(&package_path).expect("应重新打开 IPKG");
         assert_eq!(
             loaded.resources.get("document.assets/pasted-image.png"),
             Some("data:image/png;base64,AQID"),
@@ -775,7 +1077,7 @@ mod tests {
     #[test]
     fn package_round_trip_preserves_rich_table_source() {
         let directory = test_directory();
-        let path = directory.join("table.infdoc");
+        let path = directory.join("table.ipkg");
         let markdown = "<table><tbody>\n<tr><td rowspan=\"2\"><p>第一段</p><p>第二段</p><ul><li>条目</li></ul></td><td>本行</td></tr>\n<tr><td>下一行</td></tr>\n</tbody></table>";
         let document = ProjectDocument::new(markdown.to_string());
         save_package(&path, &document, None, None, None).unwrap();
@@ -785,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn infdoc_round_trip_preserves_document_and_layout() {
+    fn legacy_infdoc_round_trip_preserves_document_and_layout() {
         let directory = test_directory();
         let loose_path = directory.join("proposal.md");
         let package_path = directory.join("proposal.infdoc");
@@ -800,9 +1102,8 @@ mod tests {
             { "kind": "image", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQiO0DAAGsAQzvOxmOAAAAAElFTkSuQmCC", "alt": "标识", "width_mm": 4.0, "height_mm": 4.0 }
         ])).unwrap();
 
-        save_package(&package_path, &document, None, Some(&loose_path), None)
-            .expect("应创建 INFDoc");
-        let mut loaded = open_document(&package_path).expect("应打开 INFDoc");
+        save_package(&package_path, &document, None, Some(&loose_path), None).expect("应创建 IPKG");
+        let mut loaded = open_document(&package_path).expect("应打开 IPKG");
 
         assert_eq!(loaded.document.markdown, document.markdown);
         assert_eq!(loaded.document.layout.paper, document.layout.paper);
@@ -848,5 +1149,110 @@ mod tests {
         assert!(validate_package_path("../secret.txt").is_err());
         assert!(validate_package_path("/etc/passwd").is_err());
         assert!(validate_package_path("assets\\image.png").is_err());
+    }
+    #[test]
+    fn ipkg_workspace_retains_all_entries_and_deletions_across_saves() {
+        use crate::document::package::{file_version, PackageWorkspace};
+        let directory = test_directory();
+        let path = directory.join("workspace.ipkg");
+        let mut document = ProjectDocument::new_package("# Workspace".into());
+        document.package_contents_mut().unwrap().document = "pages/main.md".into();
+        document.package_contents_mut().unwrap().layout = "settings/layout.toml".into();
+        document
+            .package_contents_mut()
+            .unwrap()
+            .files
+            .insert("empty/".into(), std::sync::Arc::new(vec![]));
+        let mut resources = ResourceBundle::default();
+        {
+            let mut workspace = PackageWorkspace {
+                document: &mut document,
+                resources: &mut resources,
+            };
+            workspace
+                .write("notes/plan.txt", b"keep me".to_vec(), None)
+                .unwrap();
+            workspace
+                .write("attachments/raw.bin", vec![0, 255, 4], None)
+                .unwrap();
+            workspace
+                .write("pictures/cover.png", vec![0, 7, 3], None)
+                .unwrap();
+        }
+        save_package(&path, &document, Some(&resources), None, None).unwrap();
+        let mut loaded = open_document(&path).unwrap();
+        assert_eq!(
+            loaded.document.package_contents().unwrap().document,
+            "pages/main.md"
+        );
+        assert_eq!(
+            loaded.document.package_contents().unwrap().layout,
+            "settings/layout.toml"
+        );
+        assert!(loaded
+            .document
+            .package_contents()
+            .unwrap()
+            .files
+            .contains_key("empty/"));
+        assert!(loaded.resources.get("pictures/cover.png").is_some());
+        {
+            let before = loaded.document.clone();
+            let mut workspace = PackageWorkspace {
+                document: &mut loaded.document,
+                resources: &mut loaded.resources,
+            };
+            let version = file_version(&workspace.read("notes/plan.txt").unwrap());
+            workspace
+                .write("notes/plan.txt", b"updated".to_vec(), Some(&version))
+                .unwrap();
+            assert_ne!(*workspace.document, before);
+            let version = file_version(&workspace.read("pictures/cover.png").unwrap());
+            workspace.remove("pictures/cover.png", &version).unwrap();
+        }
+        save_document(&loaded.location, &loaded.document, &loaded.resources).unwrap();
+        let reopened = open_document(&path).unwrap();
+        assert_eq!(
+            &**reopened
+                .document
+                .package_contents()
+                .unwrap()
+                .files
+                .get("notes/plan.txt")
+                .unwrap(),
+            b"updated"
+        );
+        assert_eq!(
+            &**reopened
+                .document
+                .package_contents()
+                .unwrap()
+                .files
+                .get("attachments/raw.bin")
+                .unwrap(),
+            &[0, 255, 4]
+        );
+        assert!(reopened.resources.get("pictures/cover.png").is_none());
+        assert!(!reopened
+            .document
+            .package_contents()
+            .unwrap()
+            .files
+            .contains_key("pictures/cover.png"));
+        for extension in ["infdoc", "idoc", "IPKG"] {
+            let legacy = path.with_extension(extension);
+            std::fs::copy(&path, &legacy).unwrap();
+            assert_eq!(
+                open_document(&legacy).unwrap().document.markdown,
+                "# Workspace"
+            );
+        }
+        let idris = directory.join("idris.ipkg");
+        std::fs::write(&idris, "package sample\nmodules = Main\n").unwrap();
+        assert!(open_document(&idris).is_err());
+        assert!(std::fs::read_to_string(&idris)
+            .unwrap()
+            .starts_with("package sample"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

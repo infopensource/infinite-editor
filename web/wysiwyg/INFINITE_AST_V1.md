@@ -1,7 +1,7 @@
 # Infinite Markdown AST v1
 
-`Infinite AST` 是本项目拥有、带版本号的 Markdown 中间表示。生产路径由 Rust
-`markdown-rs` 生成；Remark 适配器只用于隔离原型和跨后端黄金测试。ProseMirror
+`Infinite AST` 是本项目拥有、带版本号的 Markdown 中间表示。文件打开投影由 Rust
+`markdown-rs` 生成；Remark 适配器还用于同步历史恢复、源码转换和位置映射。两端必须遵守同一契约。ProseMirror
 转换器只接受该契约，不直接依赖任一解析器的私有 mdast 类型。
 
 顶层格式为：

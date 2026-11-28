@@ -68,13 +68,13 @@ export class ConnectionBroker {
   async clearSaved(manifest) { for (const connection of this.declarations(manifest)) await this.secrets?.delete(manifest.id, connection.id, this.getConfig(manifest).bases[connection.id]); await this.secrets?.deletePlugin?.(manifest.id); this.clear(manifest.id); }
   async forget(plugin, manifest) { this.clear(plugin); this.#configs.delete(plugin); if (manifest) await this.clearSaved(manifest); }
   dispose() { this.#keys.clear(); this.#configs.clear(); void this.secrets?.dispose?.(); }
-  async request(manifest, args, signal) {
+  async request(manifest, args, signal, draft = null) {
     fields(args, ['connection', 'path', 'method', 'body', 'session']);
     const connection = this.declarations(manifest).find(c => c.id === args.connection);
     if (!connection || !connection.routes.some(r => r.path === args.path && r.method === args.method)) fail('插件无权访问此网络路由');
     if (args.method === 'GET' && args.body != null) fail('GET 请求不能包含正文');
-    const base = this.getConfig(manifest).bases[connection.id];
-    const key = this.#keys.get(`${manifest.id}:${connection.id}`) || '';
+    const base = validateBase(draft?.base ?? this.getConfig(manifest).bases[connection.id]);
+    const key = draft?.key?.trim() || this.#keys.get(`${manifest.id}:${connection.id}`) || '';
     const response = await requestJSON({ url: `${base}${args.path}`, method: args.method, key, body: args.body,
       signal, native: this.native?.(), fetcher: this.fetcher });
     // An upstream service may reflect an Authorization value into its response.

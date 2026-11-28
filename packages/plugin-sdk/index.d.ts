@@ -3,7 +3,7 @@ export type Dispose = () => void;
 export type Access = 'read' | 'propose';
 export interface PluginContext {
   readonly pluginId: string;
-  readonly apiVersion: '1.7.1';
+  readonly apiVersion: '1.9.0';
   readonly panel: string | null;
   readonly mode: string;
   readonly access: Access;
@@ -69,6 +69,20 @@ export interface PluginSDK {
     propose(session: string, summary: string, edits: Patch[]): Promise<{
       proposalId: string; proposed: number; applied: boolean; awaiting_user_review: boolean; revision?: number; length?: number;
     }>;
+  };
+  readonly package: {
+    status(): Promise<{ available: boolean; id?: string; name?: string; document?: string; layout?: string }>;
+    list(path?: string): Promise<{ files: { path: string; bytes: number; directory: boolean; version?: string }[] }>;
+    read(path: string, encoding?: 'utf8' | 'base64', offset?: number, length?: number): Promise<{ path: string; content: string; encoding: string; offset: number; total: number; version: string }>;
+    write(path: string, content: string, expected?: string | null, encoding?: 'utf8' | 'base64'): Promise<{ applied: boolean; saved?: boolean; cancelled?: boolean }>;
+    delete(path: string, expected: string): Promise<{ applied: boolean; saved?: boolean; cancelled?: boolean }>;
+  };
+  /** Desktop workspace only. Writes follow the host approval setting; expected is a read version or null for create. */
+  readonly files: {
+    status(): Promise<{ available: boolean; root?: string; workspace?: string; reason?: string }>;
+    list(path?: string): Promise<{ path: string; entries: { name: string; directory: boolean }[] }>;
+    read(path: string, offset?: number, length?: number): Promise<{ path: string; content: string; offset: number; total: number; version: string }>;
+    write(path: string, content: string, expected?: string | null): Promise<{ applied: boolean; cancelled?: boolean; path?: string; version?: string }>;
   };
   readonly network: {
     stream(connection: string, path: string, body: JSONValue, session: string | null, onEvent: (event: JSONValue) => void | Promise<void>): Promise<void>;

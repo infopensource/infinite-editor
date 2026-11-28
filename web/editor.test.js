@@ -239,6 +239,17 @@ test("keeps WYSIWYG Markdown changes in the shared undo and redo history", () =>
   assert.equal(api.getValue(), "修改后的 Markdown");
 });
 
+test("applies font family and point size in source mode with undo support", () => {
+  api.mount("host", "bridge", "前正文后", 1);
+  api.setSelection("host", 1, 3);
+  assert.equal(api.command("font_family:宋体").changed, true);
+  assert.equal(api.getValue(), '前<span style="font-family:宋体">正文</span>后');
+  assert.equal(api.command("font_size:18").changed, true);
+  assert.ok(api.getValue().includes('font-size:18pt'));
+  assert.equal(api.undo("host"), true);
+  assert.equal(api.getValue(), '前<span style="font-family:宋体">正文</span>后');
+});
+
 test("applies bold and italic toolbar commands in Markdown source mode", () => {
   api.mount("host", "bridge", "Markdown source", 20);
   api.setSelection("host", 0, 8);

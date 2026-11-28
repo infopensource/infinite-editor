@@ -6,31 +6,43 @@ import { validateTree } from './ui.js';
 const token = () => [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
 const defaultMode = panel => panel?.modes?.[0] ?? { id: 'read', title: '只读', access: 'read' };
 export class PluginHost {
-  constructor({ registry, editor, connections, createRuntime, storage, changed = () => {} }) {
-    Object.assign(this, { registry, editor, connections, createRuntime, storage, changed });
+  constructor({ registry, editor, connections, files, packageFiles, createRuntime, storage, changed = () => {} }) {
+    Object.assign(this, { registry, editor, connections, files, packageFiles, createRuntime, storage, changed });
     this.states = new Map();
     this.changes = editor.changes || new ChangeStore();
     this.onChanges = () => this.changed(); this.changes.listeners.add(this.onChanges);
-    registry.beforeChange = id => { this.deactivate(id); const state = this.state(id); state.viewState = null; state.attachments.clear(); state.approval = 'manual'; this.storage?.removeItem(`infinite-editor.plugin-preferences.${id}`); };
+    registry.beforeChange = id => { this.deactivate(id); const state = this.state(id); state.viewState = null; state.attachments.clear(); state.approval = 'manual'; state.externalAuto = false; this.storage?.removeItem(`infinite-editor.plugin-preferences.${id}`); };
     registry.changed = () => changed();
   }
   state(id) {
     if (!this.states.has(id)) this.states.set(id, { generation: 0, status: 'inactive', mode: null, scope: 'document',
-      approval: this.savedApproval(id), attachments: new AttachmentStore(), sessions: new Map(), proposals: new Map(), reviews: new Map(), trees: new Map(), network: new Set(), streams: new Map(), pending: 0, events: [], notice: '', callTimes: [], viewState: null });
+      approval: this.savedApproval(id), externalAuto: this.savedExternalAuto(id), attachments: new AttachmentStore(), sessions: new Map(), proposals: new Map(), reviews: new Map(), trees: new Map(), network: new Set(), streams: new Map(), pending: 0, events: [], notice: '', callTimes: [], viewState: null });
     return this.states.get(id);
   }
   savedApproval(id) {
     try { return JSON.parse(this.storage?.getItem(`infinite-editor.plugin-preferences.${id}`) || '{}').approval === 'auto' ? 'auto' : 'manual'; } catch { return 'manual'; }
   }
+  savedExternalAuto(id) {
+    try { return JSON.parse(this.storage?.getItem(`infinite-editor.plugin-preferences.${id}`) || '{}').externalAuto === true; } catch { return false; }
+  }
+  saveApproval(id) { const { approval, externalAuto } = this.state(id); this.storage?.setItem(`infinite-editor.plugin-preferences.${id}`, JSON.stringify({ approval, externalAuto })); this.changed(); }
+  setExternalAuto(id, enabled) { this.manifest(id); if (typeof enabled !== 'boolean') fail('批准设置无效'); this.state(id).externalAuto = enabled; this.saveApproval(id); }
   setApproval(id, approval) {
     this.manifest(id);
     if (!['manual', 'auto'].includes(approval)) fail('未知批准方式');
-    if (approval === 'auto') this.registry.require(id, 'document.propose');
+    if (approval === 'auto' && !['document.propose', 'package.write', 'files.write'].some(permission => this.registry.require(id).grants.includes(permission))) fail('插件没有可批准的写入权限');
     this.state(id).approval = approval;
-    this.storage?.setItem(`infinite-editor.plugin-preferences.${id}`, JSON.stringify({ approval })); this.changed();
+    this.saveApproval(id);
   }
   stageAttachment(id, value) { this.registry.require(id, 'document.read'); const result = this.state(id).attachments.stage(value); this.changed(); return result; }
   captureAttachments(id) { this.registry.require(id, 'document.read'); const context = this.state(id).attachments.capture(); this.changed(); return context; }
+  captureSendContext(id) {
+    this.registry.require(id, 'document.read');
+    const snapshot = this.editor.snapshot(), { anchor, head } = snapshot.selection;
+    if (anchor !== head && this.state(id).attachments.pending.length < 4) this.stageAttachment(id, { name: `${(snapshot.name || '当前文档').slice(0, 160)} · 当前选区`, kind: 'text',
+      text: snapshot.markdown.slice(Math.min(anchor, head), Math.min(Math.max(anchor, head), Math.min(anchor, head) + 16000)) });
+    return this.state(id).attachments.pending.length ? this.captureAttachments(id) : null;
+  }
   manifest(id) { const entry = this.registry.entries.get(id); if (!entry) fail('插件不存在'); return entry.package.manifest; }
   panel(id, panelId) { const panel = this.manifest(id).panels?.find(p => p.id === panelId); if (!panel) fail('侧栏不存在'); return panel; }
   mode(id) {
@@ -72,7 +84,7 @@ export class PluginHost {
     for (const stream of state.streams.values()) { stream.wakeRead?.(); stream.wakeWrite?.(); void stream.iterator.return?.().catch(() => {}); } state.streams.clear();
     state.runtime?.dispose(); state.runtime = null; state.status = 'inactive'; state.pending = 0;
     this.changes.invalidate(id);
-    state.sessions.clear(); state.proposals.clear(); state.reviews.clear(); state.trees.clear();
+    state.packageSession = null; state.fileWorkspace = null; state.sessions.clear(); state.proposals.clear(); state.reviews.clear(); state.trees.clear();
     if (clearNotice) state.notice = '';
     this.changed();
   }
@@ -143,6 +155,42 @@ export class PluginHost {
       }
     } else if (method === 'attachments.read') {
       fields(args, ['context']); this.registry.require(id, 'document.read'); result = state.attachments.read(args.context);
+    } else if (method.startsWith('files.')) {
+      const action = method.slice(6);
+      if (!['status', 'list', 'read', 'write'].includes(action)) fail('未知文件操作');
+      fields(args, action === 'status' ? [] : action === 'write' ? ['path', 'content', 'expected'] : action === 'read' ? ['path', 'offset', 'length'] : ['path']);
+      this.registry.require(id, action === 'write' ? 'files.write' : 'files.read');
+      if (this.connections.getConfig(manifest).settings['files-enabled'] === false) fail('文件工具已在设置中关闭');
+      if (action === 'write' && this.mode(id).access !== 'propose') fail('当前只读模式禁止写入文件');
+      if (!this.files) {
+        if (action !== 'status') fail('文件工具需要桌面版，并在资源管理器中打开文件夹');
+        result = { available: false, reason: '文件工具需要桌面版，并在资源管理器中打开文件夹' };
+      } else {
+        const controller = new AbortController(); state.network.add(controller);
+        try {
+          if (action !== 'status' && !state.fileWorkspace) fail('请先读取工作文件夹状态');
+          result = await this.files({ action, ...args, workspace: state.fileWorkspace, approval: state.approval === 'auto' && state.externalAuto ? 'auto' : 'manual' }, controller.signal);
+          if (action === 'status') state.fileWorkspace = result.available ? result.workspace : null;
+        }
+        finally { state.network.delete(controller); }
+        if (controller.signal.aborted || state.generation !== generation) fail('文件操作已取消');
+      }
+    } else if (method.startsWith('package.')) {
+      const action = method.slice(8), modifying = ['write', 'delete'].includes(action);
+      if (!['status', 'list', 'read', 'write', 'delete'].includes(action)) fail('未知包内文件操作');
+      fields(args, action === 'status' ? [] : action === 'list' ? ['path'] : action === 'read' ? ['path', 'encoding', 'offset', 'length'] : action === 'delete' ? ['path', 'expected'] : ['path', 'content', 'encoding', 'expected']);
+      this.registry.require(id, modifying ? 'package.write' : 'package.read');
+      if (action !== 'status' && state.scope !== 'document') fail('包内文件访问需要当前文档范围，不能绕过仅选区授权');
+      if (modifying && (this.mode(id).access !== 'propose' || state.scope !== 'document')) fail('包内文件修改需要 Agent 模式及当前文档范围');
+      if (!this.packageFiles) { if (action !== 'status') fail('包内文件通道尚未准备好'); result = { available: false }; }
+      else {
+        if (action !== 'status' && !state.packageSession) fail('请先读取文档包状态');
+        const controller = new AbortController(); state.network.add(controller);
+        try { result = await this.packageFiles({ action, ...args, package: state.packageSession, approval: state.approval }, controller.signal); }
+        finally { state.network.delete(controller); }
+        if (controller.signal.aborted || state.generation !== generation) fail('包内操作已取消');
+        if (action === 'status') state.packageSession = result.available ? result.id : null;
+      }
     } else if (method === 'document.open') {
       fields(args, []); this.registry.require(id, 'document.read');
       if (state.sessions.size >= 8) state.sessions.delete(state.sessions.keys().next().value);
@@ -308,7 +356,7 @@ export class PluginHost {
     for (const [id, state] of this.states) {
       if (this.applying === id) continue;
       if (state.reviewDocumentRevision !== metadata.documentRevision) { state.reviews.clear(); state.reviewDocumentRevision = metadata.documentRevision; }
-      state.sessions.clear(); state.proposals.clear(); for (const request of state.network) request.abort();
+      state.packageSession = null; state.fileWorkspace = null; state.sessions.clear(); state.proposals.clear(); for (const request of state.network) request.abort();
       if (this.registry.entries.get(id)?.grants.includes('document.read')) this.event(id, 'document.changed', metadata);
     }
     this.changed();

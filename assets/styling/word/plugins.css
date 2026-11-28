@@ -183,3 +183,27 @@
 .plugin-attachment-viewer button { width: 28px; height: 28px; flex: none; color: inherit; font-size: 19px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
 .plugin-attachment-viewer > img { display: block; max-width: min(1100px, calc(100vw - 76px)); max-height: calc(100vh - 118px); object-fit: contain; }
 .plugin-attachment-viewer > pre { white-space: pre-wrap; overflow-wrap: anywhere; width: min(780px, calc(100vw - 76px)); max-height: calc(100vh - 118px); overflow: auto; font: 12px/1.7 ui-monospace, monospace; }
+
+/* Connection settings are a self-contained, scrollable form. */
+.plugin-settings { inset: 48px 8px 8px; max-height: none; padding: 0; border-radius: 12px; }
+.plugin-settings-header { position: sticky; top: 0; z-index: 1; padding: 14px; background: var(--ie-panel-background); border-bottom: 1px solid var(--ie-panel-border); }
+.plugin-settings-title strong { font-size: 14px; }
+.plugin-settings .plugin-settings-title small { margin: 4px 0 0; }
+.plugin-settings-section { margin: 12px; padding: 12px; border: 1px solid var(--ie-panel-border); border-radius: 8px; background: var(--ie-control-background); }
+.plugin-settings-section h3 { margin: 0 0 6px; font-size: 12px; }
+.plugin-settings-section > small { margin: 4px 0 10px; }
+.plugin-settings-section input:not([type="checkbox"]), .plugin-settings-section select { width: 100%; min-width: 0; }
+.plugin-settings-section > input[type="search"] { margin-top: 10px; }
+.plugin-secret-input { display: flex; gap: 6px; }
+.plugin-secret-input input { flex: 1; min-width: 0; }
+.plugin-secret-input button { flex: none; }
+.plugin-model-list { margin-top: 8px; padding: 4px !important; font-family: ui-monospace, monospace !important; font-size: 11px !important; }
+.plugin-model-list option { padding: 6px; border-radius: 3px; }
+.plugin-settings-notice { margin: 12px 16px; font-size: 12px; }
+.plugin-settings-notice:empty { display: none; }
+.plugin-settings-footer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border-top: 1px solid var(--ie-panel-border); background: var(--ie-panel-background); }
+.plugin-settings-footer button:first-child { flex: 1; color: var(--plugin-on-accent); background: var(--ie-accent); border-color: transparent; }
+.plugin-settings-header { flex-wrap: wrap; gap: 12px 6px; }
+.plugin-settings-tabs { display: flex; flex-basis: 100%; gap: 4px; }
+.plugin-settings-tabs button { flex: 1; padding: 6px 3px; font-size: 11px; background: transparent; border-color: transparent; }
+.plugin-settings-tabs button[aria-pressed="true"] { color: var(--ie-accent); background: var(--ie-control-background); border-color: var(--ie-panel-border); }

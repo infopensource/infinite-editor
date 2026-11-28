@@ -23,7 +23,7 @@ pub fn classify_startup_path(path: PathBuf) -> Result<StartupDocument, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match extension.as_str() {
-        "infdoc" | "idoc" | "md" | "markdown" | "mdown" | "mkd" | "txt" => {
+        "ipkg" | "infdoc" | "idoc" | "md" | "markdown" | "mdown" | "mkd" | "txt" => {
             Ok(StartupDocument::Open(path))
         }
         "doc" | "docx" | "docm" | "ppt" | "pps" | "pot" | "pptx" | "pptm" | "ppsx" | "ppsm"
@@ -35,17 +35,17 @@ pub fn classify_startup_path(path: PathBuf) -> Result<StartupDocument, String> {
 
 #[cfg(feature = "desktop")]
 pub fn paths_from_dropped_file_urls(text: &str) -> Result<Vec<PathBuf>, String> {
-    let urls = text.lines()
+    let urls = text
+        .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
-    urls
-        .map(|value| {
-            url::Url::parse(value)
-                .ok()
-                .and_then(|url| url.to_file_path().ok())
-                .ok_or_else(|| format!("无效的本地文件地址：{value}"))
-        })
-        .collect()
+    urls.map(|value| {
+        url::Url::parse(value)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .ok_or_else(|| format!("无效的本地文件地址：{value}"))
+    })
+    .collect()
 }
 
 pub fn import_document(path: &Path) -> Result<ProjectDocument, String> {
@@ -70,6 +70,16 @@ pub fn import_document(path: &Path) -> Result<ProjectDocument, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_ipkg_and_legacy_package_extensions() {
+        for name in ["draft.ipkg", "draft.IPKG", "draft.infdoc", "draft.idoc"] {
+            assert_eq!(
+                classify_startup_path(PathBuf::from(name)).unwrap(),
+                StartupDocument::Open(PathBuf::from(name))
+            );
+        }
+    }
 
     #[test]
     fn classifies_explorer_files_for_open_or_import() {
@@ -109,7 +119,8 @@ mod tests {
     #[test]
     fn decodes_dropped_file_urls() {
         assert_eq!(
-            paths_from_dropped_file_urls("# copied file\nfile:///home/user/My%20Document.docx\n").unwrap(),
+            paths_from_dropped_file_urls("# copied file\nfile:///home/user/My%20Document.docx\n")
+                .unwrap(),
             vec![PathBuf::from("/home/user/My Document.docx")]
         );
         assert!(paths_from_dropped_file_urls("https://example.com/file.docx").is_err());

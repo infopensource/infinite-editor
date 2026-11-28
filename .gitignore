@@ -8,4 +8,11 @@
 **/*.rs.bk
 
 # Local JavaScript dependencies; the bundled editor asset is committed instead.
-/node_modules
+node_modules/
+
+# Independently built plugin packages.
+/plugins/*/dist/
+
+# Local Python browser harness caches.
+__pycache__/
+*.pyc

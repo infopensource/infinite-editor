@@ -16,7 +16,7 @@ const PATHS = {
   stop: 'M6 6h12v12H6z',
   chevron: 'm7 10 5 5 5-5',
 };
-export const CONTRIBUTION_ICONS = ['puzzle', 'sparkles', 'chart', 'list'];
+export { CONTRIBUTION_ICONS } from '../../packages/plugin-sdk/manifest.js';
 export function icon(name = 'puzzle', size = 20) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   for (const [key, value] of Object.entries({ width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);

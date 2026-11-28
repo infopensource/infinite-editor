@@ -1,5 +1,6 @@
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { PAGE_BREAK_SOURCE } from "./dialect.js";
+import { fontSpan } from "../../font_format.js";
 import { canUsePipeTable } from "../tables/html.js";
 import { writeGridTable } from "../tables/grid.js";
 import { cellFormatMarker, tableFormatMarker, ROW_PAGE_BREAK } from "../tables/format.js";
@@ -175,6 +176,11 @@ const nodes = {
 
 const marks = {
   ...defaultMarkdownSerializer.marks,
+  ...Object.fromEntries(["font_family", "font_size"].map(type => [type, {
+    open: (_state, mark) => fontSpan(type, mark.attrs.value),
+    close: "</span>",
+    mixable: true,
+  }])),
   strike: {
     open: "~~",
     close: "~~",

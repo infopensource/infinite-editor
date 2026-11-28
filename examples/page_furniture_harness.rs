@@ -1,5 +1,5 @@
 //! Mount the production settings template for the existing browser regression.
-#[path = "../src/components/word/page_furniture_dialog.rs"]
+#[path = "../src/components/word/dialogs/page_furniture.rs"]
 mod page_furniture_dialog;
 use dioxus::prelude::*;
 

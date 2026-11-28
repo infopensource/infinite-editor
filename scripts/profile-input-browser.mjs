@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
 const output = mkdtempSync(join(tmpdir(), 'infinite-input-profile-'));
-const bundle = await build({ entryPoints: ['web/wysiwyg/input_latency_browser.js'], bundle: true, write: false, format: 'iife' });
+const bundle = await build({ entryPoints: ['web/tests/browser/input_latency_browser.js'], bundle: true, write: false, format: 'iife' });
 const css = readFileSync('assets/styling/wysiwyg_core.css', 'utf8');
 const file = join(output, 'profile.html');
 writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>

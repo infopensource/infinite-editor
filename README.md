@@ -1,5 +1,7 @@
 # Development
 
+中文编译与本机安装步骤见 [安装指南（Arch Linux 桌面版）](INSTALL.zh-CN.md)。
+
 ## Plugins and AI assistant
 
 Use **插件管理** in the left activity bar to install, enable, configure or uninstall independent plugins. Enabled plugins have their own activity icons; disabling removes them. Enable
@@ -7,6 +9,12 @@ the optional Agent package and grant its capabilities, then open
 **AI 助手** to configure an HTTPS provider and a tool-capable text model. Chat is
 read-only; Agent proposes reviewed, undoable document edits. See the
 [plugin guide](web/plugins/README.md) and [independent plugin sources](plugins/README.md).
+
+Each plugin under `plugins/` is a separate npm project with its own lockfile,
+tests and build output. For example, run `npm ci`, `npm test` and `npm run build`
+inside `plugins/document-tools`; install the resulting `dist/*.infplugin.json`
+through the plugin manager. The root `npm run build:plugins` still builds and
+collects all bundled plugins, and `npm run test:plugins` runs their unit tests.
 
 ## User settings
 
@@ -35,10 +43,10 @@ content or layout as modified.
 
 ## Document formats
 
-The [Chinese table and notes manual](docs/TABLES.zh-CN.md) covers grid tables, notes inside cells, and pagination and layout metadata.
+The [Chinese table and notes manual](document/TABLE_EDITING.md) covers grid tables, notes inside cells, and pagination and layout metadata.
 
 For an editable feature walkthrough, open
-[`examples/test-document.infdoc`](examples/test-document.infdoc) or its matching
+[`examples/test-document.ipkg`](examples/test-document.ipkg) or its matching
 [`document.md`](examples/test-document/document.md). The
 [demo checklist](examples/test-document/README.md) covers document content,
 footnotes/endnotes, inherited defaults, page furniture, editing interactions,
@@ -58,7 +66,7 @@ Opening `proposal.md` automatically loads `proposal.layout.toml` when it is
 present and otherwise uses the default A4 layout. Saving a loose document writes
 both files. Markdown-only export remains available for interoperability.
 On desktop, dropping one supported file onto the editor opens it through the
-same path as **Open With**. Markdown and `.infdoc` retain their file location;
+same path as **Open With**. Markdown and `.ipkg` retain their file location;
 PDF and Office documents are imported as unsaved documents. If the current
 document has unsaved changes, the editor asks whether to save, discard, or
 cancel before replacing it. Linux file managers that provide a `file://` URL
@@ -69,10 +77,10 @@ checks the latest editor content for unsaved changes. Choose **Save and exit**,
 **Don't save**, or **Cancel**. Cancelling the save dialog or a failed save keeps
 the editor open; changes made during saving must be saved before exiting.
 
-Portable `.infdoc` files are ZIP containers with a fixed manifest:
+Portable `.ipkg` files are ZIP containers with a fixed manifest:
 
 ```text
-proposal.infdoc
+proposal.ipkg
 ├── manifest.toml
 ├── proposal.md
 ├── proposal.layout.toml
@@ -150,7 +158,7 @@ the end automatically. Identifiers of the form `[^f1]`, `[^f2]`, etc. explicitly
 select **footnotes**; `[^e1]`, `[^e2]`, etc. explicitly select **endnotes**.
 Other identifiers use **布局 → 默认注释类型**, which offers **跟随全局**, **脚注**,
 and **尾注**. New documents and layouts without a note setting inherit the editor
-default. An explicit document override is saved in its layout file and `.infdoc`
+default. An explicit document override is saved in its layout file and `.ipkg`
 package:
 
 ```toml
@@ -189,7 +197,7 @@ block on a new page. Seamless mode intentionally ignores explicit page breaks.
 ### Images, fonts, and export
 
 Relative Markdown images are resolved from the layout's resource root in both
-loose projects and `.infdoc` packages. A layout can also declare embedded fonts:
+loose projects and `.ipkg` packages. A layout can also declare embedded fonts:
 
 ```toml
 [resources]
@@ -229,7 +237,42 @@ Seamless mode also produces a long image. Export doesn't change the editor's
 paper mode. PDF requires a fixed paper size; image export no longer needs
 Poppler or an image-conversion executable.
 
+## Source layout
+
+```text
+src/
+  components/word/
+    workspace.rs     Workspace composition and document actions
+    chrome/          Title bar, tabs, ribbon, fonts and status bar
+    editor/          Editing surfaces, session bridge, analysis and layout
+    dialogs/         Open, save-confirmation and page-furniture dialogs
+    files/           File actions, backstage, explorer and package access
+    plugins/         Plugin host, native credentials and file adapters
+    platform/        Background workers, clipboard and WebView evaluation
+  document/render.rs Shared document HTML and font CSS for preview/export
+  engine/            Markdown, AST, table parsing and word counting
+  storage/           Document persistence
+  export/            PDF, Office and image export
+web/
+  wysiwyg/           Production ProseMirror editor modules
+  document_renderer/ Production preview and pagination modules
+  plugins/           Plugin runtime, SDK bridge and host UI
+  tests/browser/     Browser regression and profiling entry points
+```
+
+`src/components/word/mod.rs` exposes the workspace and font bootstrap; internal
+modules are grouped by responsibility. Export uses the shared document renderer
+directly and does not import UI components. `assets/*.js` are generated bundles;
+edit their sources in `web/`. Node unit tests keep the existing `web/*.test.js`
+entry points and test command.
+Browser test scripts in `scripts/` select fixtures from `web/tests/browser/`.
+The early standalone table prototype is retained in `previews/table-editing/`,
+including its independent model, interaction tests and local preview server.
+
 ## Build
+
+For a complete Arch Linux desktop build and per-user installation walkthrough,
+see the [Chinese installation guide](INSTALL.zh-CN.md).
 
 Install the Rust toolchain and Dioxus CLI 0.7. The committed files in `assets/`
 already contain the browser editor bundles. If you edit `web/editor.js`, run
@@ -244,7 +287,7 @@ dx serve --linux
 dx build --linux --release
 ```
 
-To appear in the file manager's **Open With** menu for Markdown, `.infdoc`,
+To appear in the file manager's **Open With** menu for Markdown, `.ipkg`,
 PDF, Word, and other supported documents, register the desktop build for your
 user account:
 
@@ -252,7 +295,7 @@ user account:
 scripts/install-desktop-entry.sh target/dx/infinite-editor/release/linux/app/infinite-editor
 ```
 
-This adds a desktop entry and a MIME definition for `.infdoc` without changing
+This adds a desktop entry and a MIME definition for `.ipkg` without changing
 the default application for existing document types. Rerun it after moving or
 rebuilding the app at a different path.
 
@@ -275,7 +318,7 @@ Dioxus CLI for this target.
 To add **使用 Infinite Editor 打开** to the file context menu, keep the extracted
 `app/` directory in a permanent location, then run the bundled
 `register-windows-context-menu.ps1` in PowerShell. It registers supported
-Markdown, `.infdoc`, PDF, Office, and other import formats for the current user.
+Markdown, `.ipkg`, PDF, Office, and other import formats for the current user.
 From the extracted archive directory, run:
 
 ```powershell
@@ -286,7 +329,7 @@ Windows 11 may show the command under **显示更多选项**. Run the same scrip
 `-Unregister` to remove the entries, or rerun it after moving the `app/` directory.
 Choosing `infinite-editor.exe` from **打开方式** also opens the selected file without
 registering the context menu. Imported formats open as unsaved documents; save
-them as `.md` or `.infdoc` to keep edits.
+them as `.md` or `.ipkg` to keep edits.
 
 ### macOS desktop
 
@@ -321,3 +364,34 @@ cargo clippy --all-targets --features desktop -- -D warnings
 cargo check --target x86_64-pc-windows-gnu --features desktop
 cargo check --target wasm32-unknown-unknown --no-default-features --features web
 ```
+
+### IPKG workspaces and compatibility
+
+`.ipkg` is the default native save format. Each ZIP workspace contains the
+validated `infinite-editor-package` manifest, its document/layout entries, and
+arbitrary files or directories. Unrecognized binary attachments survive saving
+and Save As. Existing `.infdoc` and `.idoc` packages remain readable; opening an
+Idris `.ipkg` does not convert it or treat its text as an Infinite workspace.
+Normal Save converts an opened Markdown source through the IPKG save dialog; Markdown projects remain an explicit Save As/export option.
+
+The file explorer shows the live workspace tree, including generated manifest,
+body, layout, images, fonts, and other attachments. Text and supported images can
+be previewed. Workspace file changes are staged in the document and committed by
+Save/autosave; they participate in the document's unsaved-change check.
+
+The reusable Rust API is `document::package::PackageWorkspace`: `list`, `read`,
+`write`, and `remove`. It has no UI or AI dependency. The same read/list functions
+feed the file explorer, and `sdk.package` exposes workspace operations to every
+plugin that declares `package.read` / `package.write`. Creation uses a null
+expected version; overwrite and deletion require the SHA-256 returned by read.
+Manifest ownership and entry-file validation protect the workspace structure.
+Plugin body edits continue through `sdk.document.propose` for review and undo.
+
+Automatic approval is a host-owned per-plugin preference, never a model flag.
+Ordinary document edits and workspace file changes can be approved automatically
+in an editable mode. External resources in document edits still need explicit
+review. **Automatically approve files outside the package** is a separate,
+default-off checkbox in the approval menu: unless both switches are enabled,
+every external directory listing, file read, and file write asks for permission.
+Disabling or revoking a plugin resets both approval preferences. Chat stays
+read-only; package file changes do not enter the editor's text undo history.

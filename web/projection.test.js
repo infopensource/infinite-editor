@@ -27,7 +27,45 @@ test('editing one block serializes and indexes only that block', () => {
   assert.equal(projection.stats.serializedBlocks - before.serializedBlocks, 1);
   assert.equal(projection.stats.parsedBlocks - before.parsedBlocks, 1);
   assert.equal(second.markdown, serializeMarkdown(changed));
-  assert.equal(projection.snapshot(doc), first);
+  assert.equal(projection.snapshot(changed), second);
+  const restored = projection.snapshot(doc);
+  assert.equal(restored.markdown, first.markdown);
+  assert.equal(projection.stats.serializedBlocks - before.serializedBlocks, 1);
+});
+
+test('history retains block reuse without retaining every full document snapshot', () => {
+  const projection = new MarkdownProjection();
+  let state = EditorState.create({ doc: parseMarkdown('原文\n\n不变的段落') });
+  const history = [];
+  for (let index = 0; index < 100; index++) {
+    const doc = state.doc;
+    const snapshot = projection.snapshot(doc);
+    assert.equal(projection.snapshot(doc), snapshot);
+    history.push({ doc, snapshot });
+    state = state.apply(state.tr.insertText('字', 2));
+  }
+  const serialized = projection.stats.serializedBlocks;
+  const first = history[0];
+  const restored = projection.snapshot(first.doc);
+  assert.notEqual(restored, first.snapshot);
+  assert.equal(restored.markdown, first.snapshot.markdown);
+  assert.equal(restored.mapper.proseMirrorToSource(2), first.snapshot.mapper.proseMirrorToSource(2));
+  assert.equal(projection.stats.serializedBlocks, serialized);
+});
+
+test('noncanonical source mapping caches only the latest original snapshot', () => {
+  const projection = new MarkdownProjection();
+  const first = parseMarkdown('_one_');
+  const second = parseMarkdown('_two_');
+  const firstMapper = {};
+  const secondMapper = {};
+  projection.remember(first, '_one_', firstMapper);
+  assert.equal(projection.sourceMapper(first, '_one_'), firstMapper);
+  projection.remember(second, '_two_', secondMapper);
+  assert.equal(projection.sourceMapper(second, '_two_'), secondMapper);
+  const restored = projection.sourceMapper(first, '_one_');
+  assert.notEqual(restored, firstMapper);
+  assert.equal(restored.sourceToProseMirror(2), 2);
 });
 
 test('block-relative position indexes remain correct after earlier blocks grow', () => {

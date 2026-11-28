@@ -1,11 +1,29 @@
-# Exclude generated JavaScript bundles from GitHub language statistics.
+# Normalize text across Linux, macOS and Windows; binary exceptions follow.
+* text=auto eol=lf
+
+# Exclude generated bundles and plugin packages from GitHub language statistics.
 /assets/*.bundle.js linguist-generated=true
+/assets/*.bundle.css linguist-generated=true
 /assets/document_renderer.js linguist-generated=true
+/assets/plugins/*.infplugin.json linguist-generated=true
+/assets/plugins/catalog.json linguist-generated=true
 
 # Keep JavaScript tests tracked while excluding them from language statistics.
 /web/*.test.js linguist-detectable=false
 /scripts/test-*-browser.mjs linguist-detectable=false
+/previews/**/*.test.mjs linguist-detectable=false
+/plugins/**/*.test.js linguist-detectable=false
+/packages/**/*.test.js linguist-detectable=false
+
+# IPKG examples are ZIP archives; other projects may use text-based Idris IPKGs.
+/examples/*.ipkg binary
+*.infdoc binary
+*.rgba binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
 
 # The generated QuickJS worker embeds WASM bytes in JavaScript strings.
 # Preserve its bytes and avoid textual diffs or line-ending conversion.
-assets/plugin-worker.bundle.js binary
+/assets/plugin-worker.bundle.js binary
