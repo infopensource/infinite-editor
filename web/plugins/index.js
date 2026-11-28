@@ -2,11 +2,11 @@ import { documentChanges } from '../changes/store.js';
 import { PluginRegistry } from './registry.js';
 import { PluginHost } from './host.js';
 import { ConnectionBroker } from './connections.js';
-import { LazyWorkerRuntime } from './runtime.js';
 import { createPluginPanel } from './panel.js';
 import { documentScheduler } from '../document_scheduler.js';
 import { validatePackage } from './manifest.js';
 import { createSecretStore } from './secrets.js';
+import { installWorkbench } from './workbench.js';
 export function installPluginHost(target) {
   if (target.InfinitePlugins) return;
   let mounted, mounting, generation = 0;
@@ -18,7 +18,7 @@ export function installPluginHost(target) {
       const root = document.getElementById('plugin-panel'); if (!root) return;
       const current = () => epoch === generation && root.isConnected && !controller.signal.aborted;
       let storage; try { storage = target.localStorage; } catch { /* Session-only. */ }
-      const registry = new PluginRegistry(storage); await registry.load();
+      const registry = new PluginRegistry(storage);
       const catalog = new Map();
       let catalogURLs = [];
       try {
@@ -31,21 +31,12 @@ export function installPluginHost(target) {
         if (!current()) return;
         try {
           const response = await fetch(url, { signal: controller.signal }); if (!response.ok) throw new Error('无法读取可选插件包');
-          const pkg = await validatePackage(await response.json()); catalog.set(pkg.manifest.id, pkg); await registry.install(pkg, { seed: true });
+          const pkg = await validatePackage(await response.json()); catalog.set(pkg.manifest.id, pkg);
         } catch { registry.warning = '部分可选插件包无法加载；可从本地重新安装'; }
       }
-      // The worker contains only the trusted runtime and WASM engine. Guest
-      // package files are sent as data and evaluated exclusively inside QuickJS.
+      await registry.load(catalog);
+      for (const pkg of catalog.values()) await registry.install(pkg, { seed: true });
       if (!current()) return;
-      let workerURL, loadingWorker;
-      const loadWorkerURL = () => loadingWorker ??= (async () => {
-        const response = await fetch(root.dataset.worker, { signal: controller.signal });
-        if (!response.ok) throw new Error('执行引擎无法加载，插件管理仍可使用');
-        const source = await response.text();
-        if (!current()) throw new Error('插件宿主已卸载');
-        workerURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-        return workerURL;
-      })().catch(error => { loadingWorker = null; throw error; });
       const scheduler = documentScheduler(target);
       const editor = {
         changes: documentChanges(target),
@@ -61,23 +52,30 @@ export function installPluginHost(target) {
       };
       const connections = new ConnectionBroker({ storage, native: () => target.InfinitePluginNative,
         secrets: createSecretStore({ native: () => target.InfinitePluginNative, indexedDB: target.indexedDB, crypto: target.crypto }) });
-      const host = new PluginHost({ registry, editor, connections, storage,
+      const host = new PluginHost({ registry, editor, connections, storage, target,
         packageFiles: (args, signal) => {
           const bridge = target.InfinitePluginNative?.package || target.InfinitePackage?.request;
           return bridge ? bridge({ ...args, ...(args.action === 'status' ? {} : { snapshot: editor.snapshot() }) }, signal) : Promise.resolve({ available: false });
         },
         files: (args, signal) => target.InfinitePluginNative?.files
           ? target.InfinitePluginNative.files(args, signal)
-          : args.action === 'status' ? Promise.resolve({ available: false, reason: '本地文件工具需要桌面版' }) : Promise.reject(new Error('本地文件工具需要桌面版')),
-        createRuntime: options => new LazyWorkerRuntime({ loadWorkerURL, ...options }) });
+          : args.action === 'status' ? Promise.resolve({ available: false, reason: '本地文件工具需要桌面版' }) : Promise.reject(new Error('本地文件工具需要桌面版')) });
       let stamp = `${scheduler.documentRevision}:${scheduler.editRevision}`;
       const onDocument = () => {
         const next = `${scheduler.documentRevision}:${scheduler.editRevision}`; if (next === stamp) return;
         stamp = next; host.documentChanged({ documentRevision: scheduler.documentRevision, editRevision: scheduler.editRevision });
       };
       scheduler.listeners.add(onDocument);
+      const workbench = installWorkbench({ host, target });
       mounted = createPluginPanel({ target, root, host, registry, connections, catalog,
-        onDispose: () => { controller.abort(); scheduler.listeners.delete(onDocument); if (workerURL) URL.revokeObjectURL(workerURL); } });
+        onDispose: () => { workbench.dispose(); controller.abort(); scheduler.listeners.delete(onDocument); } });
+      const activateStartup = () => { for (const [id, entry] of registry.entries) if (entry.enabled && host.state(id).status === 'inactive' && entry.package.manifest.activationEvents?.some(event => ['*', 'onStartupFinished'].includes(event))) void host.activate(id).catch(() => {}); };
+      let startupScheduled = false;
+      const changed = host.changed; host.changed = registry.changed = () => {
+        changed(); workbench.draw();
+        if (!startupScheduled) { startupScheduled = true; queueMicrotask(() => { startupScheduled = false; if (current()) activateStartup(); }); }
+      };
+      activateStartup();
     })().finally(() => { if (mounting === pending) mounting = null; });
     mounting = pending;
     return pending.promise;

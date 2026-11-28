@@ -93,8 +93,8 @@ async function send(value, retry = false, queued = false, context = null) {
     if (queue.length && !error && !interrupted) { const next = queue.shift(); await send(next.value, false, true, next.context); }
   }
 }
-export async function activate(api) {
-  sdk = api; agent = new EditorAgent(sdk);
+export async function activate(context) {
+  sdk = context.api; agent = new EditorAgent(sdk);
   const saved = await sdk.ui.getState();
   conversation = Array.isArray(saved?.conversation) ? saved.conversation.filter(item => ['user', 'assistant', 'system'].includes(item.role) && typeof item.content === 'string') : [];
   agent.restore(conversation);
@@ -103,7 +103,7 @@ export async function activate(api) {
   busy = false; error = ''; activity = []; phase = ''; models = ''; streaming = ''; thinking = ''; runKey = 0; currentChanges = [];
   queue = Array.isArray(saved?.queue) ? saved.queue.map(item => typeof item === 'string' ? { value: item, context: null } : item).filter(item => typeof item?.value === 'string' && item.value.length <= 12000).slice(0, 3) : [];
   model = String((await sdk.settings.get()).model || '');
-  sdk.commands.register('open', render);
+  sdk.commands.registerCommand('open', render);
   sdk.ui.onAction('send', ({ values, context }) => send(values.prompt, false, false, context));
   sdk.ui.onAction('clear-queue', async () => { queue = []; await remember(); await render(); });
   sdk.ui.onAction('continue-queue', async () => { if (!busy && queue.length) { const item = queue.shift(); await send(item.value, false, true, item.context); } });

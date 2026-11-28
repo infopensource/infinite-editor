@@ -1,9 +1,9 @@
 export const CONTRIBUTION_ICONS = Object.freeze(['puzzle', 'sparkles', 'chart', 'list']);
-export const API_VERSION = '1.9.0';
+export const API_VERSION = '2.0.0';
 export const PERMISSIONS = Object.freeze(['document.read', 'document.propose', 'network', 'storage', 'files.read', 'files.write', 'package.read', 'package.write']);
 export const LIMITS = Object.freeze({ packageBytes: 768000, sourceBytes: 256000, plugins: 32, rpcBytes: 600000, uiNodes: 250 });
 const ID = /^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9.-]{1,63}$/;
-const LOCAL = /^[a-z][a-z0-9-]{0,47}$/;
+const LOCAL = /^[a-z][a-zA-Z0-9._-]{0,127}$/;
 export function fail(message) { throw new Error(message); }
 export function fields(value, allowed) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !allowed.includes(k))) fail('无效对象或未知字段');
@@ -24,19 +24,21 @@ function unique(items, validate, max) {
   for (const item of items) { validate(item); if (seen.has(item.id)) fail('贡献标识重复'); seen.add(item.id); }
 }
 export function validateManifest(m) {
-  fields(m, ['apiVersion', 'id', 'name', 'version', 'description', 'engines', 'permissions', 'commands', 'panels', 'settings', 'connections']);
-  if (m.apiVersion !== 1 || !ID.test(m.id) || !text(m.name, 80) || !text(m.description, 500)) fail('插件清单格式无效');
+  fields(m, ['apiVersion', 'id', 'name', 'version', 'description', 'engines', 'permissions', 'commands', 'panels', 'settings', 'connections', 'contributes', 'activationEvents', 'extensionDependencies']);
+  if (m.apiVersion !== 2 || !ID.test(m.id) || !text(m.name, 80) || !text(m.description, 500)) fail('插件清单格式无效');
   version(m.version);
   fields(m.engines, ['infinite']);
   if (typeof m.engines.infinite !== 'string' || !m.engines.infinite.startsWith('^')) fail('需要声明兼容的宿主 API 版本');
   const minimum = m.engines.infinite.slice(1);
   if (version(minimum)[0] !== version(API_VERSION)[0] || compareVersions(API_VERSION, minimum) < 0) fail('此插件与当前宿主 API 不兼容');
   if (!Array.isArray(m.permissions) || new Set(m.permissions).size !== m.permissions.length || m.permissions.some(p => !PERMISSIONS.includes(p))) fail('未知或重复权限');
+  if (m.extensionDependencies && (!Array.isArray(m.extensionDependencies) || m.extensionDependencies.some(id => !ID.test(id) || id === m.id))) fail('插件依赖声明无效');
+  if (m.activationEvents && (!Array.isArray(m.activationEvents) || m.activationEvents.some(event => typeof event !== 'string' || !/^(\*|onStartupFinished|onCommand:.+|onView:.+)$/.test(event)))) fail('未知激活事件');
   const checkPermissions = permissions => {
     if (!Array.isArray(permissions) || permissions.some(p => !m.permissions.includes(p))) fail('命令引用了未声明权限');
   };
   unique(m.panels ?? [], p => {
-    fields(p, ['id', 'title', 'modes', 'icon']);
+    fields(p, ['id', 'title', 'modes', 'icon', 'type']);
     if (!LOCAL.test(p.id) || !text(p.title, 80)) fail('侧栏声明无效');
     if (p.icon != null && !CONTRIBUTION_ICONS.includes(p.icon)) fail('未知侧栏图标');
     unique(p.modes ?? [{ id: 'read', title: '只读', access: 'read' }], mode => {
@@ -70,7 +72,36 @@ export function validateManifest(m) {
       if (!/^\/[a-zA-Z0-9/_-]{1,100}$/.test(route.path) || route.path.includes('..') || !['GET', 'POST'].includes(route.method)) fail('网络路由无效');
     }
   }, 4);
+  validateContributions(m.contributes ?? {});
   return structuredClone(m);
+}
+
+function validateContributions(c) {
+  fields(c, ['commands', 'menus', 'keybindings', 'views', 'viewsContainers', 'configuration']);
+  for (const [location, entries] of Object.entries(c.menus ?? {})) {
+    if (!['commandPalette', 'editor/title', 'editor/context', 'view/title', 'toolbar', 'statusBar'].includes(location) || !Array.isArray(entries) || entries.length > 64) fail('未知菜单位置或菜单数量无效');
+    for (const item of entries) { fields(item, ['command', 'when', 'group']); if (!text(item.command, 160) || item.when != null && !text(item.when, 500)) fail('菜单声明无效'); }
+  }
+  if (c.keybindings && (!Array.isArray(c.keybindings) || c.keybindings.length > 64)) fail('快捷键声明无效');
+  for (const binding of c.keybindings ?? []) { fields(binding, ['command', 'key', 'mac', 'linux', 'win', 'when', 'args']); if (!text(binding.command, 160) || !text(binding.key, 100)) fail('快捷键声明无效'); }
+}
+
+/** Convert a familiar package.json into the editor's validated contribution data. */
+export function manifestFromPackage(project) {
+  const extra = project.infinite ?? {}, c = project.contributes ?? {};
+  const commands = (c.commands ?? []).map(command => ({ id: command.command, title: command.title, ...(command.panel ? { panel: command.panel } : {}), permissions: command.permissions ?? [], locations: command.locations ?? ['menu'] }));
+  const panels = [...(extra.panels ?? [])];
+  for (const views of Object.values(c.views ?? {})) for (const view of views) if (!panels.some(panel => panel.id === view.id)) panels.push({ id: view.id, title: view.name, type: view.type ?? 'tree', icon: 'puzzle' });
+  const sections = Array.isArray(c.configuration) ? c.configuration : c.configuration ? [c.configuration] : [];
+  const settings = [...(extra.settings ?? [])];
+  for (const section of sections) for (const [id, property] of Object.entries(section.properties ?? {})) {
+    if (!['string', 'boolean'].includes(property.type)) fail(`暂不支持设置类型：${id}`);
+    settings.push({ id, title: property.title || property.description || id, type: property.enum ? 'select' : property.type, default: property.default ?? (property.type === 'boolean' ? false : ''), ...(property.enum ? { options: property.enum } : {}) });
+  }
+  return validateManifest({ apiVersion: 2, id: extra.id ?? `${project.publisher}.${project.name}`, name: project.displayName || project.name, version: project.version,
+    description: project.description || project.displayName || project.name, engines: { infinite: project.engines?.infinite }, permissions: extra.permissions ?? [],
+    commands, panels, settings, connections: extra.connections ?? [], contributes: c,
+    activationEvents: project.activationEvents ?? [], extensionDependencies: project.extensionDependencies ?? [] });
 }
 export function validateBase(value) {
   let url;
@@ -85,7 +116,7 @@ export async function sha256(source) {
 export async function validatePackage(input) {
   if (JSON.stringify(input).length > LIMITS.packageBytes) fail('插件包超过大小限制');
   fields(input, ['format', 'formatVersion', 'manifest', 'entry', 'files', 'integrity']);
-  if (input.format !== 'infinite-plugin' || input.formatVersion !== 1 || input.entry !== 'plugin.js') fail('不支持的插件包格式');
+  if (input.format !== 'infinite-plugin' || input.formatVersion !== 2 || input.entry !== 'plugin.js') fail('不支持的插件包格式');
   const manifest = validateManifest(input.manifest);
   fields(input.files, ['plugin.js']); fields(input.integrity, ['plugin.js']);
   if (!text(input.files['plugin.js'], LIMITS.sourceBytes) || !/^[a-f0-9]{64}$/.test(input.integrity['plugin.js'])) fail('插件入口或校验值无效');

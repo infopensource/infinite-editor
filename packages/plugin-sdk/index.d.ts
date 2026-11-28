@@ -1,9 +1,9 @@
 export type JSONValue = null | boolean | number | string | JSONValue[] | { [key: string]: JSONValue };
-export type Dispose = () => void;
+export type Dispose = Disposable;
 export type Access = 'read' | 'propose';
 export interface PluginContext {
   readonly pluginId: string;
-  readonly apiVersion: '1.9.0';
+  readonly apiVersion: '2.0.0';
   readonly panel: string | null;
   readonly mode: string;
   readonly access: Access;
@@ -52,7 +52,12 @@ export interface ChangeSet {
 }
 export interface PluginSDK {
   readonly context: PluginContext;
-  readonly commands: { register(id: string, handler: (payload: JSONValue) => unknown | Promise<unknown>): Dispose };
+  readonly commands: CommandAPI;
+  readonly window: WindowAPI;
+  readonly workspace: WorkspaceAPI;
+  readonly extensions: ExtensionsAPI;
+  readonly dom: DOMAPI;
+  readonly process: ProcessAPI;
   readonly ui: {
     render(panel: string, tree: UITree): Promise<void>;
     /** Per-plugin memory only, 64 KB. Survives stop/mode changes; cleared on revocation/update/uninstall. */
@@ -100,6 +105,107 @@ export interface PluginSDK {
     on(name: 'proposal.discarded', handler: (event: Record<string, never>) => unknown | Promise<unknown>): Dispose;
   };
 }
-export type Activate = (sdk: PluginSDK) => void | Promise<void>;
-/** Runtime values are supplied by the host. This helper only types an entry. */
-export function definePlugin(activate: Activate): Activate;
+export type Activate = (context: ExtensionContext) => unknown | Promise<unknown>;
+export interface ExtensionContext {
+  subscriptions: { dispose(): unknown }[];
+  readonly api: PluginSDK;
+  readonly extensionUri: Uri;
+  readonly extensionPath: string;
+  readonly extensionMode: number;
+  readonly extension: Extension | undefined;
+  readonly globalState: Memento;
+  readonly workspaceState: Memento;
+  asAbsolutePath(path: string): string;
+}
+export interface Memento { keys(): string[]; get<T>(key: string, fallback?: T): T | undefined; update(key: string, value: unknown): Promise<void> }
+export class Disposable { constructor(call: () => unknown); dispose(): void; static from(...items: { dispose(): unknown }[]): Disposable }
+export type Event<T> = (listener: (event: T) => unknown, thisArg?: unknown, disposables?: Disposable[]) => Disposable;
+export class EventEmitter<T> { event: Event<T>; fire(value: T): void; dispose(): void }
+export class Position {
+  constructor(line: number, character: number); readonly line: number; readonly character: number;
+  compareTo(other: Position): number; isBefore(other: Position): boolean; isBeforeOrEqual(other: Position): boolean;
+  isAfter(other: Position): boolean; isAfterOrEqual(other: Position): boolean; isEqual(other: Position): boolean;
+  translate(lineDelta?: number, characterDelta?: number): Position; with(line?: number, character?: number): Position;
+}
+export class Range {
+  constructor(start: Position, end: Position); constructor(startLine: number, startCharacter: number, endLine: number, endCharacter: number);
+  readonly start: Position; readonly end: Position; readonly isEmpty: boolean; readonly isSingleLine: boolean;
+  contains(value: Position | Range): boolean; isEqual(other: Range): boolean; intersection(other: Range): Range | undefined; union(other: Range): Range;
+}
+export class Selection extends Range {
+  constructor(anchor: Position, active: Position); constructor(anchorLine: number, anchorCharacter: number, activeLine: number, activeCharacter: number);
+  readonly anchor: Position; readonly active: Position; readonly isReversed: boolean;
+}
+export class Uri {
+  constructor(scheme: string, authority?: string, path?: string, query?: string, fragment?: string);
+  readonly scheme: string; readonly authority: string; readonly path: string; readonly query: string; readonly fragment: string; readonly fsPath: string;
+  static parse(value: string): Uri; static file(path: string): Uri; static from(parts: { scheme: string; authority?: string; path?: string; query?: string; fragment?: string }): Uri;
+  static joinPath(base: Uri, ...parts: string[]): Uri; with(parts: Partial<Uri>): Uri; toString(skipEncoding?: boolean): string;
+}
+export class TextEdit { constructor(range: Range, newText: string); range: Range; newText: string; static replace(range: Range, text: string): TextEdit; static insert(position: Position, text: string): TextEdit; static delete(range: Range): TextEdit }
+export class WorkspaceEdit {
+  set(uri: Uri, edits: TextEdit[]): void; get(uri: Uri): TextEdit[]; entries(): [Uri, TextEdit[]][];
+  replace(uri: Uri, range: Range, text: string): void; insert(uri: Uri, position: Position, text: string): void; delete(uri: Uri, range: Range): void; readonly size: number;
+}
+export interface TextLine { readonly lineNumber: number; readonly text: string; readonly range: Range; readonly rangeIncludingLineBreak: Range; readonly firstNonWhitespaceCharacterIndex: number; readonly isEmptyOrWhitespace: boolean }
+export interface TextDocument {
+  readonly uri: Uri; readonly fileName: string; readonly languageId: string; readonly version: number; readonly lineCount: number;
+  readonly isUntitled: boolean; readonly isDirty: boolean; readonly isClosed: boolean; readonly eol: number;
+  getText(range?: Range): string; offsetAt(position: Position): number; positionAt(offset: number): Position; lineAt(line: number | Position): TextLine;
+  validatePosition(position: Position): Position; validateRange(range: Range): Range;
+}
+export interface TextEditorEdit { replace(range: Range, text: string): void; insert(position: Position, text: string): void; delete(range: Range): void; setEndOfLine(eol: number): void }
+export interface TextEditor { readonly document: TextDocument; selection: Selection; selections: Selection[]; readonly viewColumn: number; edit(callback: (builder: TextEditorEdit) => void, options?: { undoStopBefore?: boolean; undoStopAfter?: boolean }): Promise<boolean>; revealRange(range: Range): void }
+export interface CommandAPI {
+  registerCommand(id: string, callback: (...args: any[]) => any, thisArg?: any): Disposable;
+  registerTextEditorCommand(id: string, callback: (editor: TextEditor, edit: TextEditorEdit, ...args: any[]) => void, thisArg?: any): Disposable;
+  executeCommand<T = unknown>(id: string, ...args: any[]): Promise<T>; getCommands(filterInternal?: boolean): Promise<string[]>;
+}
+export interface Configuration { get<T>(key: string, fallback?: T): T | undefined; has(key: string): boolean; inspect<T>(key: string): { key: string; globalValue?: T }; update(key: string, value: unknown, target?: number): Promise<void> }
+export interface WorkspaceAPI {
+  readonly textDocuments: TextDocument[]; getConfiguration(section?: string): Configuration;
+  onDidChangeTextDocument: Event<{ document: TextDocument; contentChanges: { range: Range; rangeOffset: number; rangeLength: number; text: string }[]; reason?: number }>;
+  onDidChangeConfiguration: Event<{ affectsConfiguration(section: string): boolean }>;
+  openTextDocument(uri?: Uri): Promise<TextDocument>; applyEdit(edit: WorkspaceEdit): Promise<boolean>;
+  fs: { readFile(uri: Uri): Promise<Uint8Array>; writeFile(uri: Uri, content: Uint8Array): Promise<void>; readDirectory(uri: Uri): Promise<[string, number][]> };
+}
+export interface Extension<T = unknown> { readonly id: string; readonly packageJSON: unknown; readonly extensionUri: Uri; readonly isActive: boolean; readonly exports: T; activate(): Promise<T> }
+export interface ExtensionsAPI { readonly all: Extension[]; getExtension<T = unknown>(id: string): Extension<T> | undefined }
+export interface DOMAPI { readonly document: Document; readonly window: Window; mount(selector: string | HTMLElement, render: (root: HTMLElement) => void | (() => void) | Disposable): Disposable; injectStyle(css: string): Disposable; onDidChangePage(listener: (document: Document) => unknown): Disposable }
+export interface ProcessAPI { connect(command: string, args?: string[]): Promise<{ request<T = unknown>(method: string, params?: unknown[]): Promise<T>; dispose(): void }> }
+export class TreeItem { constructor(label: string, collapsibleState?: number); label: string; collapsibleState: number; tooltip?: string; command?: { command: string; title: string; arguments?: unknown[] } }
+export interface TreeDataProvider<T> { getChildren(element?: T): T[] | Promise<T[]>; getTreeItem(element: T): TreeItem | Promise<TreeItem>; onDidChangeTreeData?: Event<T | undefined | null | void> }
+export interface TreeView<T> extends Disposable { readonly visible: boolean; onDidChangeSelection: Event<{ selection: T[] }>; reveal(element?: T): Promise<void> }
+export interface Webview { html: string; options: Record<string, unknown>; readonly cspSource: string; onDidReceiveMessage: Event<any>; postMessage(value: unknown): Promise<boolean>; asWebviewUri(uri: Uri): Uri }
+export interface WebviewView { readonly webview: Webview; readonly visible: boolean; onDidDispose: Event<void>; show(): void }
+export interface WebviewPanel extends Disposable { readonly webview: Webview; title: string; readonly viewType: string; readonly visible: boolean; onDidDispose: Event<void>; reveal(): void }
+export interface WindowAPI {
+  readonly activeTextEditor: TextEditor | undefined; readonly visibleTextEditors: TextEditor[];
+  showInformationMessage<T extends string>(message: string, ...items: T[]): Promise<T | undefined>;
+  showWarningMessage<T extends string>(message: string, ...items: T[]): Promise<T | undefined>;
+  showErrorMessage<T extends string>(message: string, ...items: T[]): Promise<T | undefined>;
+  showQuickPick<T extends string | { label: string }>(items: T[] | Promise<T[]>, options?: { title?: string; placeHolder?: string }): Promise<T | undefined>;
+  showInputBox(options?: { title?: string; prompt?: string; placeHolder?: string; value?: string; password?: boolean }): Promise<string | undefined>;
+  showTextDocument(document: TextDocument): Promise<TextEditor>;
+  registerTreeDataProvider<T>(id: string, provider: TreeDataProvider<T>): Disposable;
+  createTreeView<T>(id: string, options: { treeDataProvider: TreeDataProvider<T> }): TreeView<T>;
+  registerWebviewViewProvider(id: string, provider: { resolveWebviewView(view: WebviewView, context: { state: unknown }, token: { isCancellationRequested: boolean; onCancellationRequested: Event<void> }): unknown }): Disposable;
+  createWebviewPanel(viewType: string, title: string, showOptions?: number, options?: Record<string, unknown>): WebviewPanel;
+  createStatusBarItem(alignment?: number, priority?: number): { text: string; tooltip: string; command: string | { command: string; arguments?: unknown[] }; show(): void; hide(): void; dispose(): void };
+  createOutputChannel(name: string): { readonly name: string; append(value: string): void; appendLine(value: string): void; replace(value: string): void; clear(): void; show(): void; hide(): void; dispose(): void };
+}
+export class ThemeColor { constructor(id: string); readonly id: string }
+export class ThemeIcon { constructor(id: string, color?: ThemeColor); readonly id: string; readonly color?: ThemeColor }
+export const TreeItemCollapsibleState: { readonly None: 0; readonly Collapsed: 1; readonly Expanded: 2 };
+export const StatusBarAlignment: { readonly Left: 1; readonly Right: 2 };
+export const ViewColumn: { readonly Active: -1; readonly Beside: -2; readonly One: 1; readonly Two: 2; readonly Three: 3 };
+export const ConfigurationTarget: { readonly Global: 1; readonly Workspace: 2; readonly WorkspaceFolder: 3 };
+export const FileType: { readonly Unknown: 0; readonly File: 1; readonly Directory: 2; readonly SymbolicLink: 64 };
+export const EndOfLine: { readonly LF: 1; readonly CRLF: 2 };
+export const commands: CommandAPI, window: WindowAPI, workspace: WorkspaceAPI, extensions: ExtensionsAPI, dom: DOMAPI;
+export const process: ProcessAPI;
+export const context: PluginContext;
+export const env: { readonly appName: string; readonly language: string; readonly uiKind: number };
+export const document: PluginSDK['document'], network: PluginSDK['network'], ui: PluginSDK['ui'], settings: PluginSDK['settings'], storage: PluginSDK['storage'], events: PluginSDK['events'], files: PluginSDK['files'], changes: PluginSDK['changes'], attachments: PluginSDK['attachments'];
+declare const packageAPI: PluginSDK['package'];
+export { packageAPI as package };

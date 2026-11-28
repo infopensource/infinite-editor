@@ -4,40 +4,31 @@ import { readFile } from 'node:fs/promises';
 import { PluginRegistry } from './plugins/registry.js';
 import { PluginHost } from './plugins/host.js';
 import { ConnectionBroker } from './plugins/connections.js';
-import { QuickJSSandbox } from './plugins/sandbox.js';
+import { ExtensionRuntime } from './plugins/extension_runtime.js';
 import { validatePackage, validateManifest, sha256 } from './plugins/manifest.js';
 import { planEdits } from './plugins/document.js';
 import { validateTree } from './plugins/ui.js';
 import { requestJSON } from './plugins/transport.js';
 
 const base = () => ({ documentRevision: 1, editRevision: 1, markdown: '# 标题\n\n原文\n\n结尾', selection: { anchor: 6, head: 8 } });
-const source = `var InfinitePluginModule = { activate(sdk) {
-  sdk.commands.register('inspect', async () => {const s=await sdk.document.open(); return await sdk.document.read(s.id);});
+const source = `module.exports = { activate({api:sdk}) {
+  sdk.commands.registerCommand('inspect', async () => {const s=await sdk.document.open(); return await sdk.document.read(s.id);});
   sdk.ui.onAction('read', async () => {const s=await sdk.document.open(); return await sdk.document.read(s.id);});
 } };`;
-const manifest = (id = 'example.test') => ({ apiVersion: 1, id, name: '测试插件', version: '1.0.0', description: '独立插件',
-  engines: { infinite: '^1.0.0' }, permissions: ['document.read', 'document.propose', 'network', 'storage'],
+const manifest = (id = 'example.test') => ({ apiVersion: 2, id, name: '测试插件', version: '1.0.0', description: '独立插件',
+  engines: { infinite: '^2.0.0' }, permissions: ['document.read', 'document.propose', 'network', 'storage'],
   commands: [{ id: 'inspect', title: '检查', panel: 'main', permissions: ['document.read'], locations: ['menu'] }],
   panels: [{ id: 'main', title: '检查', modes: [{ id: 'read', title: '只读', access: 'read' }, { id: 'edit', title: '建议', access: 'propose' }] }],
   settings: [{ id: 'model', title: '模型', type: 'string', default: 'mock-model' }],
   connections: [{ id: 'provider', title: '服务', defaultBase: 'https://example.com/v1', routes: [{ path: '/models', method: 'GET' }, { path: '/chat/completions', method: 'POST' }] }],
 });
 async function pkg(m = manifest(), code = source) {
-  return { format: 'infinite-plugin', formatVersion: 1, manifest: m, entry: 'plugin.js', files: { 'plugin.js': code }, integrity: { 'plugin.js': await sha256(code) } };
+  return { format: 'infinite-plugin', formatVersion: 2, manifest: m, entry: 'plugin.js', files: { 'plugin.js': code }, integrity: { 'plugin.js': await sha256(code) } };
 }
 const memoryStorage = () => {
   const data = new Map(); return { data, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
 };
-class LocalRuntime {
-  constructor(options) { this.options = options; }
-  async start(source, context) {
-    this.vm = await QuickJSSandbox.create({ ...this.options, context });
-    if (this.closed) { this.vm.dispose(); throw new Error('已取消'); }
-    await this.vm.start(source);
-  }
-  invoke(...args) { return this.vm.invoke(...args); }
-  dispose() { this.closed = true; this.vm?.dispose(); }
-}
+class LocalRuntime extends ExtensionRuntime {}
 async function harness(packageInput, options = {}) {
   const storage = memoryStorage(), registry = new PluginRegistry(storage); await registry.load();
   const packageValue = packageInput ?? await pkg(); await registry.install(packageValue);
@@ -78,7 +69,7 @@ test('final Markdown rejects image-reference and entity-encoding exfiltration', 
 test('package schema, SHA-256, API compatibility and contribution references are validated', async () => {
   const good = await pkg(); assert.equal((await validatePackage(good)).manifest.id, good.manifest.id);
   await assert.rejects(validatePackage({ ...good, files: { 'plugin.js': 'tampered' } }), /完整性/);
-  assert.throws(() => validateManifest({ ...manifest(), engines: { infinite: '^2.0.0' } }), /不兼容/);
+  assert.throws(() => validateManifest({ ...manifest(), engines: { infinite: '^3.0.0' } }), /不兼容/);
   assert.throws(() => validateManifest({ ...manifest(), permissions: ['filesystem'] }), /未知/);
   assert.throws(() => validateManifest({ ...manifest(), commands: [{ ...manifest().commands[0], panel: 'missing' }] }), /侧栏/);
   assert.throws(() => validateManifest({ ...manifest(), panels: [{ id: 'main', title: 'x', modes: [{ id: 'edit', title: 'x', access: 'propose' }] }] }), /只读/);
@@ -100,28 +91,6 @@ test('enable grants declared capabilities; compatible updates preserve access, e
   registry.remove(v1.manifest.id); const loaded = new PluginRegistry(storage); await loaded.load();
   await loaded.install(v1, { seed: true }); assert.equal(loaded.entries.size, 0);
   await loaded.install(v1); assert.equal(loaded.entries.size, 1);
-});
-test('guest Function/eval cannot access DOM, fetch, Worker, process, keys or other plugin contexts', async () => {
-  const vm = await QuickJSSandbox.create({ context: { pluginId: 'test.safe' }, rpc: async () => null });
-  try {
-    await vm.start(`var InfinitePluginModule={activate(sdk){sdk.commands.register('probe',()=>({
-      window:typeof window,document:typeof document,fetch:typeof fetch,worker:typeof Worker,process:typeof process,
-      escape:Function('return typeof fetch')(), key:typeof apiKey, immutable:Object.isFrozen(sdk.context),
-      apply:typeof sdk.document.apply,credentials:typeof sdk.credentials
-    }));}};`);
-    const result = await vm.invoke('command', 'probe');
-    for (const key of ['window', 'document', 'fetch', 'worker', 'process', 'escape', 'key', 'apply', 'credentials']) assert.equal(result[key], 'undefined');
-    assert.equal(result.immutable, true);
-  } finally { vm.dispose(); }
-});
-test('CPU loops and memory exhaustion are stopped inside the guest engine', async () => {
-  for (const body of ['while(true){}', 'const a=[];for(;;)a.push(new Array(100000).fill(1));']) {
-    const vm = await QuickJSSandbox.create({ context: {}, rpc: async () => null, cpuMs: 20, memoryLimit: 2 * 1024 * 1024 });
-    try {
-      await vm.start(`var InfinitePluginModule={activate(sdk){sdk.commands.register('loop',()=>{${body}})}};`);
-      await assert.rejects(vm.invoke('command', 'loop'), /interrupt|memory|限制/i);
-    } finally { vm.dispose(); }
-  }
 });
 test('host read sessions enforce user scope and readonly mode against fabricated write RPC', async () => {
   const h = await harness();
@@ -275,10 +244,10 @@ test('native IPC cancellation and shutdown release pending requests without retu
   window.InfinitePluginNative.dispose(); receive({ shutdown: true }); await lifetime; assert.equal(window.InfinitePluginNative, undefined);
 });
 
-test('manager starts with an empty catalog without loading any worker or AI package, and cancelled mounts do not revive', async () => {
+test('manager starts with an empty catalog without activating any extension or AI package, and cancelled mounts do not revive', async () => {
   const { JSDOM } = await import('jsdom');
   const { installPluginHost } = await import('./plugins/index.js');
-  const dom = new JSDOM('<div class="word-shell"><button id="open-plugins"></button><div id="plugin-contributions"></div><aside id="plugin-panel" data-packages="/packages" data-worker="/worker.js"></aside></div>', { url: 'https://editor.example/' });
+  const dom = new JSDOM('<div class="word-shell"><button id="open-plugins"></button><div id="plugin-contributions"></div><aside id="plugin-panel" data-packages="/packages"></aside></div>', { url: 'https://editor.example/' });
   const oldDocument = globalThis.document, oldFetch = globalThis.fetch;
   globalThis.document = dom.window.document;
   const requests = []; let release;
@@ -356,7 +325,7 @@ test('conversation rendering preserves drafts and focus; Enter obeys composition
 
 test('switching plugin panels never reconciles a draft into another plugin with the same field ID', async () => {
   const { JSDOM } = await import('jsdom'); const { createPluginPanel } = await import('./plugins/panel.js');
-  const code = `var InfinitePluginModule={async activate(sdk){await sdk.ui.render('main',{type:'textarea',id:'shared',resetKey:'0',value:''});}};`;
+  const code = `module.exports={async activate({api:sdk}){await sdk.ui.render('main',{type:'textarea',id:'shared',resetKey:'0',value:''});}};`;
   const h = await harness(await pkg(manifest(), code));
   const second = 'example.other'; await h.registry.install(await pkg(manifest(second), code)); h.registry.enable(second, true);
   const dom = new JSDOM('<button id="open-plugins"></button><div id="plugin-contributions"></div><div class="word-shell"><aside id="panel"></aside></div>');
@@ -412,7 +381,7 @@ test('notice cards are passive; collapsed execution details keep the user choice
 
 test('progress updates do not replace an active IME input and apply after composition ends', async () => {
   const { JSDOM } = await import('jsdom'); const { createPluginPanel } = await import('./plugins/panel.js');
-  const code = `var InfinitePluginModule={async activate(sdk){await sdk.ui.render('main',{type:'textarea',id:'draft',resetKey:'0',value:''});}};`;
+  const code = `module.exports={async activate({api:sdk}){await sdk.ui.render('main',{type:'textarea',id:'draft',resetKey:'0',value:''});}};`;
   const h = await harness(await pkg(manifest(), code));
   const dom = new JSDOM('<div id="plugin-contributions"></div><div class="word-shell"><aside id="panel"></aside></div>');
   const prior = globalThis.document; globalThis.document = dom.window.document; let panel;
@@ -431,7 +400,7 @@ test('progress updates do not replace an active IME input and apply after compos
 });
 
 test('streaming SDK delivers incremental content and revocation aborts outstanding readers', async () => {
-  const source = `var InfinitePluginModule={activate(sdk){sdk.commands.register('inspect',async()=>{const session=await sdk.document.open();let text='';await sdk.network.stream('provider','/chat/completions',{stream:true},session.id,event=>{text+=event.choices?.[0]?.delta?.content||'';});return text;});}};`;
+  const source = `module.exports={activate({api:sdk}){sdk.commands.registerCommand('inspect',async()=>{const session=await sdk.document.open();let text='';await sdk.network.stream('provider','/chat/completions',{stream:true},session.id,event=>{text+=event.choices?.[0]?.delta?.content||'';});return text;});}};`;
   const native = async () => ({}); let aborted = false, release;
   native.stream = async function* (request, signal) {
     yield new TextEncoder().encode('data: {"choices":[{"delta":{"content":"第一段"}}]}\n\n');
@@ -670,7 +639,7 @@ test('file RPC enforces grants, read-only mode, host approval and workspace iden
 test('package-only non-AI plugins use the public SDK without document modification permission', async () => {
   const m = manifest('example.workspace'); m.permissions = ['package.read', 'package.write']; m.connections = [];
   m.commands = [{ id: 'workspace', title: 'Workspace', panel: 'main', permissions: [] }];
-  const code = `var InfinitePluginModule = { activate(sdk) { sdk.commands.register('workspace', async () => {
+  const code = `module.exports = { activate({api:sdk}) { sdk.commands.registerCommand('workspace', async () => {
     await sdk.package.status(); await sdk.package.write('notes/a.txt', 'hello', null);
     const file = await sdk.package.read('notes/a.txt'); await sdk.package.delete('notes/a.txt', file.version); return file.content;
   }); } };`;

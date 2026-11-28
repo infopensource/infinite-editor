@@ -1,36 +1,36 @@
 import { build } from 'esbuild';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { validateManifest, validatePackage, sha256 } from './manifest.js';
+import { manifestFromPackage, validatePackage, sha256 } from './manifest.js';
 
 /** Bundle one plugin using its own dependencies, without editor host sources. */
 export async function buildPlugin({ directory = process.cwd(), outDir } = {}) {
   directory = resolve(directory);
   outDir = resolve(directory, outDir ?? 'dist');
-  const manifest = validateManifest(JSON.parse(await readFile(resolve(directory, 'manifest.json'), 'utf8')));
-  let project;
-  try {
-    project = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  if (project && project.version !== manifest.version) {
-    throw new Error('package.json 与 manifest.json 的插件版本必须一致');
+  const project = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
+  const manifest = manifestFromPackage(project);
+  let input = { entryPoints: [project.main || 'src/index.js'] };
+  if (project.infinite?.backend) {
+    const backend = project.infinite.backend;
+    if (typeof backend.command !== 'string' || !backend.command || !Array.isArray(backend.args ?? []) || (backend.args ?? []).some(arg => typeof arg !== 'string')) throw new Error('后台程序声明无效');
+    const args = [...(backend.args ?? [])];
+    if (backend.script) args.push(await readFile(resolve(directory, backend.script), 'utf8'));
+    input = { stdin: { contents: `import { process } from '@infinite-editor/plugin-sdk'; export function activate() { return process.connect(${JSON.stringify(backend.command)}, ${JSON.stringify(args)}); }`, resolveDir: directory, sourcefile: 'extension-backend.js', loader: 'js' } };
   }
   const result = await build({
     absWorkingDir: directory,
-    entryPoints: ['src/index.js'],
+    ...input,
     bundle: true,
     write: false,
     platform: 'neutral',
-    format: 'iife',
-    globalName: 'InfinitePluginModule',
+    format: 'cjs',
+    external: ['@infinite-editor/plugin-sdk'],
     target: 'es2020',
     minify: false,
   });
   const source = result.outputFiles[0].text;
   const pkg = await validatePackage({
-    format: 'infinite-plugin', formatVersion: 1, manifest, entry: 'plugin.js',
+    format: 'infinite-plugin', formatVersion: 2, manifest, entry: 'plugin.js',
     files: { 'plugin.js': source },
     integrity: { 'plugin.js': await sha256(source) },
   });

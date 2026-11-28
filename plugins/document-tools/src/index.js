@@ -1,4 +1,3 @@
-import { definePlugin } from '@infinite-editor/plugin-sdk';
 let sdk, report = '读取授权范围内的正文，统计文本并显示标题结构。';
 async function render() {
   await sdk.ui.render('tools', { type: 'stack', children: [
@@ -28,11 +27,11 @@ async function trim() {
   await sdk.document.propose(session.id, '清理单个行尾空白，保留 Markdown 硬换行', [{ before: markdown, after: next }]);
   await sdk.ui.notify('修改建议已提交，等待宿主审阅确认');
 }
-export const activate = definePlugin(async api => {
-  sdk = api;
-  sdk.commands.register('inspect', inspect); sdk.commands.register('trim', trim);
+export async function activate(context) {
+  sdk = context.api;
+  sdk.commands.registerCommand('inspect', inspect); sdk.commands.registerCommand('trim', trim);
   sdk.ui.onAction('inspect', inspect); sdk.ui.onAction('trim', trim);
   sdk.events.on('document.changed', async () => { report = '文档已改变，请重新统计。'; await render(); });
   await render();
-});
+}
 export function deactivate() { report = ''; }

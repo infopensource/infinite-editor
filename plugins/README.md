@@ -14,9 +14,9 @@ npm test
 npm run build
 ```
 
-安装包写入各项目的 `dist/<manifest.id>.infplugin.json`，可直接通过编辑器插件管理面板安装。构建器来自 SDK，执行完整清单、大小限制与 SHA-256 校验；`package.json` 与 `manifest.json` 的版本必须一致。
+安装包写入各项目的 `dist/<manifest.id>.infplugin.json`，可直接通过编辑器插件管理面板安装。构建器来自 SDK，执行完整清单、大小限制与 SHA-256 校验；`package.json` 是版本、入口和贡献声明的唯一来源。
 
-仓库内通过 `file:../../packages/plugin-sdk` 使用本地 SDK；`.npmrc` 将它作为普通包安装，包含构建依赖，不借用根目录的 `node_modules`。需要拆到另一个仓库时，可先在本仓库执行 `npm pack ./packages/plugin-sdk --pack-destination /tmp`，再在新插件仓库用 `npm install --save-dev /tmp/infinite-editor-plugin-sdk-1.9.0.tgz` 替换本地依赖，提交更新后的锁文件。SDK 尚未发布到公共 npm。
+仓库内通过 `file:../../packages/plugin-sdk` 使用本地 SDK；`.npmrc` 将它作为普通包安装，包含构建依赖，不借用根目录的 `node_modules`。需要拆到另一个仓库时，可先在本仓库执行 `npm pack ./packages/plugin-sdk --pack-destination /tmp`，再在新插件仓库用 `npm install --save-dev /tmp/infinite-editor-plugin-sdk-2.0.0.tgz` 替换本地依赖，提交更新后的锁文件。SDK 尚未发布到公共 npm。
 
 根目录仍提供批量构建与测试：
 

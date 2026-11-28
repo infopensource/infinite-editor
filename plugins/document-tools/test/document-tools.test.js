@@ -12,7 +12,7 @@ async function setup(markdown) {
       outline: async () => ({ headings: [{ level: 1, title: '标题' }] }),
       propose: async (...args) => { proposals.push(args); },
     },
-    commands: { register: (id, action) => commands.set(id, action) },
+    commands: { registerCommand: (id, action) => commands.set(id, action) },
     ui: {
       render: async (panel, tree) => { renders.push({ panel, tree }); },
       onAction: (id, action) => actions.set(id, action),
@@ -20,7 +20,7 @@ async function setup(markdown) {
     },
     events: { on: (id, action) => events.set(id, action) },
   };
-  await activate(sdk);
+  await activate({ api: sdk, subscriptions: [] });
   return { commands, actions, events, reads, proposals, notifications, renders };
 }
 

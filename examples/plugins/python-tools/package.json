@@ -1,0 +1,15 @@
+{
+  "name": "python-tools",
+  "publisher": "example",
+  "displayName": "Python 文档工具",
+  "version": "1.0.0",
+  "description": "使用 Python 和公开 JSON-RPC 协议读取当前文档。",
+  "engines": { "infinite": "^2.0.0" },
+  "infinite": {
+    "backend": { "command": "python3", "args": ["-u", "-c"], "script": "main.py" }
+  },
+  "contributes": {
+    "commands": [{ "command": "example.python-tools.inspect", "title": "Python 字数统计" }],
+    "menus": { "toolbar": [{ "command": "example.python-tools.inspect" }] }
+  }
+}

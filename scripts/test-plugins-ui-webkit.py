@@ -1,4 +1,4 @@
-"""Actual host/Worker/AI package UI in Linux desktop WebKitGTK, offline provider.
+"""Actual host/extension/AI package UI in Linux desktop WebKitGTK, offline provider.
 Run with /usr/bin/python3 scripts/test-plugins-ui-webkit.py.
 """
 import base64
@@ -12,16 +12,14 @@ import time
 root = Path(__file__).resolve().parent.parent
 output = Path(tempfile.mkdtemp(prefix="infinite-agent-webkit-ui-"))
 package = base64.b64encode((root / "assets/plugins/infinite.ai.infplugin.json").read_bytes()).decode()
-worker = json.dumps((root / "assets/plugin-worker.bundle.js").read_text())
 entry = r'''
 import { PluginRegistry } from './web/plugins/registry.js';
 import { PluginHost } from './web/plugins/host.js';
 import { ConnectionBroker } from './web/plugins/connections.js';
-import { WorkerRuntime } from './web/plugins/runtime.js';
 import { createPluginPanel } from './web/plugins/panel.js';
 void (async () => {
  const report = value => window.webkit.messageHandlers.result.postMessage(JSON.stringify(value));
- let panel, workerURL;
+ let panel;
  try {
   const pkg=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(PACKAGE),c=>c.charCodeAt(0))));
   const data=new Map(), storage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
@@ -35,9 +33,8 @@ void (async () => {
    return {choices:[{message:{content:'### 文档建议\n\n这是**“文档结构”**，可以补充总结。\n\n- **表达**：精简重复内容，保留关键观点。'}}]};
   };
   const connections=new ConnectionBroker({storage,native:()=>native}); connections.setKey(id,'provider','offline-ui-test');
-  workerURL=URL.createObjectURL(new Blob([WORKER],{type:'text/javascript'}));
   const snapshot={documentRevision:1,editRevision:1,markdown:'# 示例文档\n\n这是需要分析的正文。',selection:{anchor:0,head:0}};
-  const host=new PluginHost({registry,connections,storage,editor:{snapshot:()=>structuredClone(snapshot),apply:()=>{throw new Error('No application in visual probe');}},createRuntime:options=>new WorkerRuntime({workerURL,...options})});
+  const host=new PluginHost({registry,connections,storage,editor:{snapshot:()=>structuredClone(snapshot),apply:()=>{throw new Error('No application in visual probe');}}});
   let current='extensions'; window.InfiniteSidebar={current:()=>current,open:view=>{current=view;document.dispatchEvent(new CustomEvent('infinite:sidebar-changed',{detail:view}));},close:()=>{current='closed';}};
   panel=createPluginPanel({target:window,root:document.getElementById('plugin-panel'),host,registry,connections,catalog:new Map()});
   document.querySelector('#plugin-contributions button').click();
@@ -67,10 +64,10 @@ void (async () => {
   await paint();
   const composer=get(), input=textarea.getBoundingClientRect(), send=document.querySelector('.plugin-submit:not([hidden])').getBoundingClientRect();
   if(send.bottom>composer.bottom||input.height<40||input.height>60||composer.height<80||composer.height>125)throw new Error('Native toolbar/input overflow');
-  report({ok:true,engine:'WebKitGTK',composerHeight:composer.height,inputHeight:input.height,checks:['real isolated Worker and AI package','CJK quotation bold','sent image thumbnail and enlarged preview','empty read arguments normalized','dark composer <=125px','one themed toolbar','single recoverable inline error','draft retained']});
+  report({ok:true,engine:'WebKitGTK',composerHeight:composer.height,inputHeight:input.height,checks:['page extension runtime and AI package','CJK quotation bold','sent image thumbnail and enlarged preview','empty read arguments normalized','dark composer <=125px','one themed toolbar','single recoverable inline error','draft retained']});
  }catch(error){const rect=selector=>{const el=document.querySelector(selector);if(!el)return null;const r=el.getBoundingClientRect(),c=getComputedStyle(el);return {x:r.x,y:r.y,w:r.width,h:r.height,display:c.display,height:c.height,minHeight:c.minHeight,flex:c.flex,position:c.position};};report({ok:false,error:String(error),viewport:[innerWidth,innerHeight],boxes:['body','.word-shell','.file-sidebar','#plugin-panel','.plugin-assistant','.plugin-panel-content','.plugin-node-conversation','.plugin-node-timeline','.plugin-node-composer','textarea'].map(s=>[s,rect(s)])});}
 })();
-'''.replace('PACKAGE', json.dumps(package)).replace('WORKER', worker)
+'''.replace('PACKAGE', json.dumps(package))
 # Bundle the production host, not a hand-built UI approximation.
 builder = "import {build} from 'esbuild';let source='';for await(const chunk of process.stdin)source+=chunk;const result=await build({stdin:{contents:source,resolveDir:process.cwd(),sourcefile:'ui-fixture.js'},bundle:true,platform:'browser',format:'iife',write:false});process.stdout.write(result.outputFiles[0].text);"
 bundle = subprocess.run(['node', '--input-type=module', '-e', builder], input=entry, text=True, capture_output=True, cwd=root, check=True).stdout

@@ -1,17 +1,36 @@
 {
   "name": "@infinite-editor/plugin-sdk",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
   "exports": {
-    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
     "./manifest": "./manifest.js",
     "./build": "./build.js"
   },
-  "bin": { "infinite-plugin-build": "./bin/build.mjs" },
-  "files": ["index.js", "index.d.ts", "manifest.js", "build.js", "bin", "README.md"],
-  "engines": { "node": ">=20" },
-  "dependencies": { "esbuild": "^0.25.8" },
-  "scripts": { "test": "node --test test/*.test.js" }
+  "bin": {
+    "infinite-plugin-build": "./bin/build.mjs"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "types.js",
+    "manifest.js",
+    "build.js",
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "esbuild": "^0.25.8"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
 }

@@ -2,7 +2,7 @@
 // embeds credentials. Set INFINITE_PLUGIN_API_KEY in the process environment.
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { QuickJSSandbox } from '../web/plugins/sandbox.js';
+import { ExtensionRuntime } from '../web/plugins/extension_runtime.js';
 import { PluginRegistry } from '../web/plugins/registry.js';
 import { PluginHost } from '../web/plugins/host.js';
 import { ConnectionBroker } from '../web/plugins/connections.js';
@@ -14,7 +14,7 @@ const registry = new PluginRegistry(storage); await registry.load(); await regis
 const id = source.manifest.id; registry.enable(id, true); for (const p of source.manifest.permissions) registry.grant(id, p, true);
 let requests = 0; const started = Date.now(), timings = [];
 // urllib honors the configured development proxy and CA bundle. Production
-// desktop uses reqwest; browser tests cover fetch and actual Worker execution.
+// desktop uses reqwest; browser tests cover fetch and the actual extension runtime.
 const PY_HTTP = `import json,sys,urllib.request,urllib.error
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args,**kwargs): return None
@@ -88,12 +88,7 @@ const connections = new ConnectionBroker({ storage, native: () => native });
 connections.saveConfig(source.manifest, { settings: { model: process.env.INFINITE_PLUGIN_MODEL || 'gpt-6.1-sol' },
   bases: { provider: process.env.INFINITE_PLUGIN_BASE || source.manifest.connections[0].defaultBase } });
 connections.setKey(id, 'provider', key);
-class Runtime {
-  constructor(options) { this.options = options; }
-  async start(source, context) { this.vm = await QuickJSSandbox.create({ ...this.options, context }); await this.vm.start(source); }
-  invoke(...args) { return this.vm.invoke(...args); }
-  dispose() { this.vm?.dispose(); }
-}
+class Runtime extends ExtensionRuntime {}
 let applied = false; const chat = process.env.INFINITE_PLUGIN_LIVE_MODE === 'chat', novel = process.env.INFINITE_PLUGIN_LIVE_MODE === 'novel';
 const snapshot = { documentRevision: 1, editRevision: 1, markdown: '# 插件联调\n\n原始句子。', selection: { anchor: 0, head: 0 } };
 if(novel)snapshot.markdown='';

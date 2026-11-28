@@ -1,15 +1,113 @@
 {
   "name": "@infinite-editor/plugin-infinite-agent",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "private": true,
   "description": "通过公开 SDK 提供 Chat、Agent 和模型工具循环的独立插件。",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20",
+    "infinite": "^2.0.0"
+  },
   "scripts": {
     "build": "infinite-plugin-build",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "@infinite-editor/plugin-sdk": "file:../../packages/plugin-sdk"
+  },
+  "displayName": "Infinite Agent",
+  "main": "./src/index.js",
+  "infinite": {
+    "id": "infinite.ai",
+    "permissions": [
+      "document.read",
+      "document.propose",
+      "network",
+      "files.read",
+      "files.write",
+      "package.read",
+      "package.write"
+    ],
+    "panels": [
+      {
+        "id": "assistant",
+        "title": "AI 助手",
+        "modes": [
+          {
+            "id": "chat",
+            "title": "Chat · 只读",
+            "access": "read"
+          },
+          {
+            "id": "agent",
+            "title": "Agent · 可修改",
+            "access": "propose"
+          }
+        ],
+        "icon": "sparkles"
+      }
+    ],
+    "settings": [
+      {
+        "id": "model",
+        "title": "模型",
+        "type": "string",
+        "default": "gpt-6.1-sol"
+      },
+      {
+        "id": "search-enabled",
+        "title": "启用联网搜索（需配置 Tavily 密钥）",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "id": "files-enabled",
+        "title": "启用工作文件夹工具",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "connections": [
+      {
+        "id": "provider",
+        "title": "AI 服务",
+        "defaultBase": "https://api.yhlxj.ai/v1",
+        "routes": [
+          {
+            "path": "/models",
+            "method": "GET"
+          },
+          {
+            "path": "/chat/completions",
+            "method": "POST"
+          }
+        ]
+      },
+      {
+        "id": "search",
+        "title": "联网搜索 · Tavily",
+        "defaultBase": "https://api.tavily.com",
+        "routes": [
+          {
+            "path": "/search",
+            "method": "POST"
+          }
+        ]
+      }
+    ]
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "open",
+        "title": "AI 助手",
+        "panel": "assistant",
+        "permissions": [],
+        "locations": [
+          "sidebar",
+          "menu"
+        ]
+      }
+    ]
   }
 }

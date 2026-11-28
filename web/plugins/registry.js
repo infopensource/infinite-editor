@@ -1,11 +1,11 @@
-import { LIMITS, compareVersions, validatePackage, fail } from './manifest.js';
+import { LIMITS, compareVersions, validatePackage, sha256, fail } from './manifest.js';
 const KEY = 'infinite-editor.plugins.v2';
 export class PluginRegistry {
   constructor(storage) {
     this.storage = storage; this.entries = new Map(); this.removed = new Set(); this.audit = [];
     this.beforeChange = () => {}; this.changed = () => {};
   }
-  async load() {
+  async load(catalog = new Map()) {
     let saved;
     try { saved = JSON.parse(this.storage?.getItem(KEY) || '{"entries":[],"removed":[]}'); }
     catch { this.warning = '插件配置损坏，已使用空配置'; return; }
@@ -13,13 +13,28 @@ export class PluginRegistry {
       this.warning = '插件配置无效，已使用空配置'; return;
     }
     this.removed = new Set(saved.removed.filter(id => typeof id === 'string').slice(0, 100));
+    let migrated = false;
     for (const item of saved.entries) {
       try {
-        const pkg = await validatePackage(item.package);
+        let input = item.package;
+        // One-time data migration only: old bytecode is never evaluated. Match
+        // installed identity/capabilities against a rebuilt catalog extension.
+        if (input?.formatVersion === 1) {
+          const replacement = catalog.get(input.manifest?.id);
+          const capabilities = m => JSON.stringify({ permissions: [...m.permissions].sort(), connections: m.connections ?? [] });
+          if (!replacement || input.format !== 'infinite-plugin' || input.entry !== 'plugin.js'
+            || typeof input.files?.['plugin.js'] !== 'string' || input.files['plugin.js'].length > LIMITS.sourceBytes
+            || await sha256(input.files['plugin.js']) !== input.integrity?.['plugin.js']
+            || capabilities(input.manifest) !== capabilities(replacement.manifest)
+            || compareVersions(replacement.manifest.version, input.manifest.version) < 0) throw new Error('旧插件需要重新构建');
+          input = replacement; migrated = true;
+        }
+        const pkg = await validatePackage(input);
         this.entries.set(pkg.manifest.id, { package: pkg, enabled: item.enabled === true,
           grants: item.enabled === true && saved.permissionsPolicy !== 1 ? [...pkg.manifest.permissions] : Array.isArray(item.grants) ? item.grants.filter(p => pkg.manifest.permissions.includes(p)) : [] });
       } catch { this.warning = '已隔离无效或不兼容的插件包'; }
     }
+    if (migrated) this.save();
   }
   log(action, plugin, detail = '') {
     this.audit.push({ time: new Date().toLocaleTimeString(), plugin, action, detail });

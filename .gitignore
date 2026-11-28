@@ -12,6 +12,7 @@ node_modules/
 
 # Independently built plugin packages.
 /plugins/*/dist/
+/examples/plugins/*/dist/
 
 # Local Python browser harness caches.
 __pycache__/

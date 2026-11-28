@@ -16,6 +16,13 @@ inside `plugins/document-tools`; install the resulting `dist/*.infplugin.json`
 through the plugin manager. The root `npm run build:plugins` still builds and
 collects all bundled plugins, and `npm run test:plugins` runs their unit tests.
 
+Extensions use SDK 2.0, `package.json` contributions and `activate(context)`.
+The public API supports editor commands, document edits, sidebars, custom views,
+extension dependencies and main-page DOM access. Desktop extensions can also use
+language-independent JSON-RPC backends; a Python example lives in
+[`examples/plugins/python-tools`](examples/plugins/python-tools/package.json).
+Existing bundled plugins and their saved settings migrate automatically.
+
 ## User settings
 
 Desktop preferences are stored in a user-editable `settings.toml`:

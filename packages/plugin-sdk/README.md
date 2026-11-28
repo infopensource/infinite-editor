@@ -1,84 +1,117 @@
-# @infinite-editor/plugin-sdk 1.9
+# @infinite-editor/plugin-sdk 2.0
 
-本地 SDK 包，提供 `definePlugin` 入口辅助函数、公开 TypeScript 类型、包格式校验和独立构建命令。运行时入口不包含宿主、浏览器对象或网络实现，实际能力由编辑器在隔离 VM 内注入。Node.js 构建工具通过独立子入口提供。
+Infinite Editor 的公开扩展接口。命令、文档、设置、树形侧栏、Webview、插件依赖和生命周期沿用常见编辑器扩展的写法；主页面 DOM、文档审阅和文档包是 Infinite Editor 的额外能力。
 
-```js
-import { definePlugin } from '@infinite-editor/plugin-sdk';
+```ts
+import * as infinite from '@infinite-editor/plugin-sdk';
 
-export const activate = definePlugin(async sdk => {
-  sdk.commands.register('inspect', async () => {
-    const session = await sdk.document.open();
-    await sdk.ui.notify(`当前授权范围：${session.length} UTF-16 单位`);
-  });
-});
-```
-
-独立项目需要 Node.js 20 或更新版本，可安装 SDK 压缩包（SDK 当前没有发布到公共 npm）：
-
-```sh
-# 在编辑器仓库打包 SDK。
-npm pack ./packages/plugin-sdk --pack-destination /tmp
-
-# 在独立插件目录安装，随后在 package.json 添加构建脚本。
-npm install --save-dev /tmp/infinite-editor-plugin-sdk-1.9.0.tgz
-```
-
-```json
-{
-  "scripts": { "build": "infinite-plugin-build" }
+export function activate(context: infinite.ExtensionContext) {
+  context.subscriptions.push(
+    infinite.commands.registerCommand('example.hello', () => {
+      infinite.window.showInformationMessage('你好');
+    }),
+    infinite.dom.mount('.ribbon-panel', root => {
+      const button = document.createElement('button');
+      button.textContent = '我的按钮';
+      button.onclick = () => infinite.commands.executeCommand('example.hello');
+      root.append(button);
+    })
+  );
 }
 ```
 
-插件包含 `manifest.json` 和 `src/index.js` 后执行 `npm run build`，生成 `dist/<id>.infplugin.json`；`npm run build -- --out-dir release` 可指定输出目录。若有 `package.json`，其版本必须和插件清单一致。依赖按插件自身的 Node 模块路径解析，构建器不使用宿主 SDK 别名或导入宿主源码。
+扩展运行在主页面的 JavaScript 环境，可以访问真实 `window`、`document`、`fetch`，可以使用打包后的界面框架。每个扩展的 SDK 导入绑定到自己的实例，异步操作不会串到其他插件。`context.api` 提供同一套 API，适合依赖注入与测试。`context.subscriptions` 中的资源会在停止、停用、更新或卸载时释放；自行修改 DOM、添加全局监听器时，应注册对应的清理操作。
 
-`@infinite-editor/plugin-sdk/manifest` 提供公开包格式校验，宿主与构建器共用同一实现；`@infinite-editor/plugin-sdk/build` 提供 `buildPlugin({directory, outDir})`。构建器依赖 esbuild，不会自动进入只导入 SDK 运行时入口的插件包。
+## 项目与构建
 
-本仓库子项目使用本地 `file:` 依赖，配套 `.npmrc` 的 `install-links=true` 将 SDK 及其依赖安装为普通包，支持单独 `npm ci`，参见 [npm 配置说明](https://docs.npmjs.com/cli/v10/using-npm/config/#install-links)。
+需要 Node.js 20+。SDK 尚未发布到公共 npm，可在本仓库运行 `npm pack ./packages/plugin-sdk --pack-destination /tmp`，在独立项目中安装生成的压缩包。
 
-1.1 新增通用对话 UI 节点（`conversation` / `timeline` / `message` / `activity` / `composer`）、`enter` 快捷键、输入 `resetKey` 和 `sdk.ui.getState/setState`。临时界面状态仅存宿主内存，最多 64 KB；重启插件或切换模式可以保留对话，停用、撤权、更新和卸载会清除。使用这些接口的包应声明 `engines.infinite: "^1.1.0"`。
-
-1.2 新增活动栏贡献：侧栏可声明宿主绘制的 `icon`（`puzzle` / `sparkles` / `chart` / `list`），命令位置支持 `sidebar`。管理入口固定存在，启用的插件侧栏拥有独立图标；禁用后自动移除。连接通过宿主设置表单一次保存生效，无需用户管理运行时生命周期。
-
-1.3 新增 `notice` 提示卡和紧凑对话输入：`notice` 支持 label/text/tone/children；输入框自动增长，执行记录保持用户的展开状态，输入法组词期间延迟替换界面。
-
-1.4 新增 `sdk.network.stream(connection, path, body, session, onEvent)`，逐批接收安全过滤后的 SSE JSON 事件。宿主负责连接持久化、取消、背压和凭据遮蔽；插件无法读取持久密钥。启用即授予声明的权限，宿主访问模式仍限制 Chat 的写操作。
-
-1.5 的 `Patch` 支持可选 `at?: number | null`，在 `before: ""` 时以授权范围内的 UTF-16 偏移插入，省略则追加。插入图片等资源会进入宿主审阅并要求本次单独授权；SDK 不提供自行批准的方法。界面树增量更新保留实际控件 DOM，插件无需自行处理流式更新中的焦点与点击。
-
-1.6 新增 `sdk.attachments.read(token)`；token 来自用户发送时的 `ActionPayload.context`，用于读取本条消息的文本或图片附件。未发送的暂存附件不可读取，token 不能跨插件使用。`document.propose` 的返回值现在可以为 `applied:true`（用户在宿主选择自动批准普通修改），此时 `awaiting_user_review:false` 并返回新 revision/length；需要更新读取上下文、清除缓存。风险资源继续逐次审阅。SDK 不提供改变批准偏好的方法。
-
-1.7 新增 `sdk.changes.get/list/show/hide` 和 `UITree {type:"changes", value:changeSetId}`。在任意回复后引用 `document.propose()` 返回的 proposalId，可由宿主显示编辑器原生修改卡片；正文和卡片共享对比数据。SDK 只读/展示当前代次、当前范围的自有记录，应用和精确回退仍为宿主能力。详见 [编辑器修改核心](../../web/changes/README.md)。
-
-1.7.1：`message` 可携带 `attachmentContext: payload.context.token`；宿主从本插件已发送上下文中读取并绘制附件预览。不要把文件名拼接到消息正文，也不要把数据 URL 放进界面树。
-
-1.8.0：桌面版新增 `sdk.files.status/list/read/write`，需声明 `files.read` / `files.write` 权限。先调用 `status()` 绑定当前工作文件夹；读取返回 UTF-16 范围和内容版本，覆盖时把 `version` 作为 `write(path, content, expected)` 第三个参数，新建时传 `null`。宿主强制 Chat 只读、限制路径范围，并按用户的批准设置处理写入。`applied: true` 才表示已写入；文件修改不进入编辑器撤销历史。
-
-## IPKG workspace API (1.9)
-
-The public `sdk.package` API is available to all plugins, independently of the AI
-plugin. Declare `package.read` for inspection and `package.write` for mutations.
-A package-only plugin may use an editable panel without `document.propose`.
-
-```js
-await sdk.package.status(); // binds this document workspace
-const files = await sdk.package.list();
-await sdk.package.write('notes/plan.md', '# Plan', null, 'utf8');
-const file = await sdk.package.read('notes/plan.md');
-await sdk.package.write('notes/plan.md', '# Updated plan', file.version, 'utf8');
-const latest = await sdk.package.read('notes/plan.md');
-await sdk.package.delete('notes/plan.md', latest.version);
+```json
+{
+  "name": "hello",
+  "publisher": "example",
+  "displayName": "示例插件",
+  "description": "演示命令和按钮",
+  "version": "1.0.0",
+  "main": "src/index.ts",
+  "engines": { "infinite": "^2.0.0" },
+  "scripts": { "build": "infinite-plugin-build" },
+  "contributes": {
+    "commands": [{ "command": "example.hello", "title": "打招呼" }],
+    "menus": { "editor/title": [{ "command": "example.hello" }] },
+    "keybindings": [{ "command": "example.hello", "key": "ctrl+shift+h" }]
+  }
+}
 ```
 
-Paths are relative to the workspace root. `list(prefix)` includes arbitrary and
-binary files, not just resources referenced by the body. Read returns content,
-encoding, range and version; `utf8` ranges count Unicode characters and `base64`
-ranges count bytes. Binary creation/replacement uses Base64. Core manifest and
-entry deletion are protected. Layout writes are validated; body edits from
-plugins use `sdk.document.propose` to retain the editor's review and undo.
+执行 `npm run build` 生成 `dist/example.hello.infplugin.json`，在插件管理中安装。构建器读取 `package.json`，支持 JS/TS 入口，打包插件自己的依赖，保留 SDK 导入供宿主注入。包格式版本为 2，包含 CommonJS 入口及 SHA-256 完整性校验。没有独立的 `manifest.json`、沙箱、Worker 或 WASM 引擎。
 
-Mutations require an editable mode and document scope, follow host review or
-auto approval, and return `saved:false`: Save/autosave persists them with the
-whole `.ipkg`. They mark the document dirty but are not text-history operations.
-Switching the document or revoking permissions invalidates the workspace session.
-External `sdk.files` access is separate and requires per-operation authorization,
-unless the user enables both automatic approval and its external-files checkbox.
+## 公开接口
+
+完整类型见 [index.d.ts](index.d.ts)。当前实现的范围如下；没有承诺覆盖其他编辑器的全部 API。
+
+| 接口 | 支持范围 |
+| --- | --- |
+| `commands` | `registerCommand`、`registerTextEditorCommand`、`executeCommand`、`getCommands`；`undo`、`redo`、`setContext`、`workbench.action.showCommands` |
+| `window.activeTextEditor` | 当前 Markdown 文档、UTF-16 行列和选区；`edit`、`revealRange`；修改接入原有保存、投影与统一撤销 |
+| `workspace` | 当前文档的 `openTextDocument`、`applyEdit`、变更事件；配置读取/更新；工作文件夹 UTF-8 文件读写及目录列表 |
+| `window` 界面 | 通知、单选 QuickPick、InputBox、TreeDataProvider、WebviewViewProvider、WebviewPanel、状态栏项、输出通道 |
+| `extensions` | `getExtension`、`all`；通过 `activate()` 返回值复用其他插件公开的服务 |
+| `context` | `subscriptions`、`globalState`、`workspaceState`、插件身份与 URI、`api` |
+| `dom` | 真实页面访问、`mount`、`injectStyle`、`onDidChangePage` |
+| `process` | 桌面版 JSON-RPC 后台程序，可用 Python、Rust 等语言实现 |
+
+`Position`、`Range`、`Selection`、`Uri`、`TextEdit`、`WorkspaceEdit`、`Disposable`、`EventEmitter`、`TreeItem` 等也由 SDK 导出。
+
+文档编辑目前以调用时的快照为基础；异步期间文档变化会使旧编辑返回 `false`。请重新获取 `window.activeTextEditor` 后再修改。当前只有一个活动文档和一个选区；工作文件 API 仍遵循工作文件夹范围。桌面使用 WebView，并不自带 Node.js，依赖 `node:fs` 或其他 Node 内建模块的扩展需要改用公开文件接口或后台程序。构建时无法解析的依赖会明确报错。
+
+## 界面贡献与 DOM
+
+`contributes.views` 声明侧栏，`viewsContainers` 可保留分组信息；当前统一使用编辑器左侧活动栏。菜单位置支持 `commandPalette`、`editor/title`、`editor/context`、`view/title`、`toolbar`、`statusBar`。标题栏按钮映射到编辑器工具区；命令面板通过 Ctrl/Cmd+Shift+P 打开。快捷键支持单段组合键及平台覆盖，不支持多段快捷键。`when` 支持布尔上下文、否定、等值比较及 `&&` / `||`；`setContext` 更新插件上下文。
+
+Webview 使用 `acquireInfiniteApi()` 获取 `postMessage`、`getState`、`setState`，与扩展通过消息通信。复杂界面可直接使用 HTML/CSS/JS。迁移已有页面时替换其 API 获取函数名称。
+
+`dom.mount(selector, render)` 在目标被 Dioxus 重建后重新挂载，并清理之前的资源。主页面其他节点也可直接修改；直接修改 Dioxus 管理的节点可能在重渲染时被覆盖。正文内容需要通过编辑接口修改才能进入文档模型、保存与撤销。
+
+## 插件依赖与存储
+
+在 `package.json` 声明 `extensionDependencies: ["publisher.name"]`，宿主会先激活依赖，并明确报告依赖循环或未安装的依赖。扩展导出的 `activate(context)` 返回值就是公开服务。命令、视图默认按需激活；`activationEvents` 支持 `*`、`onStartupFinished`、`onCommand:...`、`onView:...`。
+
+设置通过 `contributes.configuration.properties` 声明；目前支持字符串、布尔值和字符串枚举。`context.globalState` 和 `workspaceState` 持久存储 JSON 值，卸载时清除；当前 `workspaceState` 按插件持久存储，尚未按每个磁盘工作目录分库。
+
+## 文档工具与 Agent 服务
+
+`context.api` 还包含 `ui`、`document`、`network`、`package`、`files`、`changes`、`attachments`、`settings`、`storage`、`events`。这些是应用服务，两个内置插件直接使用它们，保留原有界面和操作行为：
+
+- `document.open/read/selection/outline/propose`：用户选择范围、分段读取、修改审阅与自动批准。
+- `network.request/stream`：连接配置、宿主凭据代理及 SSE；凭据不会作为 SDK 返回值提供。
+- `ui.render/onAction/getState/setState/notify`：宿主控件和临时对话状态。使用这些控件并不限制插件自行操作 DOM。
+- `package.status/list/read/write/delete`、`files.status/list/read/write`：包内与包外文件操作。
+- `attachments.read`、`changes.get/list/show/hide`：已发送附件和编辑器原生修改记录。
+
+这些服务的权限、只读模式和批准选择继续生效。页面扩展具有完整页面能力，这些工作流控制不构成针对恶意插件的隔离边界。
+
+使用应用服务时，在 `package.json` 的 `infinite` 字段声明 `permissions`、`panels`、`connections`、`settings`。实际示例见仓库内两个内置插件。
+
+## Python 等语言
+
+无需 JavaScript 入口的后台插件可声明：
+
+```json
+{
+  "name": "python-tools",
+  "publisher": "example",
+  "displayName": "Python 工具",
+  "version": "1.0.0",
+  "engines": { "infinite": "^2.0.0" },
+  "infinite": {
+    "backend": { "command": "python3", "args": ["-u", "-c"], "script": "main.py" }
+  }
+}
+```
+
+构建器将脚本内容嵌入包中，桌面版启动指定程序，以 stdin/stdout 上的逐行 JSON-RPC 2.0 消息通信。解释器或可执行文件需已安装。也可以在 JS 插件中调用 `process.connect(command, args)`，同时使用主页面界面与其他语言的后台能力。
+
+宿主先发送 `activate`，参数为 `[插件上下文]`。后台可反向请求 `commands.registerCommand`、`ui.onAction`、`events.on`，参数为 `[标识]`；此后宿主向后台发送 `command`、`action` 或 `event`，首个参数为对应标识。`document.*`、`network.*`、`files.*`、`package.*`、`ui.*` 等 JSON 服务可通过相同方法名和位置参数调用；`window.activeTextEditor` 返回文档快照，`textEditor.edit` 接受一组 `{range:{start:{line,character},end:{line,character}},newText}`。
+
+stdout 只用于协议消息，日志写 stderr。需要函数、DOM 对象的接口由 JS 界面部分使用。停止或卸载插件会终止后台程序并取消待处理请求。完整示例见 [Python 工具](../../examples/plugins/python-tools/main.py)。

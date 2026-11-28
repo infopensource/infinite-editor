@@ -63,6 +63,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     selected = id; selectedPanel = panelId; view = 'extension'; treeReference = null; open(); draw(true);
     await host.openPanel(id, panelId); if (commandId) await host.command(id, commandId); draw();
   }
+  host.showExtension = showExtension;
   function contributions() {
     const rail = document.getElementById('plugin-contributions'); if (!rail) return;
     const items = [...registry.entries].filter(([, entry]) => entry.enabled);
@@ -87,6 +88,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   function drawControls() {
     accessBar?.remove(); stopButton?.remove(); attachmentMenu?.remove(); approvalMenu?.remove(); controls.replaceChildren(); if (!selected || !registry.entries.has(selected)) return;
     const owner = selected, manifest = host.manifest(owner), state = host.state(owner), panel = host.panel(owner, selectedPanel);
+    if (panel.type) { accessBar = stopButton = attachmentMenu = approvalMenu = undefined; return; }
     const menu = (title, label, choices, selectedValue, choose) => {
       const el = node('details', null, { class: 'plugin-access-menu' });
       const summary = node('summary', null, { 'aria-label': label, title: label }); summary.append(node('span', title), icon('chevron', 12));
@@ -186,13 +188,16 @@ export function createPluginPanel({ target, root, host, registry, connections, c
       approvalMenu.querySelector('summary span').textContent = state.approval === 'auto' ? '自动批准' : '审阅';
       for (const option of approvalMenu.querySelectorAll('button[data-value]')) option.setAttribute('aria-pressed', String(option.dataset.value === state.approval));
     }
+    const nativeView = state.nativeViews.get(selectedPanel);
     const tree = state.trees.get(selectedPanel), oldTimeline = content.querySelector('.plugin-node-timeline'), scrollTop = oldTimeline?.scrollTop || 0;
     const selection = document.getSelection?.();
     const readingSelection = selection && !selection.isCollapsed && oldTimeline?.contains(selection.anchorNode);
     const follow = !pointerHeld && !readingSelection && (!oldTimeline || oldTimeline.scrollHeight - scrollTop - oldTimeline.clientHeight < 64);
     if ((tree !== treeReference || force) && !content.querySelector('[data-composing="true"]')) {
       const owner = selected; treeReference = tree;
-      if (tree) {
+      if (nativeView) {
+        if (content.firstChild !== nativeView) content.replaceChildren(nativeView);
+      } else if (tree) {
         const next = renderTree(tree, async (action, payload) => {
           delete status.dataset.hostError;
           const generation = state.generation;
@@ -208,6 +213,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
         if (state.status === 'faulted') content.append(button('重试加载', () => safe(() => host.openPanel(owner, selectedPanel))));
       }
     }
+    if (nativeView && content.firstChild !== nativeView) content.replaceChildren(nativeView);
     content.inert = state.status === 'activating' || state.status === 'inactive';
     const composer = content.querySelector('.plugin-node-composer'), timeline = content.querySelector('.plugin-node-timeline');
     if (attachmentMenu) attachmentMenu.hidden = !composer;

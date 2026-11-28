@@ -4,6 +4,7 @@ import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { resolve, join, extname, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import { manifestFromPackage } from '../packages/plugin-sdk/manifest.js';
 
 const root = resolve('target/dx/infinite-editor/debug/web/public');
 const missing = [];
@@ -64,15 +65,7 @@ try {
   await send('Page.enable', {}, sessionId);
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.setItem('infinite-editor.theme', JSON.stringify({mode:'dark',preset:'plum',custom_color:'#70548d'}));
-    window.pluginWorkerErrors = [];
-    const NativeWorker = window.Worker;
-    window.Worker = class extends NativeWorker {
-      constructor(...args) {
-        super(...args);
-        this.addEventListener('error', event => window.pluginWorkerErrors.push(event.message));
-        this.addEventListener('message', event => { if (event.data?.error) window.pluginWorkerErrors.push(event.data.error); });
-      }
-    };
+
   ` }, sessionId);
   await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
   const evaluate = async expression => {
@@ -86,7 +79,7 @@ try {
   };
   const until = async (expression, message) => {
     for (let i = 0; i < 120; i++) { if (await evaluate(expression)) return; await pause(50); }
-    throw new Error(message + ': ' + exceptions.join('\n') + JSON.stringify({missing, dom: await evaluate(`({commandResults:window.pluginHistoryResults,workerErrors: window.pluginWorkerErrors,body: document.body.innerText.slice(-1800), markdown: window.InfiniteMarkdownEditor?.getValue(), revision: window.InfiniteMarkdownEditor?.getRevision(), richText: document.querySelector('.ProseMirror')?.textContent, history: window.InfiniteMarkdownEditor?.historyStatus(), trap: typeof window.createFocusTrap, scripts: [...document.scripts].map(s=>s.src)})`)}));
+    throw new Error(message + ': ' + exceptions.join('\n') + JSON.stringify({missing, dom: await evaluate(`({commandResults:window.pluginHistoryResults,body: document.body.innerText.slice(-1800), markdown: window.InfiniteMarkdownEditor?.getValue(), revision: window.InfiniteMarkdownEditor?.getRevision(), richText: document.querySelector('.ProseMirror')?.textContent, history: window.InfiniteMarkdownEditor?.historyStatus(), trap: typeof window.createFocusTrap, scripts: [...document.scripts].map(s=>s.src)})`)}));
   };
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
@@ -131,7 +124,7 @@ try {
   checks.push('shared left sidebar: fixed manager, separate enabled plugin icons, installed search, no ribbon entries');
   checks.push('standalone package install, enable and capability grants');
   await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
-  await until(`!!document.querySelector('[data-field="prompt"]')`, 'AI package Worker did not activate');
+  await until(`!!document.querySelector('[data-field="prompt"]')`, 'AI extension did not activate');
   await until(`document.querySelector('.file-sidebar').dataset.panel === 'plugin' && !document.getElementById('plugin-panel').hidden`, 'Plugin view did not replace manager');
   if (!await evaluate(`document.querySelector('.plugin-settings').hidden && !!document.querySelector('.plugin-node-composer')`)) throw new Error('Settings cover the conversation');
   const width = await evaluate(`document.getElementById('plugin-panel').getBoundingClientRect().width`);
@@ -194,7 +187,7 @@ try {
   await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true}))`);
   await until(`document.querySelector('.plugin-extension-content')?.textContent.includes('只读回答')`, 'Chat did not complete through sandbox SDK');
   if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('alpha\n\nbeta')} && !window.pluginRequests[0].body.tools.some(t => t.function.name === 'propose_edits') && !document.querySelector('.plugin-preview')?.textContent.includes('确认应用')`)) throw new Error('Chat obtained write capabilities');
-  checks.push('QuickJS Chat rejects forged writes at SDK and host boundaries');
+  checks.push('Chat service rejects forged writes at SDK and host boundaries');
   await set('[data-field="prompt"]', '切换侧栏草稿');
   await evaluate(`document.querySelector('.explorer-activity[aria-label="资源管理器"]').click()`);
   await until(`document.getElementById('plugin-panel').hidden && document.querySelector('.file-sidebar').dataset.panel === 'files'`, 'Explorer did not replace the plugin view');
@@ -246,7 +239,7 @@ try {
   await evaluate(`document.querySelector('[data-field="prompt"]').focus()`);
   await evaluate(`document.querySelector('.plugin-mode-bar > summary').click()`);
   await click('Agent · 可修改');
-  await until(`document.querySelector('.plugin-mode-bar button[aria-pressed="true"]')?.textContent === 'Agent · 可修改' && document.getElementById('plugin-panel').dataset.runtime === 'active'`, 'Agent mode did not restart isolated runtime');
+  await until(`document.querySelector('.plugin-mode-bar button[aria-pressed="true"]')?.textContent === 'Agent · 可修改' && document.getElementById('plugin-panel').dataset.runtime === 'active'`, 'Agent mode did not restart extension runtime');
   if (!await evaluate(`document.querySelector('.plugin-node-timeline').textContent.includes('只读回答') && document.querySelector('[data-field="prompt"]').value === '保留的输入草稿'`)) throw new Error('Changing mode discarded conversation or draft');
   checks.push('pinned composer, Enter/Shift+Enter/IME handling, mode changes preserve conversation and draft');
   await setupProvider('请审阅修改'); await set('[data-field="prompt"]', '精简两段'); await click('发送');
@@ -256,7 +249,7 @@ try {
   if (!await evaluate(`(() => { const composer=document.querySelector('.plugin-node-composer').getBoundingClientRect(),panel=document.getElementById('plugin-panel').getBoundingClientRect(); return composer.bottom < panel.bottom && composer.top > panel.top && window.pluginRequests[0].url === 'https://provider.example/v1/chat/completions'; })()`)) throw new Error('Composer escaped the sidebar or connection was not applied');
   await evaluate(`document.querySelector('.plugin-preview').scrollIntoView({block:'nearest'})`);
   const previewShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
-  writeFileSync(join(output, 'isolated-agent-review.png'), Buffer.from(previewShot.data, 'base64'));
+  writeFileSync(join(output, 'agent-review.png'), Buffer.from(previewShot.data, 'base64'));
   await evaluate(`(() => { window.pluginHistoryResults=[]; const original=window.InfiniteWysiwygEditor.command; window.InfiniteWysiwygEditor.command=function(...args){const result=original.apply(this,args); window.pluginHistoryResults.push({args,result});return result;}; })()`);
   await evaluate(`document.querySelector('.plugin-diff').open=true; document.querySelector('.plugin-diff [data-view="split"]').click()`);
   if (!await evaluate(`!!document.querySelector('.ie-diff-body[data-view="split"] .ie-before') && !!document.querySelector('.ie-diff-body[data-view="split"] .ie-after')`)) throw new Error('Split diff view missing');
@@ -420,14 +413,14 @@ try {
   await until(`document.querySelector('.plugin-extension-content')?.textContent.includes('字符：11')`, 'Non-AI SDK command did not read document');
   checks.push('non-AI plugin works after AI package is fully uninstalled');
   // A separate, package-only plugin exercises the same public workspace API.
-  const workspaceSource = `var InfinitePluginModule={async activate(sdk){
+  const workspaceSource = `module.exports={async activate({api:sdk}){
     let version='';
     async function render(result=''){await sdk.ui.render('workspace',{type:'stack',children:[{type:'text',text:result||'通用 Workspace 接口'},...['create','update','remove'].map((id,i)=>({type:'button',text:['创建包内文件','更新包内文件','删除包内文件'][i],action:id}))]});}
     sdk.ui.onAction('create',async()=>{await sdk.package.status();await sdk.package.write('notes/api-test.txt','非 AI 插件创建',null);let file=await sdk.package.read('notes/api-test.txt');version=file.version;await sdk.package.write('data/raw.bin','AP8E',null,'base64');const binary=await sdk.package.read('data/raw.bin','base64');await sdk.package.delete('data/raw.bin',binary.version);await render('创建成功：'+file.content+'，二进制：'+binary.content);});
     sdk.ui.onAction('update',async()=>{await sdk.package.write('notes/api-test.txt','更新后的包内内容',version);version=(await sdk.package.read('notes/api-test.txt')).version;await render('更新成功');});
     sdk.ui.onAction('remove',async()=>{await sdk.package.delete('notes/api-test.txt',version);await render('删除成功');});await render();}};`;
-  const workspaceManifest = {apiVersion:1,id:'example.workspace',name:'Workspace API',version:'1.0.0',description:'非 AI 的公共 workspace 接口测试',engines:{infinite:'^1.9.0'},permissions:['package.read','package.write'],panels:[{id:'workspace',title:'Workspace',icon:'puzzle',modes:[{id:'read',title:'只读',access:'read'},{id:'edit',title:'可修改',access:'propose'}]}]};
-  const workspacePackage = {format:'infinite-plugin',formatVersion:1,manifest:workspaceManifest,entry:'plugin.js',files:{'plugin.js':workspaceSource},integrity:{'plugin.js':createHash('sha256').update(workspaceSource).digest('hex')}};
+  const workspaceManifest = {apiVersion:2,id:'example.workspace',name:'Workspace API',version:'1.0.0',description:'非 AI 的公共 workspace 接口测试',engines:{infinite:'^2.0.0'},permissions:['package.read','package.write'],panels:[{id:'workspace',title:'Workspace',icon:'puzzle',modes:[{id:'read',title:'只读',access:'read'},{id:'edit',title:'可修改',access:'propose'}]}]};
+  const workspacePackage = {format:'infinite-plugin',formatVersion:2,manifest:workspaceManifest,entry:'plugin.js',files:{'plugin.js':workspaceSource},integrity:{'plugin.js':createHash('sha256').update(workspaceSource).digest('hex')}};
   const workspacePath=join(output,'workspace.infplugin.json');writeFileSync(workspacePath,JSON.stringify(workspacePackage));
   await evaluate(`document.getElementById('open-plugins').click()`);
   const {root:workspaceRoot}=await send('DOM.getDocument',{},sessionId);
@@ -445,12 +438,43 @@ try {
   await evaluate(`window.InfiniteSidebar.open('files')`);
   await until(`!!document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]')`,'Created file missing from shared package explorer');
   await evaluate(`document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]').click()`);
-  await until(`document.querySelector('.explorer-package-preview pre')?.textContent==='非 AI 插件创建'`,'Package explorer preview differs from SDK state');
-  await evaluate(`document.querySelector('[aria-label="关闭包内文件预览"]').click();document.querySelector('#plugin-contributions [data-plugin="example.workspace"]').click()`);
+  await until(`document.querySelector('.explorer-package-preview textarea')?.value==='非 AI 插件创建'`,'Package explorer preview differs from SDK state');
+  await evaluate(`document.querySelector('.explorer-package-preview header button').click();document.querySelector('#plugin-contributions [data-plugin="example.workspace"]').click()`);
   await click('更新包内文件');await until(`document.querySelector('.plugin-extension-content').textContent.includes('更新成功')`,'Workspace overwrite failed');
   await click('删除包内文件');await until(`document.querySelector('.plugin-extension-content').textContent.includes('删除成功') && !document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]')`,'Workspace delete failed');
   await evaluate(`document.getElementById('open-plugins').click()`);await cardClick('example.workspace','卸载');
   checks.push('non-AI package-only plugin creates, reads, updates and deletes shared workspace files; binary Base64 and explorer preview agree');
+
+  const apiSource = `const infinite=require('@infinite-editor/plugin-sdk');exports.activate=context=>{
+    context.subscriptions.push(infinite.commands.registerCommand('example.api.insert',()=>{
+      const editor=infinite.window.activeTextEditor;
+      return editor.edit(edit=>edit.insert(editor.document.positionAt(editor.document.getText().length),'\\n\\n公开 API 插入'));
+    }),infinite.commands.registerCommand('example.api.undo',()=>infinite.commands.executeCommand('undo')),
+    infinite.dom.mount('.ribbon-panel',root=>{const button=document.createElement('button');button.dataset.apiDom='true';button.textContent='DOM 扩展按钮';button.onclick=()=>infinite.commands.executeCommand('example.api.insert');root.append(button);}));
+    infinite.window.registerTreeDataProvider('api-tree',{getChildren:()=>['复用 API 成功'],getTreeItem:value=>new infinite.TreeItem(value)});
+  };`;
+  const apiManifest = manifestFromPackage({publisher:'example',name:'api',displayName:'公开 API 测试',description:'命令、正文、树形侧栏和主页面 DOM',version:'1.0.0',engines:{infinite:'^2.0.0'},contributes:{commands:[{command:'example.api.insert',title:'API 插入'},{command:'example.api.undo',title:'API 撤销'}],menus:{'editor/title':[{command:'example.api.undo'}]},views:{explorer:[{id:'api-tree',name:'API 侧栏'}]}}});
+  const apiPackage = {format:'infinite-plugin',formatVersion:2,manifest:apiManifest,entry:'plugin.js',files:{'plugin.js':apiSource},integrity:{'plugin.js':createHash('sha256').update(apiSource).digest('hex')}};
+  const apiPath=join(output,'api.infplugin.json');writeFileSync(apiPath,JSON.stringify(apiPackage));
+  const {root:apiRoot}=await send('DOM.getDocument',{},sessionId),{nodeId:apiInput}=await send('DOM.querySelector',{nodeId:apiRoot.nodeId,selector:'.plugin-manager input[type=file]'},sessionId);
+  await send('DOM.setFileInputFiles',{nodeId:apiInput,files:[apiPath]},sessionId);
+  await until(`!!document.querySelector('.plugin-card[data-plugin="example.api"]')`,'Public API extension did not install');
+  await cardClick('example.api','启用');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="example.api"]').click()`);
+  await until(`document.querySelector('.plugin-panel-content')?.textContent.includes('复用 API 成功') && !!document.querySelector('[data-api-dom]')`,'Public tree or main-page DOM extension failed');
+  const beforeAPI = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
+  await evaluate(`document.querySelector('[data-api-dom]').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue().endsWith('公开 API 插入')`,'Public editor edit did not reach the Markdown model');
+  await evaluate(`document.querySelector('[data-command="example.api.undo"]').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue()===${JSON.stringify(beforeAPI)}`,'Public API edit did not share editor undo history');
+  await evaluate(`document.getElementById('open-plugins').click()`);await cardClick('example.api','禁用');
+  await until(`!document.querySelector('[data-api-dom]') && !document.querySelector('[data-command="example.api.undo"]')`,'Disabling did not clean public API contributions');
+  await cardClick('example.api','卸载');
+  checks.push('public SDK imports contribute a tree sidebar and main-page DOM button; edits share Markdown history and disabling cleans UI');
+
+  const retiredCode = 'throw new Error("Old extension code must never execute");';
+  const retiredHash = createHash('sha256').update(retiredCode).digest('hex');
+  await evaluate(`(() => {const saved=JSON.parse(localStorage.getItem('infinite-editor.plugins.v2')),entry=saved.entries.find(entry=>entry.package.manifest.id==='example.document-tools');window.migrationExpected={enabled:entry.enabled,grants:entry.grants};entry.package.formatVersion=1;entry.package.manifest.apiVersion=1;entry.package.manifest.engines.infinite='^1.2.0';entry.package.manifest.version='1.1.0';entry.package.files['plugin.js']=${JSON.stringify(retiredCode)};entry.package.integrity['plugin.js']=${JSON.stringify(retiredHash)};localStorage.setItem('infinite-editor.migration-test',JSON.stringify(window.migrationExpected));localStorage.setItem('infinite-editor.plugins.v2',JSON.stringify(saved));})()`);
 
   await send('Page.reload', {}, sessionId);
   await until(`document.getElementById('plugin-panel')?.dataset.mounted === 'true'`, 'Host reload failed');
@@ -458,6 +482,10 @@ try {
   await until(`document.querySelectorAll('.plugin-card').length === 1`, 'Uninstalled catalog package was reinstalled');
   if (!await evaluate(`!!document.querySelector('.plugin-card[data-plugin="example.document-tools"]') && !document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`)) throw new Error('Host still depends on AI package');
   checks.push('AI uninstall persists across app reload; editor and manager remain available');
+  if (!await evaluate(`(() => {const saved=JSON.parse(localStorage.getItem('infinite-editor.plugins.v2')),entry=saved.entries[0],expected=JSON.parse(localStorage.getItem('infinite-editor.migration-test'));return entry.package.formatVersion===2 && entry.enabled===expected.enabled && JSON.stringify(entry.grants)===JSON.stringify(expected.grants) && saved.removed.includes('infinite.ai');})()`)) throw new Error('Automatic migration lost extension state');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="example.document-tools"]').click()`);
+  await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && !!document.querySelector('[data-action="inspect"]')`,'Migrated extension required reinstall or enabling');
+  checks.push('v1 installed package automatically migrates on reload, preserving enablement, grants and uninstall markers without running old code');
   if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
   console.log(JSON.stringify({ ok: true, checks, output }));
 } finally { browser.kill(); server.close(); }

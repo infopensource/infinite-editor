@@ -3,12 +3,15 @@ import { API_VERSION, fields, text, fail } from './manifest.js';
 import { scopedDocument, planEdits, sameSnapshot, reviewRisks, editedMarkdown } from './document.js';
 import { AttachmentStore } from './attachments.js';
 import { validateTree } from './ui.js';
+import { ExtensionRuntime } from './extension_runtime.js';
 const token = () => [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
 const defaultMode = panel => panel?.modes?.[0] ?? { id: 'read', title: '只读', access: 'read' };
 export class PluginHost {
-  constructor({ registry, editor, connections, files, packageFiles, createRuntime, storage, changed = () => {} }) {
+  constructor({ registry, editor, connections, files, packageFiles, createRuntime, storage, target = globalThis, changed = () => {} }) {
     Object.assign(this, { registry, editor, connections, files, packageFiles, createRuntime, storage, changed });
     this.states = new Map();
+    this.target = target; this.extensionCommands = new Map(); this.contextKeys = new Map();
+    this.createRuntime = createRuntime ?? (options => new ExtensionRuntime(options));
     this.changes = editor.changes || new ChangeStore();
     this.onChanges = () => this.changed(); this.changes.listeners.add(this.onChanges);
     registry.beforeChange = id => { this.deactivate(id); const state = this.state(id); state.viewState = null; state.attachments.clear(); state.approval = 'manual'; state.externalAuto = false; this.storage?.removeItem(`infinite-editor.plugin-preferences.${id}`); };
@@ -16,7 +19,7 @@ export class PluginHost {
   }
   state(id) {
     if (!this.states.has(id)) this.states.set(id, { generation: 0, status: 'inactive', mode: null, scope: 'document',
-      approval: this.savedApproval(id), externalAuto: this.savedExternalAuto(id), attachments: new AttachmentStore(), sessions: new Map(), proposals: new Map(), reviews: new Map(), trees: new Map(), network: new Set(), streams: new Map(), pending: 0, events: [], notice: '', callTimes: [], viewState: null });
+      approval: this.savedApproval(id), externalAuto: this.savedExternalAuto(id), attachments: new AttachmentStore(), sessions: new Map(), proposals: new Map(), reviews: new Map(), trees: new Map(), nativeViews: new Map(), network: new Set(), streams: new Map(), pending: 0, events: [], notice: '', callTimes: [], viewState: null });
     return this.states.get(id);
   }
   savedApproval(id) {
@@ -49,20 +52,22 @@ export class PluginHost {
     const state = this.state(id), panel = this.manifest(id).panels?.find(p => p.id === state.panel);
     return panel?.modes?.find(m => m.id === state.mode) ?? defaultMode(panel);
   }
-  async activate(id) {
+  async activate(id, dependencyPath = []) {
+    if (dependencyPath.includes(id)) fail(`插件依赖循环：${[...dependencyPath, id].join(' → ')}`);
     const entry = this.registry.require(id), state = this.state(id);
     if (state.status === 'active') return;
     if (state.starting) return state.starting;
-    if ([...this.states.values()].filter(s => ['active', 'activating'].includes(s.status)).length >= 4) fail('同时最多激活 4 个插件，请先停用其他插件');
     const generation = ++state.generation;
     state.status = 'activating'; state.notice = '';
     const runtime = this.createRuntime({
+      host: this, target: this.target,
       rpc: async (method, args) => this.rpc(id, generation, method, args),
       fault: () => { if (state.generation === generation) this.fault(id); },
     });
     state.runtime = runtime;
     state.starting = (async () => {
       try {
+        for (const dependency of entry.package.manifest.extensionDependencies ?? []) await this.activate(dependency, [...dependencyPath, id]);
         await this.connections.load?.(entry.package.manifest);
         if (state.generation !== generation) fail('插件激活已取消');
         this.registry.require(id);
@@ -84,7 +89,7 @@ export class PluginHost {
     for (const stream of state.streams.values()) { stream.wakeRead?.(); stream.wakeWrite?.(); void stream.iterator.return?.().catch(() => {}); } state.streams.clear();
     state.runtime?.dispose(); state.runtime = null; state.status = 'inactive'; state.pending = 0;
     this.changes.invalidate(id);
-    state.packageSession = null; state.fileWorkspace = null; state.sessions.clear(); state.proposals.clear(); state.reviews.clear(); state.trees.clear();
+    state.packageSession = null; state.fileWorkspace = null; state.sessions.clear(); state.proposals.clear(); state.reviews.clear(); state.trees.clear(); state.nativeViews.clear();
     if (clearNotice) state.notice = '';
     this.changed();
   }
@@ -98,6 +103,8 @@ export class PluginHost {
     this.storage?.removeItem(`infinite-editor.plugin-config.${id}`);
     this.storage?.removeItem(`infinite-editor.plugin-data.${id}`);
     this.storage?.removeItem(`infinite-editor.plugin-preferences.${id}`);
+    this.storage?.removeItem(`infinite-editor.extension-global.${id}`);
+    this.storage?.removeItem(`infinite-editor.extension-workspace.${id}`);
     this.states.delete(id);
     if (this.lastNotice?.id === id) this.lastNotice = null;
     return this.connections.forget(id, manifest);
@@ -119,6 +126,21 @@ export class PluginHost {
     for (const permission of command.permissions ?? []) this.registry.require(id, permission);
     if (command.panel) await this.openPanel(id, command.panel); else await this.activate(id);
     return this.invoke(id, 'command', commandId, payload);
+  }
+  async executeCommand(command, ...args) {
+    if (command === 'setContext') { this.contextKeys.set(args[0], args[1]); this.changed(); return; }
+    if (command === 'workbench.action.showCommands') return this.commandPalette?.();
+    if (command === 'undo' || command === 'redo') return this.target.InfiniteMarkdownEditor?.[command]?.();
+    let registered = this.extensionCommands.get(command);
+    if (!registered) {
+      for (const [id, entry] of this.registry.entries) {
+        if (!entry.enabled || !(entry.package.manifest.commands ?? []).some(item => (item.id.includes('.') ? item.id : `${id}.${item.id}`) === command)) continue;
+        await this.activate(id); registered = this.extensionCommands.get(command); break;
+      }
+    }
+    if (!registered) fail(`未知命令：${command}`);
+    this.registry.require(registered.owner);
+    return registered.handler(...args);
   }
   async invoke(id, kind, name, payload = null) {
     this.registry.require(id); const state = this.state(id), generation = state.generation;

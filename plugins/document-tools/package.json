@@ -1,15 +1,76 @@
 {
   "name": "@infinite-editor/plugin-document-tools",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "通过公开 SDK 提供文档统计、大纲和空白清理的独立插件。",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20",
+    "infinite": "^2.0.0"
+  },
   "scripts": {
     "build": "infinite-plugin-build",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "@infinite-editor/plugin-sdk": "file:../../packages/plugin-sdk"
+  },
+  "displayName": "文档工具",
+  "main": "./src/index.js",
+  "infinite": {
+    "id": "example.document-tools",
+    "permissions": [
+      "document.read",
+      "document.propose"
+    ],
+    "panels": [
+      {
+        "id": "tools",
+        "title": "文档工具",
+        "modes": [
+          {
+            "id": "read",
+            "title": "只读分析",
+            "access": "read"
+          },
+          {
+            "id": "edit",
+            "title": "允许修改建议",
+            "access": "propose"
+          }
+        ],
+        "icon": "chart"
+      }
+    ],
+    "settings": [],
+    "connections": []
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "inspect",
+        "title": "文档统计",
+        "panel": "tools",
+        "permissions": [
+          "document.read"
+        ],
+        "locations": [
+          "sidebar",
+          "menu"
+        ]
+      },
+      {
+        "command": "trim",
+        "title": "清理行尾空白",
+        "panel": "tools",
+        "permissions": [
+          "document.read",
+          "document.propose"
+        ],
+        "locations": [
+          "menu"
+        ]
+      }
+    ]
   }
 }

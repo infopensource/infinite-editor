@@ -24,9 +24,6 @@ pub(crate) fn PluginHost(
             class: "plugin-panel",
             hidden: !visible,
             aria_label: "插件管理与扩展侧栏",
-            // Already bundled by esbuild. The embedded WASM binary must retain
-            // its exact escape sequences through desktop and web packaging.
-            "data-worker": asset!("/assets/plugin-worker.bundle.js", AssetOptions::js().with_minify(false)),
             "data-packages": asset!("/assets/plugins", AssetOptions::folder()),
             onmounted: move |_| {
                 let _ = document::eval(r#"
@@ -49,6 +46,10 @@ async fn native_transport(
     use dioxus::core::Task;
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
     let tasks = Rc::new(RefCell::new(HashMap::<u64, Task>::new()));
+    let processes = Rc::new(RefCell::new(HashMap::<
+        u64,
+        tokio::sync::mpsc::UnboundedSender<String>,
+    >::new()));
     let mut channel = document::eval(include_str!("../../../../web/plugins/native_transport.js"));
     while let Ok(message) = channel.recv::<serde_json::Value>().await {
         let Some(id) = message.get("id").and_then(serde_json::Value::as_u64) else {
@@ -59,14 +60,23 @@ async fn native_transport(
             continue;
         };
         if message["kind"] == "cancel" {
+            processes.borrow_mut().remove(&id);
             if let Some(task) = tasks.borrow_mut().remove(&id) {
                 task.cancel();
             }
             continue;
         }
+        if message["kind"] == "process-input" {
+            if let Some(process) = message["process"].as_u64() {
+                if let Some(sender) = processes.borrow().get(&process) {
+                    let _ = sender.send(message["value"].to_string());
+                }
+            }
+            continue;
+        }
         if !matches!(
             message["kind"].as_str(),
-            Some("request" | "credential" | "files" | "package")
+            Some("request" | "credential" | "files" | "package" | "process")
         ) {
             continue;
         }
@@ -75,8 +85,18 @@ async fn native_transport(
             continue;
         }
         let pending = tasks.clone();
+        let process_pending = processes.clone();
+        let process_input = if message["kind"] == "process" {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            processes.borrow_mut().insert(id, sender);
+            Some(receiver)
+        } else {
+            None
+        };
         let task = spawn(async move {
-            let result = if message["kind"] == "credential" {
+            let result = if let Some(input) = process_input {
+                super::process::run(&message, input, channel, id).await
+            } else if message["kind"] == "credential" {
                 let request = message.clone();
                 super::super::platform::background::run(move || {
                     super::credentials::execute(&request)
@@ -177,12 +197,14 @@ async fn native_transport(
             // Never log request bodies, credentials, URLs or reflected errors.
             let _ = channel.send(reply);
             pending.borrow_mut().remove(&id);
+            process_pending.borrow_mut().remove(&id);
         });
         tasks.borrow_mut().insert(id, task);
     }
     for (_, task) in tasks.borrow_mut().drain() {
         task.cancel();
     }
+    processes.borrow_mut().clear();
 }
 
 #[cfg(not(feature = "desktop"))]

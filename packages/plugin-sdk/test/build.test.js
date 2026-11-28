@@ -11,14 +11,14 @@ import { buildPlugin } from '../build.js';
 import { validatePackage, sha256 } from '../manifest.js';
 
 const manifest = () => ({
-  apiVersion: 1, id: 'example.standalone', name: '独立插件', version: '1.0.0',
-  description: '构建测试', engines: { infinite: '^1.9.0' }, permissions: [],
+  name: 'standalone', publisher: 'example', displayName: '独立插件', version: '1.0.0', main: 'src/index.js',
+  description: '构建测试', engines: { infinite: '^2.0.0' }, infinite: { permissions: [] },
 });
 async function project(t, source = 'export function activate() { return "ready"; }') {
   const directory = await mkdtemp(join(tmpdir(), 'infinite plugin-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, 'src'));
-  await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest()));
+  await writeFile(join(directory, 'package.json'), JSON.stringify(manifest()));
   await writeFile(join(directory, 'src/index.js'), source);
   return directory;
 }
@@ -34,21 +34,20 @@ test('an external plugin bundles its own dependency and passes the host package 
   assert.equal(output, join(directory, 'dist', name));
   const pkg = await validatePackage(JSON.parse(await readFile(output, 'utf8')));
   assert.equal(pkg.integrity['plugin.js'], await sha256(pkg.files['plugin.js']));
-  const context = {};
+  const context = { module: { exports: {} } }; context.exports = context.module.exports;
   runInNewContext(pkg.files['plugin.js'], context);
-  assert.equal(context.InfinitePluginModule.activate(), 'plugin-local dependency');
+  assert.equal(context.module.exports.activate(), 'plugin-local dependency');
   pkg.files['plugin.js'] += '\n// altered';
   await assert.rejects(validatePackage(pkg), /完整性/);
 });
 
-test('invalid permissions and mismatched project versions fail before producing a package', async t => {
+test('invalid permissions and incompatible API versions fail before producing a package', async t => {
   const directory = await project(t);
-  await writeFile(join(directory, 'manifest.json'), JSON.stringify({ ...manifest(), permissions: ['unknown'] }));
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ ...manifest(), infinite: { permissions: ['unknown'] } }));
   await assert.rejects(buildPlugin({ directory }), /权限/);
   await assert.rejects(access(join(directory, 'dist')));
-  await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest()));
-  await writeFile(join(directory, 'package.json'), JSON.stringify({ version: '2.0.0' }));
-  await assert.rejects(buildPlugin({ directory }), /版本必须一致/);
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ ...manifest(), engines: { infinite: '^3.0.0' } }));
+  await assert.rejects(buildPlugin({ directory }), /不兼容/);
   await assert.rejects(access(join(directory, 'dist')));
 });
 

@@ -9,7 +9,7 @@ const paths = process.argv.slice(2), sources = paths.map(path => resolve(path));
 if (!paths.length) for (const entry of await readdir(resolve(root, 'plugins'), { withFileTypes: true })) {
   if (!entry.isDirectory()) continue;
   const directory = resolve(root, 'plugins', entry.name);
-  try { await access(resolve(directory, 'manifest.json')); sources.push(directory); } catch { /* Documentation/SDK directories are not packages. */ }
+  try { await access(resolve(directory, 'package.json')); sources.push(directory); } catch { /* Documentation/SDK directories are not packages. */ }
 }
 await mkdir(destination, { recursive: true });
 const catalog = [];
