@@ -10,16 +10,22 @@ use unicode_normalization::UnicodeNormalization;
 #[derive(Default)]
 pub(super) struct WordCounter {
     count: usize,
-    in_word: bool,
     complex_text: String,
     text: String,
 }
 
 impl WordCounter {
     pub fn boundary(&mut self) {
-        self.process_text();
-        self.flush_complex_text();
-        self.in_word = false;
+        self.count += if self.text.is_ascii() {
+            self.text
+                .as_bytes()
+                .split(|byte| !byte.is_ascii_graphic())
+                .filter(|run| !run.is_empty())
+                .count()
+        } else {
+            count_unicode_words(&self.text, &mut self.complex_text)
+        };
+        self.text.clear();
     }
 
     pub fn finish(mut self) -> usize {
@@ -27,82 +33,90 @@ impl WordCounter {
         self.count
     }
 
-    fn flush_complex_text(&mut self) {
-        if self.complex_text.is_empty() {
-            return;
-        }
-        // ICU carries the dictionary/LSTM data required by context-dependent scripts.
-        // Keep a complete run, including across inline formatting changes.
-        let segmenter = WordSegmenter::new_auto(Default::default());
-        self.count += segmenter
-            .segment_str(&self.complex_text)
-            .iter_with_word_type()
-            .filter(|(_, kind)| kind.is_word_like())
-            .count();
-        self.complex_text.clear();
-    }
-
     pub fn push_str(&mut self, text: &str) {
         self.text.push_str(text);
     }
+}
 
-    fn process_text(&mut self) {
-        let text = std::mem::take(&mut self.text);
-        // Canonically equivalent spellings must count identically, including
-        // decomposed Hangul syllables and marks split by inline formatting.
-        for character in text.nfc() {
-            let category = CodePointMapData::<GeneralCategory>::new().get(character);
-            if matches!(
+fn flush_complex_text(text: &mut String) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    // ICU carries the dictionary/LSTM data required by context-dependent scripts.
+    let segmenter = WordSegmenter::new_auto(Default::default());
+    let count = segmenter
+        .segment_str(text)
+        .iter_with_word_type()
+        .filter(|(_, kind)| kind.is_word_like())
+        .count();
+    text.clear();
+    count
+}
+
+fn count_unicode_words(text: &str, complex_text: &mut String) -> usize {
+    let mut count = 0;
+    let mut in_word = false;
+    // Canonically equivalent spellings must count identically, including
+    // decomposed Hangul syllables and marks split by inline formatting.
+    for character in text.nfc() {
+        if character.is_ascii() {
+            count += flush_complex_text(complex_text);
+            let graphic = character.is_ascii_graphic();
+            if graphic && !in_word {
+                count += 1;
+            }
+            in_word = graphic;
+            continue;
+        }
+        let category = CodePointMapData::<GeneralCategory>::new().get(character);
+        if matches!(
+            category,
+            GeneralCategory::NonspacingMark
+                | GeneralCategory::SpacingMark
+                | GeneralCategory::EnclosingMark
+                | GeneralCategory::Format
+        ) && character != '\u{200b}'
+        {
+            if !complex_text.is_empty() {
+                complex_text.push(character);
+            }
+            continue;
+        }
+        if CodePointMapData::<LineBreak>::new().get(character) == LineBreak::ComplexContext {
+            in_word = false;
+            complex_text.push(character);
+            continue;
+        }
+        count += flush_complex_text(complex_text);
+        if character.is_whitespace()
+            || character == '\u{200b}'
+            || category == GeneralCategory::Control
+        {
+            in_word = false;
+        } else if is_east_asian(character, category) {
+            count += 1;
+            in_word = false;
+        } else if matches!(character, '’' | '‐' | '‑') && in_word
+            || !matches!(
                 category,
-                GeneralCategory::NonspacingMark
-                    | GeneralCategory::SpacingMark
-                    | GeneralCategory::EnclosingMark
-                    | GeneralCategory::Format
-            ) && character != '\u{200b}'
-            {
-                if !self.complex_text.is_empty() {
-                    self.complex_text.push(character);
-                }
-                continue;
+                GeneralCategory::ConnectorPunctuation
+                    | GeneralCategory::DashPunctuation
+                    | GeneralCategory::OpenPunctuation
+                    | GeneralCategory::ClosePunctuation
+                    | GeneralCategory::InitialPunctuation
+                    | GeneralCategory::FinalPunctuation
+                    | GeneralCategory::OtherPunctuation
+            )
+        {
+            if !in_word {
+                count += 1;
             }
-            if CodePointMapData::<LineBreak>::new().get(character) == LineBreak::ComplexContext {
-                self.in_word = false;
-                self.complex_text.push(character);
-                continue;
-            }
-            self.flush_complex_text();
-            if character.is_whitespace()
-                || character == '\u{200b}'
-                || category == GeneralCategory::Control
-            {
-                self.in_word = false;
-            } else if is_east_asian(character, category) {
-                self.count += 1;
-                self.in_word = false;
-            } else if character.is_ascii_punctuation()
-                || matches!(character, '’' | '‐' | '‑') && self.in_word
-                || !matches!(
-                    category,
-                    GeneralCategory::ConnectorPunctuation
-                        | GeneralCategory::DashPunctuation
-                        | GeneralCategory::OpenPunctuation
-                        | GeneralCategory::ClosePunctuation
-                        | GeneralCategory::InitialPunctuation
-                        | GeneralCategory::FinalPunctuation
-                        | GeneralCategory::OtherPunctuation
-                )
-            {
-                // Word keeps ASCII punctuation in runs: hello,world, 3.14, URLs,
-                // apostrophes and hyphens. Standalone ASCII punctuation also counts.
-                if !self.in_word {
-                    self.count += 1;
-                }
-                self.in_word = true;
-            } else {
-                self.in_word = false;
-            }
+            in_word = true;
+        } else {
+            in_word = false;
         }
     }
+    count + flush_complex_text(complex_text)
 }
 
 fn is_east_asian(character: char, category: GeneralCategory) -> bool {
@@ -121,6 +135,23 @@ fn is_east_asian(character: char, category: GeneralCategory) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_runs_handle_every_control_and_punctuation_between_inline_nodes() {
+        for byte in 0..=127 {
+            let middle = char::from(byte).to_string();
+            for prefix in ["a", "é"] {
+                let mut counter = WordCounter::default();
+                counter.push_str(prefix);
+                counter.push_str(&middle);
+                counter.push_str("b");
+                assert_eq!(
+                    counter.finish(),
+                    if byte.is_ascii_graphic() { 1 } else { 2 }
+                );
+            }
+        }
+    }
 
     #[test]
     fn shared_word_count_cases() {
