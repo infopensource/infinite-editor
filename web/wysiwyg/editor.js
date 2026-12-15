@@ -5,6 +5,7 @@ import { baseKeymap, chainCommands } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { undoInputRule } from "prosemirror-inputrules";
+import { Fragment, Slice } from "prosemirror-model";
 import { EditorState, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { listKeyBindings } from "./commands/lists.js";
@@ -25,6 +26,16 @@ import { selectionPlugin } from "./plugins/selection.js";
 import { handleLocalFileDrop } from "../local_file_drop.js";
 import { linkEditorPlugin } from "./commands/links.js";
 import { tableEditingPlugin } from "./tables/plugin.js";
+
+function stripPastedFonts(content) {
+  const { font_family, font_size } = wysiwygSchema.marks;
+  const children = [];
+  content.forEach(node => {
+    if (!node.isLeaf) node = node.copy(stripPastedFonts(node.content));
+    children.push(node.mark(font_size.removeFromSet(font_family.removeFromSet(node.marks))));
+  });
+  return Fragment.fromArray(children);
+}
 
 function editorPlugins(options = {}) {
   const sharedHistory = options.sharedHistory;
@@ -99,6 +110,11 @@ export class MinimalWysiwygEditor {
         plugins: editorPlugins(this.options),
       }),
       clipboardTextSerializer: (slice) => serializeMarkdownSlice(slice),
+      transformPasted(slice, _view, plainText) {
+        // Plain text gets its marks from the insertion point, not the clipboard.
+        if (plainText) return slice;
+        return new Slice(stripPastedFonts(slice.content), slice.openStart, slice.openEnd);
+      },
       nodeViews: createNodeViews(() => this.options.resources?.() ?? {}),
       handlePaste: (view, event, slice) => (
         this.options.handlePaste?.(view, event, slice) ?? false

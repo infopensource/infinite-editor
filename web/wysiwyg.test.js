@@ -1701,6 +1701,34 @@ test("composition protects Chinese IME text from external document replacement",
   assert.equal(activeEditor.getMarkdown(), "完成后可替换");
 });
 
+test("HTML paste keeps Markdown formatting without importing fonts", () => {
+  activeEditor = new MinimalWysiwygEditor(document.getElementById("host"), "");
+  activeEditor.view.pasteHTML(
+    '<p style="font-family:Arial"><span style="font-size:24px;font-weight:700">粗体</span>'
+    + ' <i>斜体</i> <a href="https://example.com">链接</a></p>',
+    new Event("paste"),
+  );
+  assert.equal(activeEditor.getMarkdown(), "**粗体** *斜体* [链接](https://example.com)");
+});
+
+test("HTML paste removes fonts inside table cells while keeping bold text", () => {
+  activeEditor = new MinimalWysiwygEditor(document.getElementById("host"), "");
+  activeEditor.view.pasteHTML(
+    '<table><tr><td><strong style="font-family:Arial;font-size:18pt">表格</strong></td></tr></table>',
+    new Event("paste"),
+  );
+  assert.ok(activeEditor.view.dom.querySelector("td strong"));
+  assert.doesNotMatch(activeEditor.getMarkdown(), /font-family|font-size/u);
+});
+
+test("plain text pasted inside a formatted run inherits the destination font", () => {
+  activeEditor = new MinimalWysiwygEditor(document.getElementById("host"), '<span style="font-family:Arial">前后</span>');
+  const { state, view } = activeEditor;
+  view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, textPosition(state.doc, "前后", 1))));
+  view.pasteText("中", new Event("paste"));
+  assert.equal(activeEditor.getMarkdown(), '<span style="font-family:Arial">前中后</span>');
+});
+
 test("plain-text copy/paste uses the EditorView transaction pipeline", () => {
   activeEditor = new MinimalWysiwygEditor(document.getElementById("host"), "前后");
   activeEditor.view.dispatch(activeEditor.state.tr.setSelection(TextSelection.create(
