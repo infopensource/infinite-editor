@@ -1,6 +1,7 @@
 // Assemble complete tool calls from indexed SSE deltas. Only the completed
 // result is returned to the executor; previews are passive text.
-export async function complete(sdk, body, session, progress) {
+export async function complete(sdk, body, session, progress, signal) {
+  signal?.throwIfAborted();
   if (!sdk.network.stream) return sdk.network.request('provider', '/chat/completions', 'POST', { ...body, stream: false }, session);
   const message = { role: 'assistant', content: '', tool_calls: [] }; let finish, full, refusal = '', updated = 0, planning = '', reasoning = '';
   let shownReasoning = '';
@@ -45,7 +46,7 @@ export async function complete(sdk, body, session, progress) {
       if (call.function.name && planning !== call.function.name) { planning = call.function.name; await progress({ kind: 'planning', name: planning }); }
     }
     await preview(false);
-  });
+  }, signal);
   if (full) return full;
   if (!finish) throw new Error('模型响应中断，已保留生成中的草稿，请重试');
   await preview(true); message.tool_calls = message.tool_calls.filter(Boolean); if (refusal) message.refusal = refusal;

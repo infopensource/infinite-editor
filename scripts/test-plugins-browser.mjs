@@ -278,7 +278,7 @@ try {
   await evaluate(`window.InfiniteChanges.hide(); [...document.querySelectorAll('.status-right button')].find(button=>button.textContent==='所见即所得').click()`);
   await until(`!!document.querySelector('.ProseMirror .editor-change-add') && document.querySelector('.ProseMirror').textContent==='ALPHABETA'`, 'Rich changes did not survive switching back');
   checks.push('editor core: rich/source markers, native diff, conversation anchors and mode switches share one change record');
-  if (!await evaluate(`Object.values(localStorage).every(value => !value.includes('browser-test-secret') && !value.includes('精简两段'))`)) throw new Error('Host persisted key or conversation');
+  if (!await evaluate(`Object.entries(localStorage).every(([key, value]) => !value.includes('browser-test-secret') && (key === 'infinite-editor.extension-global.infinite.ai' || !value.includes('精简两段')))`)) throw new Error('Credentials or transcript found outside the conversation archive');
   checks.push('credentials and conversations stay out of package/settings storage');
   await evaluate(`(() => {
     const native=async()=>({}); window.pluginStreamAborted=false;
@@ -397,8 +397,24 @@ try {
   if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('"markdown":"BETA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('BETA'))`)) throw new Error('Source selection was lost on composer focus');
   checks.push('rich and source selections survive composer focus and reach the first model request plus visible sent context');
 
+  await set('[data-field="prompt"]', '留在第一段的草稿');
+  const firstChat = await evaluate(`document.querySelector('[aria-label="历史会话"]').value`);
   await evaluate(`document.querySelector('button[aria-label="新会话"]').click()`);
   await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('一起完成这篇文档') && !document.querySelector('.plugin-node-message')`, 'New conversation did not clear the transcript');
+  if (await evaluate(`document.querySelector('[data-field="prompt"]').value`)) throw new Error('New conversation inherited a draft');
+  await set('[data-field="prompt"]', '独立的第二段对话'); await click('发送');
+  await until(`document.querySelector('.plugin-node-message[data-role="assistant"]') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Second conversation did not finish');
+  const secondChat = await evaluate(`document.querySelector('[aria-label="历史会话"]').value`);
+  await set('[aria-label="历史会话"]', firstChat, 'change');
+  await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('解释这个新选区') && !document.querySelector('.plugin-node-timeline')?.textContent.includes('独立的第二段对话')`, 'First conversation was not restored');
+  await until(`document.querySelector('[data-field="prompt"]')?.value === '留在第一段的草稿'`, 'Draft was not restored to the first conversation');
+  await set('[aria-label="历史会话"]', secondChat, 'change');
+  await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('独立的第二段对话') && !document.querySelector('.plugin-node-timeline')?.textContent.includes('解释这个新选区')`, 'Second conversation was not restored');
+  await evaluate(`window.InfinitePlugins.unmount(); window.InfinitePlugins.mount()`);
+  await until(`!!document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`, 'Agent missing after host remount');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
+  await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('独立的第二段对话') && document.querySelector('[aria-label="历史会话"]')?.value === ${JSON.stringify(secondChat)}`, 'Active conversation was lost on host restart');
+  checks.push('new and previous conversations retain their own messages and drafts, and the active transcript survives host restart');
   await evaluate(`document.getElementById('open-plugins').click()`);
   await cardClick('infinite.ai', '禁用');
   await until(`!document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]') && !!document.getElementById('open-plugins') && document.querySelector('.file-sidebar').dataset.panel === 'extensions'`, 'Disabling did not remove activity while retaining manager');

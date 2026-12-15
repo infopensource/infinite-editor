@@ -13,16 +13,30 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   const headerActions = node('div', null, { class: 'plugin-header-actions' });
   function iconButton(kind, title, action) { const el = button('', action); el.append(icon(kind, 16)); el.title = title; el.setAttribute('aria-label', title); return el; }
   const close = () => { if (target.InfiniteSidebar) target.InfiniteSidebar.close(); else root.hidden = true; };
-  const newSession = iconButton('plus', '新会话', () => safe(async () => {
-    if (!selected) return;
-    const id = selected; attachmentViewer.close(); host.deactivate(id); host.state(id).viewState = null; host.state(id).attachments.clear(); content.replaceChildren(); treeReference = null;
-    await host.activate(id); draw(); content.querySelector('textarea')?.focus();
-  }));
+  const historySelect = node('select', null, { 'aria-label': '历史会话', title: '切换会话', class: 'plugin-conversation-picker' });
+  let historyOptions;
+  async function switchConversation(nextId) {
+    const id = selected;
+    if (!id || host.state(id).status !== 'active') return;
+    const draft = content.querySelector('textarea')?.value || '';
+    attachmentViewer.close(); content.replaceChildren(); treeReference = null;
+    const restored = await host.switchConversation(id, nextId, draft);
+    if (selected !== id || view !== 'extension') return;
+    draw();
+    const prompt = content.querySelector('textarea');
+    if (prompt) {
+      prompt.value = restored;
+      prompt.dispatchEvent(new target.Event('input', { bubbles: true }));
+      prompt.focus();
+    }
+  }
+  historySelect.addEventListener('change', () => safe(() => switchConversation(historySelect.value)));
+  const newSession = iconButton('plus', '新会话', () => safe(() => switchConversation(null)));
   const settingsToggle = iconButton('settings', '连接与插件设置', () => {
     const settings = controls.querySelector('.plugin-settings'); if (settings) { settings.hidden = !settings.hidden; if (!settings.hidden) { settings.loadModels?.(); settings.querySelector('input')?.focus(); } }
   });
   const refresh = iconButton('refresh', '刷新插件列表', () => manager.draw());
-  headerActions.append(newSession, settingsToggle, refresh, iconButton('close', '隐藏侧栏', close)); header.append(heading, headerActions);
+  headerActions.append(newSession, settingsToggle, refresh, iconButton('close', '隐藏侧栏', close)); header.append(heading, historySelect, headerActions);
   const extension = node('div', null, { class: 'plugin-assistant' });
   const controls = node('div', null, { class: 'plugin-controls' }), content = node('div', null, { class: 'plugin-panel-content' }), review = node('div', null, { class: 'plugin-review-fallback' });
   let accessBar, stopButton, attachmentMenu, approvalMenu, pointerHeld = false;
@@ -173,6 +187,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   function draw(force = false) {
     if (disposed) return;
     if (view === 'extension' && (!selected || !registry.entries.get(selected)?.enabled)) { view = 'manager'; selected = null; selectedPanel = null; content.replaceChildren(); review.replaceChildren(); open(); }
+    historySelect.hidden = view !== 'extension';
     newSession.hidden = settingsToggle.hidden = view !== 'extension'; refresh.hidden = view !== 'manager';
     contributions(); manager.element.hidden = view !== 'manager'; extension.hidden = view !== 'extension';
     if (view === 'manager') {
@@ -181,6 +196,14 @@ export function createPluginPanel({ target, root, host, registry, connections, c
       return;
     }
     const state = host.state(selected); root.dataset.runtime = state.status; heading.textContent = host.manifest(selected).name;
+    const history = host.conversationHistory(selected);
+    historySelect.hidden = !history;
+    newSession.disabled = state.status !== 'active';
+    if (history && historyOptions !== history.options) {
+      historyOptions = history.options;
+      historySelect.replaceChildren(...history.options.map(item => node('option', item.title, { value: item.id })));
+      historySelect.value = history.id;
+    }
     const credentials = (host.manifest(selected).connections ?? []).map(c => connections.hasKey(selected, c.id)).join(',');
     const signature = `${selected}:${selectedPanel}:${state.mode}:${state.scope}:${state.status}:${credentials}`;
     if (force || controls.dataset.signature !== signature) { drawControls(); controls.dataset.signature = signature; }

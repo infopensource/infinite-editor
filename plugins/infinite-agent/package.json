@@ -1,6 +1,6 @@
 {
   "name": "@infinite-editor/plugin-infinite-agent",
-  "version": "1.10.0",
+  "version": "1.12.0",
   "private": true,
   "description": "通过公开 SDK 提供 Chat、Agent 和模型工具循环的独立插件。",
   "type": "module",
@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "infinite-plugin-build",
+    "build:rig": "cargo +1.100.1 build --manifest-path rig/Cargo.toml --locked --release --jobs 1",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
@@ -48,6 +49,13 @@
       }
     ],
     "settings": [
+      {
+        "id": "execution-engine",
+        "title": "执行引擎",
+        "type": "select",
+        "options": ["auto", "rig", "javascript"],
+        "default": "auto"
+      },
       {
         "id": "model",
         "title": "模型",

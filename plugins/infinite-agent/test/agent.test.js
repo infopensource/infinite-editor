@@ -1,13 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { EditorAgent } from '../src/agent.js';
+
+// Run the same editor contracts against the actual Rust helper when requested.
+const binary = process.env.INFINITE_AGENT_RIG_TEST_BINARY;
+async function connectRig(command) {
+  assert.equal(command, 'app:infinite-agent-rig');
+  const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  const request = async (method, params = []) => {
+    const current = ++id;
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: current, method, params }) + '\n');
+    const line = await lines.next();
+    assert.equal(line.done, false, 'Rig helper exited without a response');
+    const response = JSON.parse(line.value);
+    assert.equal(response.id, current);
+    if (response.error) throw new Error(response.error.message);
+    return response.result;
+  };
+  const dispose = () => child.stdin.end();
+  try {
+    assert.equal((await request('activate', [{}])).protocol, 1);
+    return { request, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
 const call = (name, args, id = 'call') => ({ id, type: 'function', function: { name, arguments: args } });
 const completion = (content, calls) => ({ choices: [{ finish_reason: calls ? 'tool_calls' : 'stop', message: { content, ...(calls ? { tool_calls: calls } : {}) } }] });
 function setup(replies, editable = false) {
   const requests = [], reads = [], outlines = [], writes = [], progress = [];
   const sdk = {
+    ...(binary ? { process: { connect: connectRig } } : {}),
     context: { access: editable ? 'propose' : 'read', mode: editable ? 'agent' : 'chat', scope: 'document' },
-    settings: { get: async () => ({ model: 'gpt-6.1-sol' }) },
+    settings: { get: async () => ({ model: 'gpt-6.1-sol', 'execution-engine': binary ? 'rig' : 'javascript' }) },
     document: {
       open: async () => ({ id: 'session', length: 4 }),
       read: async (...args) => { reads.push(args); return { markdown: '原始正文', total: 4 }; },
@@ -65,6 +95,23 @@ test('document changes invalidate in-flight answers and read caches do not survi
   await h.run(); await h.run(); assert.equal(h.reads.length, 2);
   h.sdk.network.request = async () => { h.agent.reset(); return completion('旧文档回答'); };
   await assert.rejects(h.run(), /文档已改变/); assert.equal(h.agent.active, false);
+});
+test('editing the document cancels a waiting model stream', async () => {
+  const h = setup([]);
+  let started;
+  const reading = new Promise(resolve => { started = resolve; });
+  h.sdk.network.stream = async (_connection, _path, _body, _session, _event, signal) => {
+    await new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      started();
+    });
+  };
+  const run = h.run();
+  const stopped = assert.rejects(run, /文档已改变/);
+  await reading;
+  h.agent.invalidate();
+  await stopped;
+  assert.equal(h.agent.active, false);
 });
 
 test('visible conversation restores the writing goal across mode changes and retries do not duplicate the last user turn', async () => {

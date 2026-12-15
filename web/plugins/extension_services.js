@@ -16,10 +16,26 @@ export function extensionServices(call, register, listen) {
     },
     network: {
       request: (connection, path, method = 'GET', body = null, session = null) => call('network.request', { connection, path, method, body, session }),
-      async stream(connection, path, body, session, onEvent) {
+      async stream(connection, path, body, session, onEvent, signal) {
+        signal?.throwIfAborted();
         const opened = await call('network.stream.open', { connection, path, body, session });
-        try { for (;;) { const batch = await call('network.stream.read', { stream: opened.stream }); for (const event of batch.events) await onEvent(event); if (batch.done) break; } }
-        finally { await call('network.stream.close', { stream: opened.stream }).catch(() => {}); }
+        let closing;
+        const close = () => closing ??= call('network.stream.close', { stream: opened.stream }).catch(() => {});
+        signal?.addEventListener('abort', close, { once: true });
+        try {
+          for (;;) {
+            signal?.throwIfAborted();
+            const batch = await call('network.stream.read', { stream: opened.stream });
+            for (const event of batch.events) {
+              signal?.throwIfAborted();
+              await onEvent(event);
+            }
+            if (batch.done) break;
+          }
+        } finally {
+          signal?.removeEventListener('abort', close);
+          await close();
+        }
       },
     },
     package: {

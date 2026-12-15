@@ -2,6 +2,8 @@ import { Disposable, Position, Range } from '../../packages/plugin-sdk/types.js'
 
 // JSON-RPC over stdin/stdout keeps backend implementation language independent.
 export function backendAPI({ target, api, metadata, own, current }) {
+  const active = new Set();
+  own(new Disposable(() => { for (const connection of active) connection.dispose(); }));
   return {
     async connect(command, args = []) {
       if (!current()) throw new Error('插件能力已撤销');
@@ -13,7 +15,9 @@ export function backendAPI({ target, api, metadata, own, current }) {
         const id = ++sequence;
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => { pending.delete(id); reject(new Error(`后台程序调用超时：${method}`)); }, 60000);
-          pending.set(id, { resolve, reject, timer }); transport.postMessage({ jsonrpc: '2.0', id, method, params });
+          pending.set(id, { resolve, reject, timer });
+          try { transport.postMessage({ jsonrpc: '2.0', id, method, params }); }
+          catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
         });
       };
       const incoming = async message => {
@@ -48,7 +52,12 @@ export function backendAPI({ target, api, metadata, own, current }) {
         }
       };
       const transport = target.InfinitePluginNative.spawn(command, args, message => { void incoming(message); }, fail);
-      const disposal = own(new Disposable(() => { fail(new Error('插件后台程序已停止')); transport.dispose(); }));
+      const disposal = new Disposable(() => {
+        active.delete(disposal);
+        fail(new Error('插件后台程序已停止'));
+        transport.dispose();
+      });
+      active.add(disposal);
       try { await transport.ready; await request('activate', [metadata]); }
       catch (error) { disposal.dispose(); throw error; }
       return { request, dispose: () => disposal.dispose() };

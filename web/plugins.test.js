@@ -30,8 +30,9 @@ const memoryStorage = () => {
 };
 class LocalRuntime extends ExtensionRuntime {}
 async function harness(packageInput, options = {}) {
-  const storage = memoryStorage(), registry = new PluginRegistry(storage); await registry.load();
-  const packageValue = packageInput ?? await pkg(); await registry.install(packageValue);
+  const storage = options.storage || memoryStorage(), registry = new PluginRegistry(storage); await registry.load();
+  const packageValue = packageInput ?? await pkg();
+  if (!registry.entries.has(packageValue.manifest.id)) await registry.install(packageValue);
   const requests = [], applied = []; let document = base();
   const connections = new ConnectionBroker({ storage, native: () => options.native ?? (async request => { requests.push(request); return { data: [] }; }) });
   const runtimes = [];
@@ -520,6 +521,97 @@ test('the isolated AI plugin queues follow-ups while streaming, preserves reason
     assert.equal(calls, 2); assert.ok(JSON.stringify(tree).includes('已经处理后续消息')); assert.ok(!JSON.stringify(tree).includes('待发送 · 1'));
     const messages = h.host.state(h.id).viewState.conversation; assert.equal(messages.filter(item => item.content === '后续请求').length, 1);
     assert.equal(h.host.state(h.id).status, 'active'); assert.equal(h.host.state(h.id).pending, 0);
+  } finally { h.host.dispose(); }
+});
+
+test('saved Agent conversations resume independently after switching and restarting the host', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const requests = [];
+  const native = async request => {
+    requests.push(request.body.messages.slice(1));
+    return { choices: [{ message: { content: '回复 ' + requests.length } }] };
+  };
+  let h = await harness(ai, { native });
+  const state = () => h.host.state(h.id);
+  const send = (prompt, context) => h.host.invoke(h.id, 'action', 'send', { values: { prompt }, context });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const first = state().viewState.conversationId;
+    h.host.stageAttachment(h.id, { name: '笔记', kind: 'text', text: '附件内容' });
+    const attachment = h.host.captureAttachments(h.id);
+    await send('第一段对话', attachment);
+    await h.host.switchConversation(h.id, null, '第一段草稿');
+    const second = state().viewState.conversationId;
+    assert.notEqual(first, second);
+    assert.throws(() => state().attachments.read(attachment.token));
+    await send('第二段对话');
+    assert.deepEqual(requests.at(-1), [{ role: 'user', content: '第二段对话' }]);
+    assert.equal(await h.host.switchConversation(h.id, first, '第二段草稿'), '第一段草稿');
+    assert.equal(state().attachments.read(attachment.token)[0].text, '附件内容');
+    await send('继续第一段');
+    assert.deepEqual(requests.at(-1).slice(0, 2).map(m => m.content), ['第一段对话', '回复 1']);
+    const storage = h.storage;
+    h.host.dispose();
+    h = await harness(ai, { native, storage });
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    assert.equal(state().viewState.conversationId, first);
+    assert.equal(state().viewState.conversation.at(-1).content, '回复 3');
+    await send('重新打开后继续');
+    assert.deepEqual(requests.at(-1).map(m => m.content), ['第一段对话', '回复 1', '继续第一段', '回复 3', '重新打开后继续']);
+    await h.host.switchConversation(h.id, second);
+    await send('继续第二段');
+    assert.deepEqual(requests.at(-1).map(m => m.content), ['第二段对话', '回复 2', '继续第二段']);
+  } finally { h.host.dispose(); }
+});
+
+test('legacy panel messages become a saved conversation and older turns stay readable beyond the render window', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const h = await harness(ai, { native: async () => ({ choices: [{ message: { content: '新回复' } }] }) });
+  try {
+    const state = h.host.state(h.id);
+    h.host.deactivate(h.id);
+    state.viewState = { conversation: Array.from({ length: 16 }, (_, index) => ({
+      role: index % 2 ? 'assistant' : 'user', content: '旧消息 ' + index,
+    })) };
+    await h.host.activate(h.id);
+    const first = state.viewState.conversationId;
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '继续旧对话' } });
+    await h.host.switchConversation(h.id, null);
+    await h.host.switchConversation(h.id, first);
+    await h.host.invoke(h.id, 'action', 'older');
+    const timeline = () => state.trees.get('assistant').children[0].children;
+    assert.deepEqual(timeline().filter(item => item.type === 'message').map(item => item.text), ['旧消息 0', '旧消息 1']);
+    await h.host.invoke(h.id, 'action', 'latest');
+    assert.equal(timeline().filter(item => item.type === 'message').at(-1).text, '新回复');
+  } finally { h.host.dispose(); }
+});
+
+test('switching away from an in-flight turn keeps its queue and late answer out of the next conversation', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let release, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const native = () => new Promise(resolve => {
+    release = () => resolve({ choices: [{ message: { content: '迟到的回复' } }] });
+    started();
+  });
+  const h = await harness(ai, { native });
+  const state = () => h.host.state(h.id).viewState;
+  const send = prompt => h.host.invoke(h.id, 'action', 'send', { values: { prompt } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const first = state().conversationId;
+    const stopped = assert.rejects(send('尚未完成'));
+    await waiting;
+    await send('排队的请求');
+    await h.host.switchConversation(h.id, null);
+    release();
+    await stopped;
+    assert.deepEqual(state().conversation, []);
+    assert.deepEqual(state().queue, []);
+    await h.host.switchConversation(h.id, first);
+    assert.deepEqual(state().conversation.map(item => item.content), ['尚未完成', '任务已停止。']);
+    assert.deepEqual(state().queue.map(item => item.value), ['排队的请求']);
   } finally { h.host.dispose(); }
 });
 

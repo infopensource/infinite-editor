@@ -14,7 +14,7 @@ export class PluginHost {
     this.createRuntime = createRuntime ?? (options => new ExtensionRuntime(options));
     this.changes = editor.changes || new ChangeStore();
     this.onChanges = () => this.changed(); this.changes.listeners.add(this.onChanges);
-    registry.beforeChange = id => { this.deactivate(id); const state = this.state(id); state.viewState = null; state.attachments.clear(); state.approval = 'manual'; state.externalAuto = false; this.storage?.removeItem(`infinite-editor.plugin-preferences.${id}`); };
+    registry.beforeChange = id => { this.deactivate(id); const state = this.state(id); state.viewState = null; state.conversationSessions?.clear(); state.attachments.clear(); state.approval = 'manual'; state.externalAuto = false; this.storage?.removeItem(`infinite-editor.plugin-preferences.${id}`); };
     registry.changed = () => changed();
   }
   state(id) {
@@ -113,6 +113,33 @@ export class PluginHost {
     const panel = this.panel(id, panelId), state = this.state(id);
     if (state.panel !== panelId) { this.deactivate(id); state.panel = panelId; state.mode = defaultMode(panel).id; }
     await this.activate(id);
+  }
+  conversationHistory(id) {
+    const history = this.state(id).runtime?.exports?.conversations;
+    return typeof history?.id === 'string' && Array.isArray(history.options) ? history : null;
+  }
+  async switchConversation(id, nextId, draft = '') {
+    const state = this.state(id);
+    const history = this.conversationHistory(id);
+    if (state.status !== 'active') fail('请等待插件加载完成');
+    if (history && nextId === history.id) return draft;
+    if (nextId && !history?.options.some(item => item.id === nextId)) fail('会话不存在');
+    this.deactivate(id);
+    if (history) {
+      const sessions = state.conversationSessions ??= new Map();
+      sessions.set(history.id, { viewState: state.viewState, attachments: state.attachments, draft });
+      const restored = sessions.get(nextId);
+      sessions.delete(nextId);
+      state.viewState = restored?.viewState ?? { conversationId: nextId || token() };
+      state.attachments = restored?.attachments ?? new AttachmentStore();
+      draft = restored?.draft || '';
+    } else {
+      state.viewState = null;
+      state.attachments.clear();
+      draft = '';
+    }
+    await this.activate(id);
+    return draft;
   }
   async configureAccess(id, { mode, scope }) {
     const state = this.state(id), panel = this.panel(id, state.panel);

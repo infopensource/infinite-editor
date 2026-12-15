@@ -1,6 +1,7 @@
 //! Language-independent extension backends using JSON lines over stdin/stdout.
 use dioxus::prelude::document;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -9,6 +10,21 @@ impl Drop for Writer {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+fn executable(command: &str) -> Result<PathBuf, String> {
+    let Some(name) = command.strip_prefix("app:") else {
+        return Ok(command.into());
+    };
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("应用内后台程序名称无效".into());
+    }
+    let app = std::env::current_exe().map_err(|error| error.to_string())?;
+    Ok(app.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
 pub(crate) async fn run(
@@ -39,7 +55,7 @@ async fn exchange(
         .iter()
         .map(|arg| arg.as_str().ok_or("后台程序参数必须为字符串"))
         .collect::<Result<_, _>>()?;
-    let mut child = tokio::process::Command::new(command)
+    let mut child = tokio::process::Command::new(executable(command)?)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,26 +1,40 @@
+import { Conversations } from './conversations.js';
 import { EditorAgent } from './agent.js';
 let runKey = 0, interrupted = false;
 let sdk, agent, conversation = [], activity = [], busy = false, promptKey = 0, error = '', model = '', phase = '', models = '', streaming = '', thinking = '', queue = [], currentChanges = [];
 const text = (value, tone) => ({ type: 'text', text: value, ...(tone ? { tone } : {}) });
-function trimConversation() {
-  conversation = conversation.slice(-16);
-  while (conversation.length > 2 && JSON.stringify(conversation).length > 58000 - JSON.stringify(queue).length) conversation.shift();
-  for (const item of conversation) { item.content = item.content.slice(0, 18000); if (item.changes) item.changes = item.changes.slice(-4); }
+let history, visibleCount, historyPage = 0, saveError = '';
+function recentState() {
+  const recent = conversation.slice(-16).map(item => ({ ...item, content: item.content.slice(0, 18000) }));
+  while (recent.length > 1 && JSON.stringify(recent).length + JSON.stringify(queue).length > 58000) recent.shift();
+  return recent;
 }
 async function remember() {
-  trimConversation();
-  await sdk.ui.setState({ conversation, promptKey, interrupted: busy, queue, currentChanges });
+  const recent = recentState();
+  await sdk.ui.setState({ conversationId: history.id, messageOffset: conversation.length - recent.length, conversation: recent, promptKey, interrupted: busy, queue, currentChanges });
+  try {
+    await history.save(conversation, queue, busy);
+    saveError = '';
+  } catch {
+    saveError = '本机未能保存本次对话更新，请检查存储空间。';
+  }
 }
 async function render() {
   const editable = sdk.context.access === 'propose';
-  let visible = conversation.map(item => ({ ...item }));
+  const end = conversation.length - historyPage;
+  const start = Math.max(0, end - 16);
+  let visible = conversation.slice(start, end).map(item => ({ ...item }));
   const budget = Math.max(0, 110000 - streaming.length - thinking.length - queue.reduce((n, item) => n + item.value.length, 0) - activity.reduce((size, item) => size + item.text.length + (item.detail?.length || 0), 0) - 4000);
   while (visible.length > 1 && visible.reduce((size, item) => size + item.content.length, 0) > budget) visible.shift();
   if (visible.length === 1) visible[0].content = budget ? visible[0].content.slice(-budget) : '';
+  visibleCount = visible.length;
   const changeNodes = ids => [...new Set(ids || [])].map(id => ({ type: 'changes', id: `change-${id}`, value: id }));
-  const answer = activity.length && visible.at(-1)?.role === 'assistant' ? visible.at(-1) : null;
+  const answer = !historyPage && activity.length && visible.at(-1)?.role === 'assistant' ? visible.at(-1) : null;
   await sdk.ui.render('assistant', { type: 'conversation', children: [
     { type: 'timeline', children: [
+      ...(end > visible.length ? [{ type: 'button', text: '更早的消息', action: 'older' }] : []),
+      ...(historyPage ? [{ type: 'button', text: '返回最新消息', action: 'latest' }] : []),
+      ...(saveError ? [{ type: 'notice', tone: 'error', text: saveError }] : []),
       ...(!conversation.length ? [
         { type: 'heading', text: '一起完成这篇文档' },
         text('提问、梳理思路，或让 Agent 帮你修改。'),
@@ -31,14 +45,14 @@ async function render() {
         ] },
       ] : []),
       ...(answer ? visible.slice(0, -1) : visible).flatMap(item => [{ type: 'message', role: item.role, text: item.content, ...(item.context?.token ? { attachmentContext: item.context.token } : {}) }, ...changeNodes(item.changes)]),
-      ...((busy || activity.length || thinking) ? [{ type: 'details', id: `execution-${runKey}`, text: busy ? `${phase || '正在处理…'} · ${activity.length} 个步骤` : `执行记录 · ${activity.length} 个步骤`, open: false, children: [
+      ...(!historyPage && (busy || activity.length || thinking) ? [{ type: 'details', id: `execution-${runKey}`, text: busy ? `${phase || '正在处理…'} · ${activity.length} 个步骤` : `执行记录 · ${activity.length} 个步骤`, open: false, children: [
         ...(thinking ? [{ type: 'details', id: `thinking-${runKey}`, text: '模型提供的思考摘要', open: true, children: [{ type: 'pre', text: thinking }] }] : []),
         ...activity.map(item => ({ type: 'stack', children: [{ type: 'activity', text: item.text, status: item.status }, ...(item.detail ? [text(item.detail, 'muted')] : [])] })),
         ...(busy ? [{ type: 'activity', text: phase || '正在思考…', status: 'running' }] : []),
       ] }] : []),
       ...(answer ? [{ type: 'message', role: 'assistant', text: answer.content }, ...changeNodes(answer.changes)] : []),
       ...(streaming ? [{ type: 'message', id: 'live-answer', role: 'assistant', text: streaming }] : []),
-      ...(!answer && currentChanges.length ? changeNodes(currentChanges) : []),
+      ...(!historyPage && !answer && currentChanges.length ? changeNodes(currentChanges) : []),
       ...(queue.length ? [{ type: 'details', id: 'queued-messages', text: `待发送 · ${queue.length} 条`, open: true, children: [
         ...queue.map(item => ({ type: 'message', role: 'user', text: item.value, ...(item.context?.token ? { attachmentContext: item.context.token } : {}) })),
         { type: 'button', text: '清空待发送', action: 'clear-queue' },
@@ -57,6 +71,7 @@ async function render() {
   ] });
 }
 async function send(value, retry = false, queued = false, context = null) {
+  historyPage = 0;
   if (!value?.trim() && context?.attachments?.length) value = '请分析这些附件。';
   if (!value?.trim()) return;
   if (busy) { if (queue.length >= 3 || JSON.stringify(queue).length + value.length > 18004) { error = '待发送内容过长，请先清理队列'; await render(); return; } queue.push({ value, context }); promptKey++; await remember(); await render(); return; }
@@ -81,14 +96,14 @@ async function send(value, retry = false, queued = false, context = null) {
       }
       await render();
     }, context);
-    conversation.push({ role: 'assistant', content: answer, changes: [...currentChanges] });
+    conversation.push({ role: 'assistant', content: answer, changes: currentChanges.slice(-4) });
     streaming = '';
     await sdk.ui.notify('本轮完成');
   } catch (cause) {
     if (interrupted) { streaming = ''; await sdk.ui.notify('文档已更新，本轮任务已停止'); }
     else error = cause.message || '任务失败，请检查连接后重试。';
   } finally {
-    if ((error || interrupted) && currentChanges.length) { const request = [...conversation].reverse().find(item => item.role === 'user'); if (request) request.changes = [...currentChanges]; currentChanges = []; }
+    if ((error || interrupted) && currentChanges.length) { const request = [...conversation].reverse().find(item => item.role === 'user'); if (request) request.changes = currentChanges.slice(-4); currentChanges = []; }
     busy = false; phase = ''; await remember(); await render();
     if (queue.length && !error && !interrupted) { const next = queue.shift(); await send(next.value, false, true, next.context); }
   }
@@ -96,14 +111,34 @@ async function send(value, retry = false, queued = false, context = null) {
 export async function activate(context) {
   sdk = context.api; agent = new EditorAgent(sdk);
   const saved = await sdk.ui.getState();
-  conversation = Array.isArray(saved?.conversation) ? saved.conversation.filter(item => ['user', 'assistant', 'system'].includes(item.role) && typeof item.content === 'string') : [];
+  history = new Conversations(context.globalState, saved?.conversationId);
+  const recent = Array.isArray(saved?.conversation) ? saved.conversation.filter(item => ['user', 'assistant', 'system'].includes(item?.role) && typeof item.content === 'string') : [];
+  conversation = history.record?.messages.slice() || [];
+  if (recent.length) {
+    // The transient tail carries live attachment and review references. Recover
+    // longer message bodies and earlier turns from the durable transcript.
+    const offset = saved.messageOffset || 0;
+    const tail = recent.map((item, index) => {
+      const full = conversation[offset + index];
+      return full?.role === item.role && full.content.startsWith(item.content) ? { ...item, content: full.content } : item;
+    });
+    conversation = [...conversation.slice(0, offset), ...tail];
+  }
+  historyPage = 0;
   agent.restore(conversation);
   promptKey = Number.isSafeInteger(saved?.promptKey) ? saved.promptKey : 0;
-  if (saved?.interrupted) conversation.push({ role: 'system', content: '任务已停止。', changes: saved.currentChanges || [] });
+  if (saved?.interrupted ?? history.record?.interrupted) conversation.push({ role: 'system', content: '任务已停止。', changes: saved?.currentChanges || [] });
   busy = false; error = ''; activity = []; phase = ''; models = ''; streaming = ''; thinking = ''; runKey = 0; currentChanges = [];
-  queue = Array.isArray(saved?.queue) ? saved.queue.map(item => typeof item === 'string' ? { value: item, context: null } : item).filter(item => typeof item?.value === 'string' && item.value.length <= 12000).slice(0, 3) : [];
+  const savedQueue = saved?.queue ?? history.record?.queue;
+  queue = Array.isArray(savedQueue) ? savedQueue.map(item => typeof item === 'string' ? { value: item, context: null } : item).filter(item => typeof item?.value === 'string' && item.value.length <= 12000).slice(0, 3) : [];
   model = String((await sdk.settings.get()).model || '');
   sdk.commands.registerCommand('open', render);
+  sdk.ui.onAction('older', async () => {
+    if (historyPage + visibleCount >= conversation.length) return;
+    historyPage += visibleCount;
+    await render();
+  });
+  sdk.ui.onAction('latest', async () => { historyPage = 0; await render(); });
   sdk.ui.onAction('send', ({ values, context }) => send(values.prompt, false, false, context));
   sdk.ui.onAction('clear-queue', async () => { queue = []; await remember(); await render(); });
   sdk.ui.onAction('continue-queue', async () => { if (!busy && queue.length) { const item = queue.shift(); await send(item.value, false, true, item.context); } });
@@ -124,5 +159,9 @@ export async function activate(context) {
     if (!busy) { await sdk.ui.notify('文档已更新，下次请求将读取最新内容'); await render(); }
   });
   await remember(); await render();
+  return { conversations: {
+    id: history.id,
+    get options() { return history.options; },
+  } };
 }
 export function deactivate() { agent?.reset(); }

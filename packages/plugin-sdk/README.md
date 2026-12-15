@@ -112,6 +112,8 @@ Webview 使用 `acquireInfiniteApi()` 获取 `postMessage`、`getState`、`setSt
 
 构建器将脚本内容嵌入包中，桌面版启动指定程序，以 stdin/stdout 上的逐行 JSON-RPC 2.0 消息通信。解释器或可执行文件需已安装。也可以在 JS 插件中调用 `process.connect(command, args)`，同时使用主页面界面与其他语言的后台能力。
 
+`process.connect('app:my-backend')` 从编辑器可执行文件所在目录启动 `my-backend`，Windows 自动加上 `.exe`。插件包构建器只打包 JavaScript，这种后台程序随桌面应用目录一起分发。
+
 宿主先发送 `activate`，参数为 `[插件上下文]`。后台可反向请求 `commands.registerCommand`、`ui.onAction`、`events.on`，参数为 `[标识]`；此后宿主向后台发送 `command`、`action` 或 `event`，首个参数为对应标识。`document.*`、`network.*`、`files.*`、`package.*`、`ui.*` 等 JSON 服务可通过相同方法名和位置参数调用；`window.activeTextEditor` 返回文档快照，`textEditor.edit` 接受一组 `{range:{start:{line,character},end:{line,character}},newText}`。
 
 stdout 只用于协议消息，日志写 stderr。需要函数、DOM 对象的接口由 JS 界面部分使用。停止或卸载插件会终止后台程序并取消待处理请求。完整示例见 [Python 工具](../../examples/plugins/python-tools/main.py)。

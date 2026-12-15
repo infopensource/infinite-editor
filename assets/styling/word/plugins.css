@@ -3,6 +3,7 @@
 .plugin-panel[hidden], .plugin-panel [hidden] { display: none !important; }
 .plugin-panel-header { height: 42px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--ie-panel-border); }
 .plugin-panel-header > strong { font-size: 12px; font-weight: 600; }
+.plugin-panel .plugin-conversation-picker { flex: 1; min-width: 0; margin: 0 6px; font-size: 12px; padding: 3px; }
 .plugin-header-actions { display: flex; align-items: center; gap: 2px; }
 .plugin-panel button, .plugin-panel input, .plugin-panel select, .plugin-panel textarea { box-sizing: border-box; font: inherit; color: inherit; border: 1px solid var(--ie-panel-border); border-radius: 5px; background: var(--ie-control-background); padding: 6px 9px; }
 .plugin-panel button { cursor: pointer; margin: 0; }

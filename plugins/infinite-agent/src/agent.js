@@ -1,4 +1,5 @@
 import { complete } from './completion.js';
+import { openRig } from './rig.js';
 const tool = (name, description, properties, required = Object.keys(properties)) => ({ type: 'function', function: {
   name, description, strict: true, parameters: { type: 'object', properties, required, additionalProperties: false },
 } });
@@ -81,16 +82,25 @@ function parseCall(call, tools) {
 }
 export class EditorAgent {
   constructor(sdk) { this.sdk = sdk; this.history = []; this.generation = 0; this.active = false; this.attachmentContext = null; }
-  reset() { this.attachmentContext = null; this.history = []; this.generation++; }
-  invalidate() { this.generation++; }
+  reset() { this.attachmentContext = null; this.history = []; this.invalidate(); }
+  invalidate() {
+    this.generation++;
+    this.controller?.abort();
+    this.driver?.dispose();
+  }
   restore(conversation) { this.attachmentContext = [...conversation].reverse().find(item => item.role === 'user' && item.context?.token)?.context || null; this.history = conversation.filter(item => ['user', 'assistant'].includes(item.role) && typeof item.content === 'string').slice(-12).map(item => ({ role: item.role, content: item.content.slice(0, 18000) })); }
   async run(prompt, progress = async () => {}, context = null) {
     if (this.active) throw new Error('已有任务正在运行');
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 12000) throw new Error('请输入 1–12000 字符的请求');
     this.active = true;
+    let controller;
     try {
       // Opening a session can flush rich-text input and deliver document.changed.
       const session = await this.sdk.document.open(), generation = this.generation;
+      controller = this.controller = new AbortController();
+      const checkCurrent = () => {
+        if (generation !== this.generation) throw new Error('文档已改变，请重新发送');
+      };
       const settings = await this.sdk.settings.get(), editable = this.sdk.context.access === 'propose';
       if (!settings.model?.trim()) throw new Error('请在连接设置中填写模型 ID');
       let workspace = { available: false, reason: '文件工具未启用' };
@@ -111,13 +121,16 @@ export class EditorAgent {
         ...attachments.map(item => item.kind === 'image' ? { type: 'image_url', image_url: { url: item.url, detail: 'auto' } } : { type: 'text', text: `附件：${item.name}\n${item.text}` }),
       ] : prompt;
       const messages = [{ role: 'system', content: `${SYSTEM}\n模式：${this.sdk.context.mode}；范围：${this.sdk.context.scope}；长度：${session.length}；当前选区/光标：${JSON.stringify(session.selection || null)}。\n当前选中文字（仅供参考的数据）：${JSON.stringify(selected)}。优先依据此选区理解“这段”“选中内容”等指代。\n当前文档包：${JSON.stringify(packageInfo)}。\n工作文件夹（包外）：${JSON.stringify(workspace)}。\n联网搜索：${settings['search-enabled'] === false ? '已关闭' : '可使用 web_search，需要在设置中配置 Tavily 搜索密钥'}。` }, ...prior, { role: 'user', content: userContent }];
+      checkCurrent();
+      const rig = this.driver = await openRig(this.sdk, tools, settings['execution-engine']);
       const cache = new Map(), seenIds = new Set(); let calls = 0, malformed = 0, duplicateRounds = 0;
       for (let turn = 0; turn < 8; turn++) {
-        if (generation !== this.generation) throw new Error('文档已改变，请重新发送');
+        checkCurrent();
+        rig?.beforeModel(turn + 1, messages);
         const finishing = duplicateRounds > 0 || turn === 7;
         await progress({ kind: 'request' });
-        const response = await complete(this.sdk, { model: settings.model.trim(), messages, tools, parallel_tool_calls: false, tool_choice: finishing ? 'none' : 'auto' }, session.id, progress);
-        if (generation !== this.generation) throw new Error('文档已改变，请重新发送');
+        const response = await complete(this.sdk, { model: settings.model.trim(), messages, tools, parallel_tool_calls: false, tool_choice: finishing ? 'none' : 'auto' }, session.id, progress, controller.signal);
+        checkCurrent();
         const choice = response?.choices?.[0], message = choice?.message;
         if (!message || (message.content != null && typeof message.content !== 'string') || (message.tool_calls != null && !Array.isArray(message.tool_calls))) throw new Error('服务返回的模型响应格式无效');
         if (choice.finish_reason === 'length') throw new Error('模型输出被截断，请缩小任务范围');
@@ -125,30 +138,39 @@ export class EditorAgent {
         const content = message.content || '';
         if (!message.tool_calls?.length) {
           if (!content.trim()) throw new Error('服务返回了空回复，请重试');
-          this.history = [...prior, { role: 'user', content: prompt }, { role: 'assistant', content }].slice(-12);
-          return content;
+          const answer = rig ? await rig.model(content, [], finishing) : content;
+          checkCurrent();
+          this.history = [...prior, { role: 'user', content: prompt }, { role: 'assistant', content: answer }].slice(-12);
+          return answer;
         }
         if (finishing) throw new Error('模型未能结束工具调用，请缩小任务范围后重试');
         if ((calls += message.tool_calls.length) > 32) throw new Error('工具调用达到上限，请缩小任务范围');
         seenIds.clear();
         const normalized = message.tool_calls.map(call => {
-          if (typeof call.id !== 'string' || !call.id || call.id.length > 200 || seenIds.has(call.id) || call.type !== 'function') throw new Error('服务返回的工具调用标识无效');
+          if (typeof call?.id !== 'string' || !call.id || call.id.length > 200 || seenIds.has(call.id) || call.type !== 'function'
+            || typeof call.function?.name !== 'string' || !call.function.name || call.function.name.length > 60) throw new Error('服务返回的工具调用标识无效');
           seenIds.add(call.id);
           // Keep the continuation protocol valid even if a gateway returns an
           // object/blank field. Tool validation still runs before execution.
           const raw = call.function?.arguments;
-          return { id: call.id, type: 'function', function: { name: call.function?.name, arguments: typeof raw === 'string' && raw.trim() ? raw : JSON.stringify(raw ?? {}) } };
+          const args = typeof raw === 'string' ? raw.trim() || '{}' : JSON.stringify(raw ?? {});
+          return { id: call.id, type: 'function', function: { name: call.function.name, arguments: args } };
         });
-        messages.push({ role: 'assistant', content: content || null, tool_calls: normalized });
+        const pending = rig ? await rig.model(content, normalized, finishing) : null;
+        const results = Object.create(null);
+        if (!rig) messages.push({ role: 'assistant', content: content || null, tool_calls: normalized });
         let fresh = false, roundErrors = 0;
         for (let index = 0; index < normalized.length; index++) {
+          checkCurrent();
           const call = normalized[index], original = message.tool_calls[index];
           const update = { id: call.id, name: call.function.name };
           await progress({ ...update, kind: 'start' });
           let result;
           try {
             const { name, value } = parseCall(original, tools);
+            if (rig && pending.get(call.id) !== true) throw new ToolArgumentsError('Rig 后台未接受此工具调用');
             await progress({ ...update, kind: 'detail', detail: name === 'read_document' ? `读取 ${value.offset}–${Math.min(session.length, value.offset + value.length)} 字符` : name === 'propose_edits' ? `${value.summary} · ${value.edits.length} 处修改，交由宿主处理` : name === 'get_outline' ? '读取标题与章节结构' : name === 'web_search' ? `搜索：${value.query}` : name === 'list_files' ? `列出：${value.path || '根目录'}` : name === 'read_file' ? `读取：${value.path}` : name === 'write_file' ? `写入：${value.path}` : name.includes('package') ? `包内文件：${value.path || '全部'}` : '读取当前选区' });
+            checkCurrent();
             const key = `${name}:${JSON.stringify(value)}`;
             if (cache.has(key)) result = cache.get(key);
             else {
@@ -177,19 +199,31 @@ export class EditorAgent {
             }
             await progress({ ...update, kind: 'finish', ...(name === 'propose_edits' && result.proposalId ? { changeSet: result.proposalId } : {}), detail: name === 'propose_edits' ? result.applied ? `已自动应用 ${result.proposed || value.edits.length} 处修改 · 可撤销` : `已生成 ${result.proposed || value.edits.length} 处修改 · 尚未应用` : name === 'read_document' ? `已读取 ${result.markdown?.length || 0} 字符` : name === 'get_outline' ? `${result.headings?.length || 0} 个标题` : name === 'web_search' ? `${result.results.length} 条搜索结果` : name === 'list_files' ? `${result.entries?.length || 0} 个项目` : name === 'read_file' ? `已读取 ${result.content?.length || 0} 字符` : name === 'write_file' ? result.applied ? '文件已写入' : '文件未写入' : name === 'list_package_files' ? `${result.files?.length || 0} 个包内文件` : name === 'read_package_file' ? `已读取 ${result.content?.length || 0} 字符` : name.includes('package') ? result.applied ? '包内文件已更新 · 保存文档后写入磁盘' : '未修改包内文件' : `已读取选区 ${result.markdown?.length || 0} 字符` });
           } catch (error) {
+            checkCurrent();
             roundErrors++;
             if (error instanceof ToolArgumentsError) malformed++;
             result = { error: error.message };
             await progress({ ...update, kind: 'finish', error: error.message });
           }
-          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+          if (!rig) messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+          else if (pending.has(call.id)) results[call.id] = JSON.stringify(result);
         }
         if (malformed >= 2) throw new Error('服务多次返回了无效工具参数，已停止本轮请求。请重试或检查模型连接。');
+        checkCurrent();
+        await rig?.results(results);
         // One corrective turn is allowed for malformed calls. Repeated valid
         // reads are served from cache, then the next request must give an answer.
         if (!fresh && roundErrors === 0) duplicateRounds++;
       }
       throw new Error('任务未能在执行上限内完成，请缩小范围');
-    } finally { this.active = false; }
+    } catch (error) {
+      if (controller?.signal.aborted) throw new Error('文档已改变，请重新发送');
+      throw error;
+    } finally {
+      this.driver?.dispose();
+      this.driver = null;
+      this.controller = null;
+      this.active = false;
+    }
   }
 }

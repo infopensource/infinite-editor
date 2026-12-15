@@ -90,7 +90,7 @@ export interface PluginSDK {
     write(path: string, content: string, expected?: string | null): Promise<{ applied: boolean; cancelled?: boolean; path?: string; version?: string }>;
   };
   readonly network: {
-    stream(connection: string, path: string, body: JSONValue, session: string | null, onEvent: (event: JSONValue) => void | Promise<void>): Promise<void>;
+    stream(connection: string, path: string, body: JSONValue, session: string | null, onEvent: (event: JSONValue) => void | Promise<void>, signal?: AbortSignal): Promise<void>;
     request<T = JSONValue>(connection: string, path: string, method?: 'GET' | 'POST', body?: JSONValue, session?: string | null): Promise<T>;
   };
   /** Host-issued token from the user's explicit send. Staged files cannot be read. */
