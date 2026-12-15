@@ -1,4 +1,3 @@
-use super::super::chrome::RibbonTab;
 use super::backstage::{ExportTarget, SaveAsTarget};
 use crate::document::{ProjectDocument, ResourceBundle};
 #[cfg(feature = "desktop")]
@@ -186,6 +185,7 @@ fn apply_saved_format(mut document: Signal<ProjectDocument>, location: &Document
 
 #[cfg(feature = "desktop")]
 async fn save_document_as_dialog(
+    tabs: Signal<super::tabs::DocumentTabs>,
     mut document: ProjectDocument,
     resources: ResourceBundle,
     source_location: Option<DocumentLocation>,
@@ -220,6 +220,9 @@ async fn save_document_as_dialog(
         SaveAsTarget::MarkdownProject => "md",
     });
 
+    if tabs.peek().parked_at(&path).is_some() {
+        return Err("此文件已在另一个标签页中打开，请选择其他位置".into());
+    }
     let location = if storage::is_package_path(&path) {
         let loose_source = source_location
             .as_ref()
@@ -302,134 +305,11 @@ async fn export_dialog(target: ExportTarget, file_name: &str) -> Result<Option<P
     Ok(Some(path))
 }
 
-#[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-pub(crate) struct OpenDocumentState {
-    pub(crate) active_tab: Signal<RibbonTab>,
-    pub(crate) document: Signal<ProjectDocument>,
-    pub(crate) saved_document: Signal<ProjectDocument>,
-    pub(crate) resources: Signal<ResourceBundle>,
-    pub(crate) document_revision: Signal<u64>,
-    pub(crate) editor_revision: Signal<u64>,
-    pub(crate) current_location: Signal<Option<DocumentLocation>>,
-    pub(crate) status_hint: Signal<String>,
-    pub(crate) open_dialog_visible: Signal<bool>,
-    pub(crate) open_pending: Signal<bool>,
-    pub(crate) open_generation: Signal<u64>,
-    pub(crate) warning_alert: Signal<Option<String>>,
-}
-
-pub(crate) fn handle_open_document_from_path(path_input: String, mut state: OpenDocumentState) {
-    #[cfg(feature = "desktop")]
-    {
-        let trimmed = path_input.trim();
-        if trimmed.is_empty() {
-            state.status_hint.set("请先输入文件路径".to_string());
-            return;
-        }
-
-        let path = PathBuf::from(trimmed);
-        if (state.open_pending)() {
-            return;
-        }
-        state.open_pending.set(true);
-        state.status_hint.set("正在读取文档…".to_string());
-        state
-            .open_generation
-            .with_mut(|value| *value = value.wrapping_add(1));
-        let generation = (state.open_generation)();
-        let document_revision = (state.document_revision)();
-        let editor_revision = (state.editor_revision)();
-        let initial_document = state.document.peek().clone();
-        spawn(async move {
-            let load_path = path.clone();
-            let loaded =
-                super::super::platform::background::run(move || storage::open_document(&load_path))
-                    .await
-                    .and_then(|result| result);
-            if (state.open_generation)() != generation {
-                return;
-            }
-            state.open_pending.set(false);
-            if (state.document_revision)() != document_revision
-                || (state.editor_revision)() != editor_revision
-                || *state.document.peek() != initial_document
-            {
-                state
-                    .status_hint
-                    .set("文档在读取期间发生更改，请重新打开文件".into());
-                return;
-            }
-            match loaded {
-                Ok(loaded) => {
-                    let mut warnings = loaded.warnings.clone();
-                    if warnings
-                        .iter()
-                        .any(|warning| warning == storage::STALE_LAYOUT_WARNING)
-                    {
-                        state
-                            .warning_alert
-                            .set(Some(storage::STALE_LAYOUT_WARNING.to_string()));
-                        warnings.retain(|warning| warning != storage::STALE_LAYOUT_WARNING);
-                    }
-                    state.saved_document.set(loaded.document.clone());
-                    state.document.set(loaded.document);
-                    state.resources.set(loaded.resources);
-                    state
-                        .document_revision
-                        .with_mut(|revision| *revision = revision.wrapping_add(1));
-                    state.editor_revision.set(0);
-                    state.current_location.set(Some(loaded.location));
-                    let warning_suffix = if warnings.is_empty() {
-                        String::new()
-                    } else {
-                        format!("；{}", warnings.join("；"))
-                    };
-                    state.status_hint.set(format!(
-                        "已打开 {}{}",
-                        file_name_or(&path, "文档"),
-                        warning_suffix,
-                    ));
-                    state.open_dialog_visible.set(false);
-                    state.active_tab.set(RibbonTab::Home);
-                }
-                Err(err) => state.status_hint.set(err),
-            }
-        });
-    }
-
-    #[cfg(not(feature = "desktop"))]
-    {
-        let _ = path_input;
-        let _ = state;
-        state
-            .status_hint
-            .set("当前平台暂不支持系统文件对话框".to_string());
-    }
-}
-
-pub(crate) fn handle_save_document(
-    document: Signal<ProjectDocument>,
-    resources: Signal<ResourceBundle>,
-    current_location: Signal<Option<DocumentLocation>>,
-    status_hint: Signal<String>,
-    saved_document: Signal<ProjectDocument>,
-) {
-    spawn(async move {
-        save_document_now(
-            document,
-            resources,
-            current_location,
-            status_hint,
-            saved_document,
-        )
-        .await;
-    });
-}
-
 // A caller replacing or closing a document must wait for a successful save, including
 // the file picker. Cancellation or failure leaves the current document intact.
 pub(crate) async fn save_document_now(
+    tabs: Signal<super::tabs::DocumentTabs>,
+    revision: u64,
     document: Signal<ProjectDocument>,
     resources: Signal<ResourceBundle>,
     current_location: Signal<Option<DocumentLocation>>,
@@ -437,10 +317,15 @@ pub(crate) async fn save_document_now(
     saved_document: Signal<ProjectDocument>,
 ) -> bool {
     status_hint.set("正在保存…".into());
-    if !sync_document_from_editor(document, status_hint).await {
+    if !sync_document_from_editor(revision, document, status_hint).await {
+        return false;
+    }
+    if let Err(error) = super::member_tabs::apply_edits(tabs, document, resources) {
+        status_hint.set(error);
         return false;
     }
     save_current_document(
+        tabs,
         document,
         resources,
         current_location,
@@ -451,34 +336,40 @@ pub(crate) async fn save_document_now(
 }
 
 // Flush pending rich-text edits before trusting the Rust dirty state.
+// The File tab unmounts the surface. Its controller can still hold a newer
+// edit, or belong to a previous document if the new one hasn't mounted yet.
+pub(crate) async fn editor_markdown(revision: u64) -> Result<Option<String>, String> {
+    let script = format!(
+        r#"
+        const expected = {revision};
+        const editor = window.InfiniteMarkdownEditor;
+        if (document.getElementById('infinite-prosemirror-host')) {{
+            const result = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host');
+            if (!result?.ok || result.deferred) throw new Error("请完成当前输入后再继续操作");
+        }} else if (document.getElementById('markdown-editor-host')) {{
+            const result = editor?.prepareModeSwitch('markdown-editor-host');
+            if (!result?.ok || result.deferred) throw new Error("请完成当前输入后再继续操作");
+        }}
+        const snapshot = editor?.getSnapshot();
+        if (snapshot && snapshot.documentRevision === expected) return snapshot.markdown;
+        if (document.querySelector('.editor-surface')) throw new Error("编辑器尚未准备好，请稍后重试");
+        return null;
+    "#
+    );
+    super::super::platform::javascript::eval_reply(&script).await
+}
+
 pub(crate) async fn sync_document_from_editor(
+    revision: u64,
     mut document: Signal<ProjectDocument>,
     mut status_hint: Signal<String>,
 ) -> bool {
-    let result = super::super::platform::javascript::eval_reply::<Option<String>>(r#"
-            if (document.getElementById('infinite-prosemirror-host')) {
-                const prepared = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host');
-                if (!prepared?.ok || prepared.deferred) return null;
+    match editor_markdown(revision).await {
+        Ok(markdown) => {
+            if let Some(markdown) = markdown {
+                document.write().markdown = markdown;
             }
-            return window.InfiniteMarkdownEditor?.getValue() ?? null;
-        "#).await;
-    match result {
-        Ok(Some(markdown)) => {
-            document.write().markdown = markdown;
             true
-        }
-        Ok(None) => {
-            // The File tab unmounts the editor; the Rust document is authoritative there.
-            let mounted = super::super::platform::javascript::eval_reply::<bool>(
-                "return !!document.querySelector('.editor-surface');",
-            )
-            .await;
-            if matches!(mounted, Ok(false)) {
-                true
-            } else {
-                status_hint.set("请完成当前输入后再继续操作".into());
-                false
-            }
         }
         Err(error) => {
             status_hint.set(format!("同步文档失败：{error}"));
@@ -488,6 +379,7 @@ pub(crate) async fn sync_document_from_editor(
 }
 
 async fn save_current_document(
+    #[allow(unused_variables)] tabs: Signal<super::tabs::DocumentTabs>,
     document: Signal<ProjectDocument>,
     resources: Signal<ResourceBundle>,
     current_location: Signal<Option<DocumentLocation>>,
@@ -516,6 +408,7 @@ async fn save_current_document(
             let current_resources = resources.read().clone();
             status_hint.set("请选择保存位置".to_string());
             match save_document_as_dialog(
+                tabs,
                 current_document.clone(),
                 current_resources,
                 source_location,
@@ -553,7 +446,9 @@ async fn save_current_document(
     }
 }
 
-pub(crate) fn handle_save_as_document(
+pub(crate) async fn handle_save_as_document(
+    #[allow(unused_variables)] tabs: Signal<super::tabs::DocumentTabs>,
+    revision: u64,
     document: Signal<ProjectDocument>,
     resources: Signal<ResourceBundle>,
     current_location: Signal<Option<DocumentLocation>>,
@@ -561,6 +456,13 @@ pub(crate) fn handle_save_as_document(
     target: Option<SaveAsTarget>,
     #[allow(unused_mut, unused_variables)] mut saved_document: Signal<ProjectDocument>,
 ) {
+    if !sync_document_from_editor(revision, document, status_hint).await {
+        return;
+    }
+    if let Err(error) = super::member_tabs::apply_edits(tabs, document, resources) {
+        status_hint.set(error);
+        return;
+    }
     #[cfg(feature = "desktop")]
     {
         let mut current_location = current_location;
@@ -568,8 +470,9 @@ pub(crate) fn handle_save_as_document(
         let current_document = document();
         let current_resources = resources.read().clone();
         status_hint.set("请选择另存位置".to_string());
-        spawn(async move {
+        {
             match save_document_as_dialog(
+                tabs,
                 current_document.clone(),
                 current_resources,
                 source_location,
@@ -578,6 +481,11 @@ pub(crate) fn handle_save_as_document(
             .await
             {
                 Ok(Some((location, saved_snapshot))) => {
+                    if matches!(location, DocumentLocation::Loose { .. }) {
+                        let owner = tabs.peek().active;
+                        let mut tabs = tabs;
+                        tabs.write().members.remove_owner(owner);
+                    }
                     apply_saved_format(document, &location);
                     saved_document.set(saved_snapshot);
                     let name = file_name_or(location.path(), "文档");
@@ -587,7 +495,7 @@ pub(crate) fn handle_save_as_document(
                 Ok(None) => status_hint.set("已取消另存为".to_string()),
                 Err(err) => status_hint.set(err),
             }
-        });
+        }
     }
 
     #[cfg(not(feature = "desktop"))]
@@ -601,6 +509,7 @@ pub(crate) fn handle_save_as_document(
 }
 
 pub(crate) fn handle_export_document(
+    #[allow(unused_variables)] revision: u64,
     target: ExportTarget,
     file_name: String,
     document: Signal<ProjectDocument>,
@@ -615,10 +524,14 @@ pub(crate) fn handle_export_document(
             return;
         }
         export_pending.set(true);
-        let current_document = document.read().export_snapshot(global_note_kind);
-        let current_resources = resources.read().clone();
-        status_hint.set("请选择导出位置".to_string());
         spawn(async move {
+            if !sync_document_from_editor(revision, document, status_hint).await {
+                export_pending.set(false);
+                return;
+            }
+            let current_document = document.read().export_snapshot(global_note_kind);
+            let current_resources = resources.read().clone();
+            status_hint.set("请选择导出位置".to_string());
             match export_dialog(target, &file_name).await {
                 Ok(Some(path)) => {
                     status_hint.set(format!("正在生成 {}…", target.label()));
@@ -758,8 +671,9 @@ mod tests {
             });
             let status = use_signal(String::new);
             document.write().markdown = "保存后的正文".into();
+            let tabs = use_signal(super::super::tabs::DocumentTabs::default);
             let mut save = std::pin::pin!(save_current_document(
-                document, resources, location, status, saved
+                tabs, document, resources, location, status, saved
             ));
             assert!(matches!(
                 save.as_mut().poll(&mut Context::from_waker(Waker::noop())),

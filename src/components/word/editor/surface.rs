@@ -24,50 +24,33 @@ const MARKDOWN_PREVIEW_PANE_ID: &str = "markdown-preview-pane";
 const MARKDOWN_WORKSPACE_ID: &str = "markdown-workspace";
 const MARKDOWN_SPLITTER_ID: &str = "markdown-splitter";
 
-fn mount_markdown_splitter() {
-    spawn(async move {
-        let script = format!(
-            r#"
-                const workspace = document.getElementById('{MARKDOWN_WORKSPACE_ID}');
-                const splitter = document.getElementById('{MARKDOWN_SPLITTER_ID}');
-                if (!workspace || !splitter || splitter.dataset.ready === 'true') return;
-                splitter.dataset.ready = 'true';
-
-                const setRatio = (ratio) => {{
-                    const next = Math.max(15, Math.min(85, ratio));
-                    workspace.style.setProperty('--markdown-editor-ratio', `${{next}}%`);
-                    splitter.setAttribute('aria-valuenow', String(Math.round(next)));
-                }};
-                const ratioFromPointer = (event) => {{
-                    const bounds = workspace.getBoundingClientRect();
-                    const splitterCenter = splitter.getBoundingClientRect().width / 2;
-                    setRatio(((event.clientX - bounds.left - splitterCenter) / bounds.width) * 100);
-                }};
-
-                splitter.addEventListener('pointerdown', (event) => {{
-                    event.preventDefault();
-                    splitter.setPointerCapture(event.pointerId);
-                    splitter.classList.add('dragging');
-                    document.body.classList.add('markdown-split-resizing');
-                    ratioFromPointer(event);
-                }});
-                splitter.addEventListener('pointermove', (event) => {{
-                    if (splitter.hasPointerCapture(event.pointerId)) ratioFromPointer(event);
-                }});
-                const stopDragging = (event) => {{
-                    if (splitter.hasPointerCapture(event.pointerId)) {{
-                        splitter.releasePointerCapture(event.pointerId);
-                    }}
-                    splitter.classList.remove('dragging');
-                    document.body.classList.remove('markdown-split-resizing');
-                }};
-                splitter.addEventListener('pointerup', stopDragging);
-                splitter.addEventListener('pointercancel', stopDragging);
-                splitter.addEventListener('dblclick', () => setRatio(50));
-            "#
-        );
-        let _ = document::eval(&script).await;
-    });
+#[component]
+fn MarkdownWorkspace(preview: bool, mut split_ratio: Signal<u8>, children: Element) -> Element {
+    let ratio = split_ratio();
+    let remaining = 100 - ratio;
+    rsx! {
+        div {
+            id: MARKDOWN_WORKSPACE_ID,
+            class: if preview { "markdown-workspace with-preview" } else { "markdown-workspace immersive" },
+            style: if preview { "grid-template-columns:minmax(0,{ratio}fr) 9px minmax(0,{remaining}fr)" },
+            {children}
+            if preview {
+                input {
+                    id: MARKDOWN_SPLITTER_ID, class: "markdown-split-line",
+                    r#type: "range", min: "15", max: "85", step: "1", value: "{ratio}",
+                    aria_label: "调整源码与预览宽度",
+                    aria_valuetext: "源码 {ratio}%，预览 {remaining}%",
+                    title: "拖动或按方向键调整宽度，双击均分",
+                    oninput: move |event| {
+                        if let Ok(next) = event.value().parse::<u8>() {
+                            split_ratio.set(next.clamp(15, 85));
+                        }
+                    },
+                    ondoubleclick: move |_| split_ratio.set(50),
+                }
+            }
+        }
+    }
 }
 
 fn render_markdown_preview(resources: &ResourceBundle, document_revision: u64, edit_revision: u64) {
@@ -170,6 +153,7 @@ fn mount_markdown_editor(
 
 #[component]
 pub fn EditorSurface(
+    split_ratio: Signal<u8>,
     editor_mode: EditorMode,
     markdown_preview_open: bool,
     document: ReadSignal<ProjectDocument>,
@@ -209,7 +193,7 @@ pub fn EditorSurface(
                 return (String::new(), 0, 0);
             };
             let html = if source.trim().is_empty() {
-                r#"<p class="markdown-preview-placeholder">预览区</p>"#.to_string()
+                String::new()
             } else {
                 super::super::platform::background::run(move || {
                     render_html_with_page_breaks(&source)
@@ -242,12 +226,17 @@ pub fn EditorSurface(
     }));
 
     if editor_mode == EditorMode::MarkdownSource {
-        let markdown_layout_class = if markdown_preview_open {
-            "markdown-workspace with-preview"
+        let (preview_class, preview_style, paper_language) = if markdown_preview_open {
+            let document = document.read();
+            let layout = &document.layout;
+            (
+                format!("markdown-preview-pane {}", layout.paper_theme_class()),
+                layout.paper_typography_css(),
+                layout.paper_language(),
+            )
         } else {
-            "markdown-workspace immersive"
+            (String::new(), String::new(), "zh-CN")
         };
-
         return rsx! {
             LoadingDialog {
                 active: source_loading,
@@ -276,9 +265,7 @@ pub fn EditorSurface(
                 oninput: move |evt| on_selection_status_change.call(evt.value()),
             }
             main { class: "editor-surface markdown-mode",
-                div {
-                    id: MARKDOWN_WORKSPACE_ID,
-                    class: markdown_layout_class,
+                MarkdownWorkspace { preview: markdown_preview_open, split_ratio,
                     section { class: "markdown-editor-pane",
                         div { class: "markdown-editor-stack",
                             div {
@@ -307,21 +294,11 @@ pub fn EditorSurface(
                         }
                     }
                     if markdown_preview_open {
-                        div {
-                            id: MARKDOWN_SPLITTER_ID,
-                            class: "markdown-split-line",
-                            role: "separator",
-                            aria_orientation: "vertical",
-                            aria_label: "调整 Markdown 编辑区与预览区宽度",
-                            aria_valuemin: 15,
-                            aria_valuemax: 85,
-                            aria_valuenow: 50,
-                            title: "拖动调整双栏比例，双击恢复均分",
-                            onmounted: move |_| mount_markdown_splitter(),
-                        }
                         section {
                             id: MARKDOWN_PREVIEW_PANE_ID,
-                            class: "markdown-preview-pane",
+                            class: preview_class,
+                            style: preview_style,
+                            lang: paper_language,
                             if preview_html.read().is_none() {
                                 div { class: "editor-preview-status", role: "status", "正在生成预览…" }
                             }
@@ -329,7 +306,8 @@ pub fn EditorSurface(
                                 id: MARKDOWN_PREVIEW_ID,
                                 class: "markdown-rendered-html",
                             }
-                            div {
+                            // Keep resource paths inert until the renderer resolves them.
+                            template {
                                 id: MARKDOWN_PREVIEW_STAGING_ID,
                                 class: "markdown-rendered-html markdown-preview-staging",
                                 aria_hidden: "true",
@@ -364,7 +342,7 @@ pub fn EditorSurface(
 
             (style, false, Some(width_mm), left_mm, right_mm)
         } else {
-            let style = "--page-width: min(1120px, 94vw); --page-height: auto; --page-padding-left: 88px; --page-padding-right: 88px; --page-padding-top: 72px; --page-padding-bottom: 72px;".to_string();
+            let style = "--page-width: 100%; --page-height: auto; --page-padding-left: 18px; --page-padding-right: 18px; --page-padding-top: 12px; --page-padding-bottom: 12px;".to_string();
             (
                 style,
                 true,
@@ -402,7 +380,7 @@ pub fn EditorSurface(
             class: "markdown-editor-bridge",
             oninput: move |evt| on_selection_status_change.call(evt.value()),
         }
-        main { class: "editor-surface",
+        main { class: if seamless { "editor-surface seamless-mode" } else { "editor-surface" },
             if show_ruler && ruler_width_mm.is_some() {
                 div { class: "page-ruler-sticky",
                     div { class: "page-ruler", style: page_style.clone(),

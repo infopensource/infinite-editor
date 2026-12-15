@@ -1,11 +1,12 @@
 import { pageMetrics, pageGeometry, readPageFurniture, renderPageFurniture } from "../../page_furniture.js";
+import { columnLayout } from "./columns.js";
 import { MeasurementWorkspace } from "../measurement_snapshot.js";
 import { workBudget, checkCancelled, yieldToInput, cancellable } from "../work_scheduler.js";
 import { mathRenderingSettled } from "../math_render_queue.js";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { DocumentScheduler } from "../../document_scheduler.js";
 import { Decoration, DecorationSet } from "prosemirror-view";
-import { defaultNoteKind, noteKind, planNotePages } from "../../notes.js";
+import { defaultNoteKind, FOOTNOTE_GAP, noteKind, planNotePages } from "../../notes.js";
 import { tableRowGroups } from "../../table_layout.js";
 
 export const paginationKey = new PluginKey("infinite-pagination");
@@ -64,7 +65,10 @@ function pageGap(boundary) {
   gap.dataset.position = String(boundary.position);
   if (boundary.secondary) gap.dataset.secondary = "true";
   gap.dataset.paginationKind = boundary.kind;
-  if (boundary.noteReserve) gap.dataset.noteReserve = "true";
+  if (boundary.noteReserve) {
+    gap.dataset.noteReserve = "true";
+    gap.dataset.pageIndex = String(boundary.pageIndex);
+  }
   if (Number.isFinite(boundary.height)) gap.style.height = `${boundary.height}px`;
   if (boundary.placement === "row") {
     gap.classList.add("infinite-pm-table-gap");
@@ -284,6 +288,9 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
   const checkpoint = workBudget(signal, 6, 128, elapsed => { metrics.maxMeasureSliceMs = Math.max(metrics.maxMeasureSliceMs, elapsed); });
   const blocks = [];
   try {
+    if (surface.classList.contains("paper-theme-newspaper") && getComputedStyle(view.dom).columnCount === "2") {
+      return await columnLayout(view, contentHeight, paddingTop + paddingBottom + PAGE_GAP_PX, checkpoint);
+    }
     const defaultKind = defaultNoteKind(liveView.dom);
     const definitions = new Map();
     const referenced = new Set();
@@ -392,6 +399,10 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
         bottom: bounds.bottom - viewTop,
         forcePageBreakAfter: node.type.name === "page_break",
       };
+      if (!measuringNote && node.type.name === "author" && bounds.height <= contentHeight / 2) {
+        blocks.push(block);
+        return;
+      }
       if (node.isTextblock && node.content.size > 0) {
         const textStyle = getComputedStyle(dom);
         const key = [bounds.width, textStyle.font, textStyle.lineHeight,
@@ -470,7 +481,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
       });
       if (!note.units.length) note.units = [{ position: note.position + 1, height: bottom - top }];
     }
-    const pages = planNotePages(blocks, definitions, contentHeight);
+    const pages = planNotePages(blocks, definitions, contentHeight, { gap: FOOTNOTE_GAP });
     const boundaries = [];
     const notes = new Map();
     for (let index = 0; index < pages.length; index++) {
@@ -499,7 +510,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
         ...(!manual && next?.resolvePeers ? { peers: next.resolvePeers(height) } : {}),
       });
     }
-    return { boundaries, notes: [...notes.values()].map(({ end, ...note }) => note), tailHeight: Math.max(0, contentHeight - pages.at(-1).bodyHeight) };
+    return { boundaries, notePageStride: contentHeight + chrome, notes: [...notes.values()].map(({ end, ...note }) => note), tailHeight: Math.max(0, contentHeight - pages.at(-1).bodyHeight) };
   } finally {
     checkpoint.finish();
     view.destroy();
@@ -581,6 +592,34 @@ function paintPageGaps(view, layer) {
   return pageTops;
 }
 
+// Inserting a widget inside a text line or a table can shift the widget's
+// edge relative to the measured line break. Anchor each committed spacer to
+// the same physical page grid as the footnote placements before painting.
+function reconcileNotePageGaps(view, stride) {
+  if (!stride) return;
+  const bounds = view.dom.getBoundingClientRect();
+  const scale = bounds.width / parseFloat(getComputedStyle(view.dom).width) || 1;
+  const gaps = [...view.dom.querySelectorAll('.infinite-pm-page-gap[data-note-reserve]')];
+  const corrections = new Map();
+  let accumulated = 0;
+  for (const gap of gaps) {
+    if (gap.dataset.secondary) continue;
+    const index = Number(gap.dataset.pageIndex);
+    const height = parseFloat(gap.style.height);
+    const bottom = (gap.getBoundingClientRect().bottom - bounds.top) / scale;
+    const correction = Math.max(-height, (index + 1) * stride - bottom - accumulated);
+    if (!Number.isFinite(correction)) continue;
+    accumulated += correction;
+    corrections.set(index, correction);
+  }
+  for (const gap of gaps) {
+    const correction = corrections.get(Number(gap.dataset.pageIndex));
+    if (!correction || Math.abs(correction) < 0.25) continue;
+    gap.style.height = Math.max(0, parseFloat(gap.style.height) + correction) + 'px';
+    if (gap.tagName === 'TR') gap.firstElementChild.firstElementChild.style.height = gap.style.height;
+  }
+}
+
 function setFinalPageTail(view, tailHeight) {
   const value = tailHeight > 0 ? `${tailHeight}px` : "";
   if (view.dom.style.paddingBottom !== value) view.dom.style.paddingBottom = value;
@@ -590,8 +629,9 @@ function layoutSignature(view, page) {
   if (!page) return "seamless";
   const style = getComputedStyle(page);
   const textStyle = getComputedStyle(view.dom);
+  const surface = page.closest(".infinite-pm-surface");
   return [
-    page.closest(".infinite-pm-surface")?.className,
+    surface?.className, surface?.getAttribute("style"), surface?.lang,
     style.width, view.dom.clientWidth,
     ...["--page-height", "--page-padding-top", "--page-padding-bottom",
       "--page-padding-left", "--page-padding-right"].map(name => style.getPropertyValue(name)),
@@ -775,7 +815,9 @@ export function paginationPlugin(options = {}) {
             lastSignature = signature;
             const commitStart = performance.now();
             setFinalPageTail(view, layout.tailHeight);
-            setPaginationBoundaries(view, layout.boundaries, layout.notes);
+            if (setPaginationBoundaries(view, layout.boundaries, layout.notes)) {
+              reconcileNotePageGaps(view, layout.notePageStride);
+            }
             reportPageStatus();
             metrics.maxCommitMs = Math.max(metrics.maxCommitMs, performance.now() - commitStart);
             metrics.committed++;
@@ -824,7 +866,7 @@ export function paginationPlugin(options = {}) {
         : new MutationObserver(schedule);
       if (page) attributes.observe(page, { attributes: true, attributeFilter: ["class", "style"] });
       const surface = page?.closest(".infinite-pm-surface");
-      if (surface) attributes.observe(surface, { attributes: true, attributeFilter: ["class", "style"] });
+      if (surface) attributes.observe(surface, { attributes: true, attributeFilter: ["class", "style", "lang"] });
       window.addEventListener("resize", schedule, { passive: true });
       window.addEventListener('infinite-editor-zoom', schedulePaint);
       window.addEventListener('infinite-page-furniture-change', schedulePaint);

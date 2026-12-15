@@ -38,9 +38,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await toSource(); await click('.cm-content'); await key('a', 'KeyA', 2, 65); await send('Input.insertText', { text: fixture });
   await until(`window.InfiniteMarkdownEditor.getValue().includes('分析局限')`, 'Source fixture not committed'); await toRich();
   await click(`${rich} > p:first-child`);
-  await switchTab('表格');
-  await until(`document.querySelector(${JSON.stringify(ribbon('row-after'))})?.disabled`, 'Table editing controls should be disabled outside a table');
-  assert.equal(await evaluate(`document.querySelector('[data-table-picker]').disabled`), false);
+  await until(`![...document.querySelectorAll('.tabs-row button')].some(b => b.textContent === '表格')`, 'Table tab still visible outside a table');
   await until(`!document.querySelector('.infinite-table-tools:not([hidden])')`, 'Idle table chrome is visible');
   const idle = await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(table)}).getBoundingClientRect();return {w:r.width,h:r.height};})()`);
   await click(cell(1, 0));
@@ -52,6 +50,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   checks.push('production editor: idle chrome hidden; active chrome shown; body size unchanged; no cell grips');
 
   await click(cell(1, 0)); await click(cell(2, 1), 8);
+  await switchTab('表格');
   await until(`!document.querySelector(${JSON.stringify(ribbon('merge'))}).disabled`, 'Merge should be enabled for a rectangular selection');
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(rich + ' .infinite-table-selected-cell')}).length`), 4);
   assert.equal(await evaluate(`(() => {
@@ -73,13 +72,14 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await until(`/^\\+-/m.test(window.InfiniteMarkdownEditor.getValue())`, 'Merge was not committed as grid Markdown');
   const merged = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
   await toSource(); assert.equal(await evaluate(`document.querySelectorAll('.infinite-table-tools').length`), 0);
-  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`));
+  assert.ok(await evaluate(`!document.querySelector('.table-ribbon')`));
   await until(`!!document.querySelector('#markdown-math-preview td[rowspan="2"][colspan="2"]')`, 'Source preview did not render the merged cell');
   await toRich(); await until(`document.querySelector(${JSON.stringify(cell(1, 0))})?.rowSpan===2`, 'Rust AST round trip lost merged cells');
   assert.equal(await evaluate(`window.InfiniteMarkdownEditor.getValue()`), merged);
   checks.push('Shift/Ctrl real cell selection; merge retains bold; Markdown and Rust mode round trip preserve spans');
 
   await click(cell(1, 0));
+  await switchTab('表格');
   await until(`!document.querySelector(${JSON.stringify(ribbon('split'))}).disabled`, 'Split should be enabled for a merged cell');
   await click(ribbon('split'));
   await click(cell(1, 2));
@@ -138,6 +138,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   })()`, 'A document text selection starting outside the table should still cover it');
   checks.push('mouse and keyboard text selection stop at the cell edge; cell multi-selection and document ranges stay distinct');
   await click(cell(1, 0)); await click(cell(3, 2), 2);
+  await switchTab('表格');
   await click(ribbon('align:center'));
   await until(`getComputedStyle(document.querySelector(${JSON.stringify(cell(1, 0))})).textAlign==='center'`, 'Cell alignment failed');
   assert.equal(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(cell(3, 2))})).textAlign`), 'center');
@@ -188,6 +189,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await click(dialog + ' [value="cancel"]');
   await until(`!document.querySelector('${dialog}')`, 'Cancel did not close the dimensions dialog');
   assert.equal(await evaluate('window.InfiniteMarkdownEditor.getValue()'), previousDimensions);
+  await switchTab('表格');
   await click(ribbon('layout'));
   await until(`!!document.querySelector('${dialog}')`, 'Table dimensions dialog did not reopen');
   const layoutImage = await send('Page.captureScreenshot', { format: 'png' });
@@ -231,22 +233,20 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await until(`document.querySelector(${JSON.stringify(table)}).rows.length===5`, 'Row insertion failed');
   await key('z', 'KeyZ', 2, 90); await until(`document.querySelector(${JSON.stringify(table)}).rows.length===4`, 'Row insertion undo failed');
   await click(cell(1, 0));
+  await switchTab('表格');
   await click(ribbon('row-after'));
   await until(`document.querySelector(${JSON.stringify(table)}).rows.length===5`, 'Table ribbon insertion failed');
   await click(ribbon('delete-menu'));
   await until(`document.querySelector(${JSON.stringify(ribbon('delete-menu'))}).getAttribute('aria-expanded') === 'true'`, 'Delete menu did not open');
   await click('.infinite-table-menu[data-kind="delete"] [data-table-command="delete-rows"]');
   await until(`document.querySelector(${JSON.stringify(table)}).rows.length===4`, 'Table ribbon did not delete the inserted row');
-  await click('[data-table-picker]');
-  await until(`!!document.querySelector('.infinite-table-picker')`, 'Table tab did not open the grid');
-  await key('Escape', 'Escape', 0, 27);
   await evaluate(`[...document.querySelectorAll('.tabs-row button')].find(b=>b.textContent==='插入').click()`);
   await click('[data-table-picker]'); await until(`!!document.querySelector('.infinite-table-picker')`, 'Production table picker missing');
   await key('ArrowRight', 'ArrowRight', 0, 39); await key('Enter', 'Enter', 0, 13);
   await until(`document.querySelectorAll(${JSON.stringify(table)}).length===2`, 'Grid picker did not insert in real editor');
   await key('z', 'KeyZ', 2, 90); await until(`document.querySelectorAll(${JSON.stringify(table)}).length===1`, 'Table insertion undo failed');
   await click(`${rich} > p:last-child`); await until(`!document.querySelector('.infinite-table-tools:not([hidden])')`, 'Idle chrome visible after actions');
-  checks.push('row insertion and deletion through the Table tab; both insertion entry points; chrome hidden when editing ends');
+  checks.push('row insertion and deletion through the Table tab; insertion through Insert; chrome hidden when editing ends');
   const screenshot = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(output, 'table-editor-idle.png'), Buffer.from(screenshot.data, 'base64'));
   await click(cell(1, 0)); await until(`!!document.querySelector('.infinite-table-tools:not([hidden]) [data-table-select]')`, 'Active chrome not restored');
   await switchTab('表格');
@@ -271,8 +271,8 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   const marker = 'data-table-page-break-before';
   const markedRow = `${table} tr[${marker}="true"]`;
   const pageGap = `${table} tr.infinite-pm-table-gap[data-pagination-kind="explicit"]`;
-  await switchTab('表格');
   await click(cell(0, 0));
+  await switchTab('表格');
   await until(`document.querySelector(${JSON.stringify(rowBreak)}).disabled`, 'First row should not allow an internal break');
   await click(cell(2, 2));
   await click(rowBreak);
@@ -284,6 +284,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
   await toRich();
   await until(`!!document.querySelector(${JSON.stringify(pageGap)})`, 'The requested break disappeared after reloading the rich projection');
   await click(markedRow + ' > td:last-child');
+  await switchTab('表格');
   await click(rowBreak);
   await until(`!document.querySelector(${JSON.stringify(pageGap)}) && !window.InfiniteMarkdownEditor.getValue().includes('"pageBreaks"')`, 'Removing the break did not restore automatic pagination');
   checks.push('manual row break from the Table tab; source round trip; toggle restores automatic pagination');
@@ -347,6 +348,7 @@ export async function testTableEditor({ send, evaluate, until, output }) {
     }
     if (source.startsWith('|')) {
       await click(cell(1, 0));
+      await switchTab('表格');
       await click(rowBreak);
       await until(`window.InfiniteMarkdownEditor.getValue().includes('row-page-break=1')`, 'The pipe table did not retain the pagination marker');
       assert.match(await evaluate('window.InfiniteMarkdownEditor.getValue()'), /^\| /);

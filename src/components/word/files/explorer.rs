@@ -27,7 +27,7 @@ impl SidebarPanel {
 /// Owned by the workspace so switching to the File tab preserves navigation.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ExplorerState {
-    panel: Signal<Option<SidebarPanel>>,
+    pub(crate) panel: Signal<Option<SidebarPanel>>,
     pub(crate) root: Signal<Option<PathBuf>>,
     expanded: Signal<BTreeSet<PathBuf>>,
     pub(crate) refresh: Signal<u64>,
@@ -39,7 +39,7 @@ pub(crate) struct ExplorerState {
 
 pub(crate) fn use_explorer() -> ExplorerState {
     ExplorerState {
-        panel: use_signal(|| Some(SidebarPanel::Files)),
+        panel: use_signal(|| Some(SidebarPanel::Outline)),
         root: use_signal(|| None),
         expanded: use_signal(BTreeSet::new),
         refresh: use_signal(|| 0),
@@ -58,7 +58,7 @@ fn toggle_directory(mut state: ExplorerState, path: PathBuf) {
     });
 }
 
-fn choose_folder(mut state: ExplorerState) {
+pub(crate) fn choose_folder(mut state: ExplorerState) {
     #[cfg(feature = "desktop")]
     {
         if (state.picking)() {

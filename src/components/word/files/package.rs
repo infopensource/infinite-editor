@@ -82,6 +82,9 @@ pub(crate) fn execute(mut state: PackageSession, message: &Value) -> Result<Valu
     };
     // The plugin adapter routes body edits through the editor's review/history API.
     // Other Rust consumers can use FileWorkspace::write for the body directly.
+    if path == "manifest.toml" {
+        return Err("请在包内文件标签中编辑清单".into());
+    }
     if path == workspace.document.package_contents()?.document {
         return Err("正文请使用 document.propose 修改，以保留审阅和撤销历史".into());
     }

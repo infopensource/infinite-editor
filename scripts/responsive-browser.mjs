@@ -15,9 +15,16 @@ export async function testResponsiveWorkspace({ send, evaluate, until, output })
     return p.left >= v.left - 1 && p.right <= v.right + 1 && viewport.scrollWidth <= viewport.clientWidth + 1;
   })()`;
   const checks = [];
+  await until("document.querySelector('.file-sidebar').dataset.panel === 'outline'", 'Expected the outline at startup');
+  await evaluate(`document.querySelector('.explorer-activity[aria-label="文档大纲"]').click()`);
   for (const [width, height] of [[1360, 768], [1000, 680], [680, 768], [480, 360]]) {
     await resize(width, height);
     await until(fits, `Paper is clipped at ${width}×${height}`);
+    const overflow = await evaluate(`(() => {
+      const ribbon = document.querySelector('.home-ribbon');
+      return ribbon.scrollWidth - ribbon.clientWidth;
+    })()`);
+    if (overflow > 1) throw new Error(`Home toolbar overflows by ${overflow}px at ${width}`);
     const chrome = await evaluate(`(() => {
       const selectors = ['#title-auto-save', '#title-save', '.doc-title-trigger', '.title-center', '.window-btn.close', '.status-right', '.status-count', '.document-workspace'];
       return selectors.map(selector => {
@@ -77,6 +84,7 @@ export async function testExplorerLayout({ send, evaluate, until, output }) {
   })()`);
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   await resize(1000, 680);
+  await click('.explorer-activity[aria-label="资源管理器"]');
   await until(`document.querySelector('.explorer-files').clientHeight > 100`, 'Explorer did not mount');
   const before = await layout();
   if (before.search.width > 280) throw new Error('Search still occupies too much title bar space');

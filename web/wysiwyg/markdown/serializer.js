@@ -1,3 +1,5 @@
+import { authorsMarkdown } from "./authors.js";
+import { paperBlockOpening } from "./paper_block.js";
 import { MarkdownSerializer, defaultMarkdownSerializer } from "prosemirror-markdown";
 import { PAGE_BREAK_SOURCE } from "./dialect.js";
 import { fontSpan } from "../../font_format.js";
@@ -30,6 +32,15 @@ function alignmentMarker(value) {
   if (value === "right") return "---:";
   if (value === "center") return ":---:";
   return "---";
+}
+
+function writePaperBlock(state, node) {
+  const tag = node.type.name;
+  state.write(paperBlockOpening(tag, node.attrs.title) + "\n\n");
+  state.renderContent(node);
+  state.flushClose(2);
+  state.write("</" + tag + ">");
+  state.closeBlock(node);
 }
 
 const nodes = {
@@ -97,6 +108,12 @@ const nodes = {
   math_block(state, node) {
     const meta = node.attrs.meta ? ` ${node.attrs.meta}` : "";
     state.write(`$$${meta}\n${node.attrs.value}\n$$`);
+    state.closeBlock(node);
+  },
+  abstract: writePaperBlock,
+  author: writePaperBlock,
+  authors(state, node) {
+    state.write(authorsMarkdown(node.attrs.data));
     state.closeBlock(node);
   },
   page_break(state, node) {

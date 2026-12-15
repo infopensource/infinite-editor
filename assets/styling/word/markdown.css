@@ -7,6 +7,7 @@
 }
 
 .markdown-workspace {
+    position: relative;
     width: 100%;
     height: 100%;
     min-height: 0;
@@ -14,47 +15,27 @@
     align-items: stretch;
 }
 
-.markdown-workspace.with-preview {
-    --markdown-editor-ratio: 50%;
-    grid-template-columns: minmax(0, var(--markdown-editor-ratio)) 9px minmax(0, 1fr);
-}
-
-.markdown-workspace.immersive {
-    grid-template-columns: minmax(0, 1fr);
-}
-
+/* Only the native range thumb receives pointer events. Its 9px width
+   coincides with the grid gutter throughout the 15–85% adjustment range. */
+.markdown-workspace.with-preview > .markdown-preview-pane { grid-column: 3; }
 .markdown-split-line {
-    position: relative;
-    width: 9px;
-    cursor: col-resize;
-    touch-action: none;
-    background: transparent;
-    outline: none;
+    position: absolute; inset: 0 auto 0 calc(15% - 1.35px);
+    width: calc(70% + 2.7px); height: 100%; z-index: 2;
+    pointer-events: none; background: none; margin: 0; padding: 0; outline: 0;
+    appearance: none; -webkit-appearance: none; border: 0;
+    --split-color: var(--ie-panel-border);
 }
-
-.markdown-split-line::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 4px;
-    width: 1px;
-    background: rgba(148, 163, 184, 0.45);
-    transition: background-color 120ms ease, width 120ms ease, left 120ms ease;
+.markdown-split-line:is(:focus-visible,:hover,:active) { --split-color: var(--ie-accent); }
+.markdown-split-line::-webkit-slider-runnable-track { height: 100%; background: transparent; }
+.markdown-split-line::-webkit-slider-thumb {
+    -webkit-appearance: none; cursor: col-resize; pointer-events: auto;
+    width: 9px; height: 100%; border: none;
+    background: linear-gradient(var(--split-color),var(--split-color)) center/2px 100% no-repeat;
 }
-
-.markdown-split-line:hover::after,
-.markdown-split-line.dragging::after {
-    left: 3.5px;
-    width: 2px;
-    background: rgba(96, 165, 250, 0.62);
-}
-
-body.markdown-split-resizing,
-body.markdown-split-resizing * {
-    cursor: col-resize !important;
-    -webkit-user-select: none !important;
-    user-select: none !important;
+.markdown-split-line::-moz-range-track { height: 100%; background: transparent; }
+.markdown-split-line::-moz-range-thumb {
+    cursor: col-resize; pointer-events: auto; width: 9px; height: 100%; border: 0;
+    background: linear-gradient(var(--split-color),var(--split-color)) center/2px 100% no-repeat;
 }
 
 .markdown-editor-pane,
@@ -313,8 +294,4 @@ body.markdown-split-resizing * {
 
 .markdown-preview-code-lang {
     color: #334155;
-}
-
-.markdown-preview-placeholder {
-    color: #94a3b8;
 }

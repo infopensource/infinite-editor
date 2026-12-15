@@ -47,7 +47,7 @@ impl ExportTarget {
             ExportTarget::Word => "可编辑正文、原生页眉页脚与分页；尽量保持版式",
             ExportTarget::Png => "按 PDF 版式逐页导出无损图片",
             ExportTarget::Jpeg => "按 PDF 版式逐页导出较小的图片",
-            ExportTarget::LongPng => "按 Seamless 连续布局导出一张长图",
+            ExportTarget::LongPng => "按无缝布局导出一张长图",
         }
     }
 }
@@ -80,7 +80,8 @@ pub fn FileBackstage(
     on_dialog_style_change: EventHandler<bool>,
     on_theme_change: EventHandler<ThemeSettings>,
     on_back: EventHandler<()>,
-    on_new: EventHandler<()>,
+    on_new: EventHandler<bool>,
+    on_folder: EventHandler<()>,
     on_open: EventHandler<()>,
     on_import: EventHandler<()>,
     on_save: EventHandler<()>,
@@ -118,15 +119,25 @@ pub fn FileBackstage(
                     button {
                         id: "file-new",
                         class: "file-nav-item command",
-                        onclick: move |_| on_new.call(()),
+                        onclick: move |_| on_new.call(true),
                         span { class: "file-nav-symbol", "＋" }
-                        span { "新建" }
+                        span { "新建文档包" }
+                    }
+                    button {
+                        class: "file-nav-item command", onclick: move |_| on_new.call(false),
+                        span { class: "file-nav-symbol", "＋" }
+                        span { "新建 Markdown" }
                     }
                     button {
                         class: "file-nav-item command",
                         onclick: move |_| on_open.call(()),
                         span { class: "file-nav-symbol", "↗" }
-                        span { "打开" }
+                        span { "打开文档…" }
+                    }
+                    button {
+                        class: "file-nav-item command", onclick: move |_| on_folder.call(()),
+                        span { class: "file-nav-symbol", "▱" }
+                        span { "打开文件夹…" }
                     }
                     button {
                         id: "file-import",
@@ -194,12 +205,10 @@ pub fn FileBackstage(
                                 div {
                                     dt { "存储方式" }
                                     dd {
-                                        if has_location && file_kind == "文档包" {
+                                        if file_kind == "文档包" {
                                             "便携文档包"
-                                        } else if has_location {
-                                            "Markdown 与同名布局文件"
                                         } else {
-                                            "保存时选择"
+                                            "Markdown 与同名布局文件"
                                         }
                                     }
                                 }
@@ -210,7 +219,7 @@ pub fn FileBackstage(
                                 if has_location { "保存修改" } else { "保存文档" }
                             }
                             button { class: "file-action-button", onclick: move |_| section.set(BackstageSection::SaveAs),
-                                "保存副本"
+                                "另存为…"
                             }
                         }
                     },
@@ -223,7 +232,7 @@ pub fn FileBackstage(
                             button { class: "file-choice-row", onclick: move |_| on_save_as.call(SaveAsTarget::InfinitePackage),
                                 span { class: "file-type-mark ipkg", "IPKG" }
                                 span { class: "file-choice-copy",
-                                    strong { "Infinite Workspace" }
+                                    strong { "Infinite 文档包" }
                                     span { "默认格式：将正文、布局、资源和附件保存为一个工作空间" }
                                     code { ".ipkg" }
                                 }
@@ -242,7 +251,7 @@ pub fn FileBackstage(
                         }
                         aside { class: "file-help",
                             strong { "如何选择？" }
-                            p { "需要 Git 管理或用其他编辑器打开时选择 Markdown 项目；需要发送、归档或跨设备移动时选择 Infinite Workspace。" }
+                            p { "需要 Git 管理或用其他编辑器打开时选择 Markdown 项目；需要发送、归档或跨设备移动时选择 Infinite 文档包。" }
                         }
                     },
                     BackstageSection::Export => rsx! {
@@ -302,9 +311,9 @@ pub fn FileBackstage(
                         }
                         ThemeSettingsPanel { theme: theme.clone(), on_change: on_theme_change }
                         section { class: "file-settings-group",
-                            h2 { "对话框样式" }
+                            h2 { "对话框外观" }
                             p { "用于保存确认、打开文档和其他编辑器对话框。选择后立即生效。" }
-                            div { class: "dialog-style-choices", role: "radiogroup", aria_label: "对话框样式",
+                            div { class: "dialog-style-choices", role: "radiogroup", aria_label: "对话框外观",
                                 div { class: "dialog-style-choice-container",
                                 button {
                                     id: "dialog-style-a",
@@ -379,7 +388,7 @@ fn ThemeSettingsPanel(theme: ThemeSettings, on_change: EventHandler<ThemeSetting
     let color_theme = theme.clone();
     rsx! {
         section { class: "file-settings-group theme-settings-group",
-            h2 { "外观主题" }
+            h2 { "界面外观" }
             p { "选择界面明暗和主色。修改后立即生效，并保存在此设备上。" }
             div { class: "theme-setting-label", "显示模式" }
             div { class: "theme-mode-choices", role: "radiogroup", aria_label: "显示模式",
@@ -387,8 +396,8 @@ fn ThemeSettingsPanel(theme: ThemeSettings, on_change: EventHandler<ThemeSetting
                     ThemeModeButton { mode, theme: theme.clone(), on_change }
                 }
             }
-            div { class: "theme-setting-label", "预设主题" }
-            div { class: "theme-preset-choices", role: "radiogroup", aria_label: "预设主题",
+            div { class: "theme-setting-label", "界面配色" }
+            div { class: "theme-preset-choices", role: "radiogroup", aria_label: "界面配色",
                 for preset in ThemePreset::PRESETS {
                     ThemePresetButton { preset, theme: theme.clone(), on_change }
                 }
@@ -500,7 +509,7 @@ fn DialogStyleGallery(initial_style_b: bool, on_close: EventHandler<()>) -> Elem
                             header { "{titles[scene()]}" }
                             div { class: "dialog-preview-body",
                                 match scene() {
-                                    0 => rsx! { p { "新建文档前，可以保存未命名文档中的修改。" } },
+                                    0 => rsx! { p { "关闭标签页前，可以保存这份文档中的修改。" } },
                                     1 => rsx! {
                                         span { class: "dialog-preview-label", "文件路径" }
                                         span { class: "dialog-preview-input", "/Documents/notes.md" }
@@ -525,7 +534,7 @@ fn DialogStyleGallery(initial_style_b: bool, on_close: EventHandler<()>) -> Elem
                                 }
                                 if scene() != 3 {
                                     span { class: "dialog-preview-action primary",
-                                        match scene() { 0 => "保存并新建", 1 => "打开", _ => "另存为" }
+                                        match scene() { 0 => "保存并关闭", 1 => "打开", _ => "另存为" }
                                     }
                                 }
                             }

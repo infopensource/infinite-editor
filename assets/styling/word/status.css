@@ -31,7 +31,7 @@
 }
 
 .status-right,
-.status-left > :not(.status-state):not(.status-file) {
+.status-left > :not(.status-state) {
     flex: 0 0 auto;
 }
 
@@ -47,13 +47,6 @@
     color: #334155;
     font-weight: 600;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.status-file {
-    min-width: 0;
-    max-width: 280px;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -99,6 +92,43 @@
 }
 .zoom-slider { width: 96px; accent-color: #2563eb; }
 .zoom-text { min-width: 52px; font-variant-numeric: tabular-nums; }
+
+/* Continuous editing uses the same white canvas and inset as source preview.
+   Flex fills an empty viewport while letting longer documents grow and scroll. */
+.editor-surface.seamless-mode {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    background: #fff;
+}
+.editor-surface.seamless-mode > .infinite-pm-surface.seamless {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+}
+.editor-surface.seamless-mode .infinite-pm-page {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    width: 100%;
+    min-height: 0;
+    margin: 0;
+    border: 0;
+    box-shadow: none;
+}
+.editor-surface.seamless-mode .infinite-pm-host {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    min-height: 0;
+}
+.editor-surface.seamless-mode .infinite-pm-host > .ProseMirror {
+    flex: 1 0 auto;
+    min-height: 1.8em;
+}
 @media print {
     .editor-surface { transform: none; width: auto; height: auto; }
 }

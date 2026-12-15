@@ -1,39 +1,97 @@
 use dioxus::prelude::*;
 
+use super::super::files::explorer::SidebarPanel;
 use super::font_controls::FontGroup;
-use super::RibbonTab;
-use crate::config::{parse_custom_paper_mm, MAX_CUSTOM_PAPER_MM, MIN_CUSTOM_PAPER_MM};
+use super::views::{ToolIcon, ViewButtons};
+use super::{EditorView, RibbonTab};
 use crate::document::NoteKind;
 use crate::document::PaperMode;
 
+#[derive(Clone, Default, PartialEq, serde::Deserialize)]
+struct SelectionFormat {
+    marks: Vec<String>,
+    mixed: Vec<String>,
+    style: String,
+}
+
+impl SelectionFormat {
+    fn pressed(&self, command: &str) -> Option<&'static str> {
+        if !command.starts_with("align_")
+            && !matches!(
+                command,
+                "bold"
+                    | "italic"
+                    | "strike"
+                    | "inline_code"
+                    | "quote"
+                    | "unordered_list"
+                    | "ordered_list"
+                    | "task_list"
+                    | "code_block"
+            )
+        {
+            return None;
+        }
+        Some(if self.mixed.iter().any(|mark| mark == command) {
+            "mixed"
+        } else if self.marks.iter().any(|mark| mark == command) {
+            "true"
+        } else {
+            "false"
+        })
+    }
+}
+
 #[component]
 pub fn RibbonPanel(
+    split_ratio: Signal<u8>,
     active_tab: RibbonTab,
-    paper_mode: PaperMode,
-    custom_width_mm: u16,
-    custom_height_mm: u16,
+    view: EditorView,
+    on_view: EventHandler<EditorView>,
+    mut sidebar: Signal<Option<SidebarPanel>>,
+    mut fit_width: Signal<bool>,
+    on_paper_theme_change: EventHandler<crate::document::PaperTheme>,
+    theme_library: Signal<Vec<crate::document::CustomPaperTheme>>,
+    document_revision: Signal<u64>,
+    on_custom_theme: EventHandler<crate::document::CustomPaperTheme>,
     show_ruler: bool,
     default_note_kind: Option<NoteKind>,
     global_note_kind: NoteKind,
     on_default_note_kind_change: EventHandler<Option<NoteKind>>,
-    on_paper_mode_change: EventHandler<PaperMode>,
-    on_custom_width_change: EventHandler<u16>,
-    on_custom_height_change: EventHandler<u16>,
+    layout: crate::document::LayoutDocument,
+    on_layout_preset: EventHandler<super::PaperPreset>,
     on_toggle_ruler: EventHandler<()>,
     on_reset_zoom: EventHandler<()>,
     on_editor_command: EventHandler<String>,
     on_clipboard_action: EventHandler<String>,
 ) -> Element {
-    let mut width_draft = use_signal(|| custom_width_mm.to_string());
-    let mut height_draft = use_signal(|| custom_height_mm.to_string());
+    let mut format = use_context_provider(|| Signal::new(SelectionFormat::default()));
+    let rich = view == EditorView::Rich;
+    let paged = rich && layout.paper.mode != PaperMode::Seamless;
     use_effect(|| {
         let _ = document::eval(include_str!("../../../../web/toolbar_clipboard.js"));
     });
 
     rsx! {
-        section { class: if active_tab == RibbonTab::Table { "ribbon-panel table-ribbon" } else { "ribbon-panel" },
+        section { class: "ribbon-panel",
+            class: if active_tab == RibbonTab::Table { "table-ribbon" },
+            class: if matches!(active_tab, RibbonTab::View | RibbonTab::Layout) { "options-ribbon" },
+            class: if active_tab == RibbonTab::Home { "home-ribbon" },
+            input {
+                id: "selection-format-bridge", r#type: "hidden",
+                oninput: move |event| {
+                    if let Ok(next) = serde_json::from_str(&event.value()) { format.set(next); }
+                },
+            }
             match active_tab {
                 RibbonTab::File => rsx! {},
+                RibbonTab::Theme => rsx! {
+                    super::paper_themes::PaperThemes {
+                        layout, on_select: on_paper_theme_change,
+                        library: theme_library,
+                        document_revision, on_custom_theme,
+                        }
+                },
                 RibbonTab::Home => rsx! {
                     ClipboardGroup { on_action: on_clipboard_action }
                     CommandGroup {
@@ -48,12 +106,7 @@ pub fn RibbonPanel(
                     }
                     FontGroup { on_action: on_editor_command }
                     CommandGroup {
-                        title: "链接",
-                        actions: vec![("超链接", "link"), ("移除链接", "unlink")],
-                        on_action: on_editor_command,
-                    }
-                    CommandGroup {
-                        title: "段落",
+                        title: "段落", rich,
                         actions: vec![
                             ("左对齐", "align_left"),
                             ("居中", "align_center"),
@@ -66,30 +119,25 @@ pub fn RibbonPanel(
                         ],
                         on_action: on_editor_command,
                     }
-                    CommandGroup {
-                        title: "样式",
-                        actions: vec![
-                            ("标题 1", "heading1"),
-                            ("标题 2", "heading2"),
-                            ("标题 3", "heading3"),
-                            ("标题 4", "heading4"),
-                            ("标题 5", "heading5"),
-                            ("标题 6", "heading6"),
-                            ("正文", "paragraph"),
-                        ],
-                        on_action: on_editor_command,
-                    }
+                    ParagraphStyle { on_action: on_editor_command }
                 },
                 RibbonTab::Insert => rsx! {
                     CommandGroup {
                         title: "链接与媒体",
-                        actions: vec![("超链接", "link"), ("移除链接", "unlink"), ("图片", "image")],
+                        actions: vec![("超链接", "link"), ("移除链接", "unlink"), ("图片", "image"), ("公式", "formula")],
                         on_action: on_editor_command,
                     }
                     TableInsertGroup { on_action: on_editor_command }
                     CommandGroup {
-                        title: "Markdown 结构",
-                        actions: vec![("代码块", "code_block"), ("分隔线", "horizontal_rule"), ("硬换行", "hard_break")],
+                        title: "论文与引注",
+                        primary: ("引注", "citation"),
+                        actions: vec![("作者", "authors"), ("摘要", "abstract")],
+                        on_action: on_editor_command,
+                    }
+                    CommandGroup {
+                        title: "内容块",
+                        primary: ("代码块", "code_block"),
+                        actions: vec![("分隔线", "horizontal_rule"), ("硬换行", "hard_break")],
                         on_action: on_editor_command,
                     }
                     CommandGroup {
@@ -99,88 +147,61 @@ pub fn RibbonPanel(
                     }
                 },
                 RibbonTab::Table => rsx! {
-                    TableInsertGroup { on_action: on_editor_command }
                     TableEditingGroups { on_action: on_editor_command }
                 },
                 RibbonTab::View => rsx! {
                     div { class: "ribbon-group",
-                        div { class: "group-main",
-                            button {
-                                class: if show_ruler { "ribbon-large active" } else { "ribbon-large" },
-                                onclick: move |_| on_toggle_ruler.call(()),
-                                if show_ruler { "隐藏标尺" } else { "显示标尺" }
-                            }
-                        }
-                        div { class: "group-title", "显示" }
+                        div { class: "view-options", ViewButtons { view, on_view } }
+                        div { class: "group-title", "编辑视图" }
                     }
                     div { class: "ribbon-group",
-                        button {
-                            class: "ribbon-large", r#type: "button",
-                            onclick: move |_| on_reset_zoom.call(()),
-                            "100%"
+                        div { class: "view-options",
+                            for (panel, label, icon) in [(SidebarPanel::Outline, "文档大纲", "outline"), (SidebarPanel::Files, "资源管理器", "files")] {
+                                button { class: "ribbon-tool", aria_pressed: sidebar() == Some(panel),
+                                    onclick: move |_| sidebar.set(if sidebar() == Some(panel) { None } else { Some(panel) }),
+                                    ToolIcon { icon } "{label}"
+                                }
+                            }
                         }
-                        div { class: "group-title", "缩放" }
+                        div { class: "group-title", "侧栏" }
+                    }
+                    if view == EditorView::Split {
+                        super::views::SplitTools { ratio: split_ratio }
+                    }
+                    if rich {
+                        div { class: "ribbon-group",
+                            div { class: "view-options",
+                                if paged {
+                                    button { class: "ribbon-tool", aria_pressed: show_ruler,
+                                        onclick: move |_| on_toggle_ruler.call(()), ToolIcon { icon: "ruler" } "标尺"
+                                    }
+                                    button { class: "ribbon-tool", aria_pressed: fit_width(),
+                                        onclick: move |_| fit_width.set(!fit_width()), ToolIcon { icon: "fit" } "适应页宽"
+                                    }
+                                }
+                                button { class: "ribbon-tool",
+                                    onclick: move |_| on_reset_zoom.call(()), ToolIcon { icon: "zoom" } "恢复 100%"
+                                }
+                            }
+                            div { class: "group-title", "页面显示" }
+                        }
                     }
                 },
                 RibbonTab::Layout => rsx! {
-                    div { class: "ribbon-group paper-layout-group",
-                        div { class: "group-main paper-layout-main",
-                            div { class: "paper-mode-actions",
-                                for mode in [PaperMode::A4, PaperMode::A5, PaperMode::Custom, PaperMode::Seamless] {
-                                    button {
-                                        class: if paper_mode == mode { "ribbon-small active" } else { "ribbon-small" },
-                                        onclick: move |_| on_paper_mode_change.call(mode),
-                                        "{mode.label()}"
-                                    }
-                                }
-                            }
-                            div { class: "paper-custom-size",
-                                label { class: "paper-size-label", "宽(mm)" }
-                                input {
-                                    class: "paper-size-input",
-                                    r#type: "number",
-                                    min: MIN_CUSTOM_PAPER_MM,
-                                    max: MAX_CUSTOM_PAPER_MM,
-                                    value: width_draft,
-                                    disabled: paper_mode != PaperMode::Custom,
-                                    oninput: move |evt| width_draft.set(evt.value()),
-                                    onchange: move |evt| {
-                                        let width = parse_custom_paper_mm(&evt.value());
-                                        width_draft.set(width.to_string());
-                                        on_custom_width_change.call(width);
-                                    },
-                                }
-                                label { class: "paper-size-label", "高(mm)" }
-                                input {
-                                    class: "paper-size-input",
-                                    r#type: "number",
-                                    min: MIN_CUSTOM_PAPER_MM,
-                                    max: MAX_CUSTOM_PAPER_MM,
-                                    value: height_draft,
-                                    disabled: paper_mode != PaperMode::Custom,
-                                    oninput: move |evt| height_draft.set(evt.value()),
-                                    onchange: move |evt| {
-                                        let height = parse_custom_paper_mm(&evt.value());
-                                        height_draft.set(height.to_string());
-                                        on_custom_height_change.call(height);
-                                    },
-                                }
-                            }
-                        }
-                        div { class: "group-title", "纸张与分页" }
-                    }
+                    super::paper_presets::QuickPaper { layout: layout.clone(), on_apply: on_layout_preset }
+                    super::paper_presets::PaperPresets { layout, on_apply: on_layout_preset }
                     div { class: "ribbon-group",
                         label {
                             class: "note-default-control",
-                            "默认注释类型"
+                            span { "默认注释类型" }
                             select {
-                                id: "document-default-note-kind",
+                                id: "document-default-note-kind", class: "ribbon-select",
                                 aria_label: "默认注释类型",
                                 value: default_note_kind.map(NoteKind::as_str).unwrap_or("inherit"),
                                 onchange: move |evt| on_default_note_kind_change.call(NoteKind::parse(&evt.value())),
-                                option { value: "inherit", "跟随全局（{global_note_kind.label()}）" }
-                                option { value: "endnote", "尾注（保持原位）" }
-                                option { value: "footnote", "脚注（分页时放在页底）" }
+                                option { value: "inherit", "默认 · {global_note_kind.label()}" }
+                                option { value: "endnote", "尾注" }
+                                option { value: "footnote", "脚注" }
                             }
                         }
                         div { class: "group-title", "注释" }
@@ -406,14 +427,20 @@ fn ClipboardGroup(on_action: EventHandler<String>) -> Element {
                     } },
                 }
                 div { class: "clipboard-secondary",
-                    button { class: "clipboard-small", r#type: "button", title: "剪切选中文本",
+                    button { class: "clipboard-small", r#type: "button", title: "剪切选中文本", aria_label: "剪切",
                         onmousedown: move |event| event.prevent_default(),
                         onauxclick: move |event| event.prevent_default(),
                         "data-clipboard-action": "cut",
-                        span { class: "clipboard-symbol", aria_hidden: "true", "✂" }
-                        "剪切"
+                        span { class: "clipboard-symbol", aria_hidden: "true",
+                            svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
+                                circle { cx: "6", cy: "6", r: "3" }
+                                circle { cx: "6", cy: "18", r: "3" }
+                                path { d: "M8 8l12 12M8 16L20 4" }
+                            }
+                        }
+                        span { class: "command-label", "剪切" }
                     }
-                    button { class: "clipboard-small", r#type: "button", title: "复制选中文本",
+                    button { class: "clipboard-small", r#type: "button", title: "复制选中文本", aria_label: "复制",
                         onmousedown: move |event| event.prevent_default(),
                         onauxclick: move |event| event.prevent_default(),
                         "data-clipboard-action": "copy",
@@ -423,7 +450,7 @@ fn ClipboardGroup(on_action: EventHandler<String>) -> Element {
                                 path { d: "M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" }
                             }
                         }
-                        "复制"
+                        span { class: "command-label", "复制" }
                     }
                 }
             }
@@ -434,22 +461,37 @@ fn ClipboardGroup(on_action: EventHandler<String>) -> Element {
 
 #[component]
 fn CommandGroup(
+    primary: Option<(&'static str, &'static str)>,
+    #[props(default)] rich: bool,
     title: String,
     actions: Vec<(&'static str, &'static str)>,
     on_action: EventHandler<String>,
 ) -> Element {
+    let format = use_context::<Signal<SelectionFormat>>();
     rsx! {
         div { class: "ribbon-group", role: "group", aria_label: title.clone(),
             div { class: "group-main",
-                div { class: if title == "段落" || title == "样式" { "group-actions command-actions paragraph-actions" } else if title == "链接" { "group-actions command-actions link-actions" } else { "group-actions command-actions" },
+                if let Some((label, command)) = primary {
+                    RibbonPrimaryCommand {
+                        label, icon: command_icon(command),
+                        aria_label: label, aria_haspopup: "dialog",
+                        title: if command == "citation" { "插入引注或复用已有脚注、尾注" } else { "插入或编辑代码块" },
+                        onclick: move |_| on_action.call(command.into()),
+                    }
+                }
+                div { class: if title == "段落" { "group-actions command-actions paragraph-actions" } else { "group-actions command-actions" },
                     for (label, command) in actions {
                         button {
                             class: "ribbon-small",
+                            aria_label: label,
+                            disabled: !rich && command.starts_with("align_"),
+                            aria_pressed: format.read().pressed(command),
                             "data-paragraph-alignment": command.strip_prefix("align_"),
                             "data-link-command": if command == "link" || command == "unlink" { Some(command) } else { None },
                             title: match command {
                                 "link" => "添加或编辑超链接 (Ctrl/⌘ + K)",
                                 "unlink" => "移除超链接，保留文字 (Ctrl/⌘ + Shift + K)",
+                                _ if !rich && command.starts_with("align_") => "请在所见即所得视图中调整对齐方式",
                                 _ => label,
                             },
                             r#type: "button",
@@ -475,7 +517,7 @@ fn CommandGroup(
                             span { class: "ribbon-command-icon", aria_hidden: "true",
                                 {command_icon(command)}
                             }
-                            "{label}"
+                            span { class: "command-label", "{label}" }
                         }
                     }
                 }
@@ -531,28 +573,47 @@ fn command_icon(command: &str) -> Element {
             } }
         }
         _ => {
-            let glyph = match command {
-                "bold" => "B",
-                "italic" => "I",
-                "strike" => "S̶",
-                "inline_code" => "</>",
-                "task_list" => "☑",
-                "quote" => "❞",
-                "code_block" => "{ }",
-                "horizontal_rule" => "―",
-                "hard_break" => "↵",
-                "heading1" => "H₁",
-                "heading2" => "H₂",
-                "heading3" => "H₃",
-                "heading4" => "H₄",
-                "heading5" => "H₅",
-                "heading6" => "H₆",
-                "paragraph" => "Aa",
-                "page_break" => "▤",
-                "page_furniture" => "▣",
-                _ => "·",
+            let path = match command {
+                "bold" => "M6 4h7a4 4 0 0 1 0 8H6zM6 12h8a4 4 0 0 1 0 8H6z",
+                "italic" => "M10 4h9M5 20h9M15 4 9 20",
+                "strike" => "M18 7c-1-5-12-5-12 0 0 3 4 4 6 5M4 12h16M18 15c1 6-11 7-12 2",
+                "inline_code" => "m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
+                "task_list" => "M20 12v8H4V4h12M8 11l4 4L21 5",
+                "quote" => "M4 7h6v6l-4 5m-2-5h6M14 7h6v6l-4 5m-2-5h6",
+                "citation" => "M3 9h7M6.5 9v11M3 20h7M15 3h-2v10h2M20 3h2v10h-2M16 6l1.5-1v6",
+                "code_block" => "M9 4H6v5l-3 3 3 3v5h3M15 4h3v5l3 3-3 3v5h-3",
+                "horizontal_rule" => "M3 12h18",
+                "hard_break" => "M20 5v10H4m5-5-5 5 5 5",
+                "abstract" => "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5",
+                "authors" => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0",
+                "page_break" => "M5 8V3h14v5M5 16v5h14v-5M2 12h4m4 0h4m4 0h4",
+                "page_furniture" => "M5 3h14v18H5zM5 7h14M5 17h14",
+                "formula" => "M19 7V4H5l8 8-8 8h14v-3",
+                _ => return rsx! {},
             };
-            rsx! { "{glyph}" }
+            rsx! { svg { view_box: "0 0 24 24", fill: "none", stroke: "currentColor",
+                stroke_width: "1.8", stroke_linejoin: "round", stroke_linecap: "round", path { d: path }
+            } }
+        }
+    }
+}
+
+#[component]
+fn ParagraphStyle(on_action: EventHandler<String>) -> Element {
+    let format = use_context::<Signal<SelectionFormat>>();
+    rsx! {
+        div { class: "ribbon-group",
+            div { class: "view-options",
+                select { class: "paragraph-style", aria_label: "段落样式", value: format.read().style.clone(),
+                    onchange: move |event| on_action.call(event.value()),
+                    option { value: "", disabled: true, "段落样式" }
+                    option { value: "paragraph", "正文" }
+                    for level in 1..=6 {
+                        option { value: "heading{level}", "标题 {level}" }
+                    }
+                }
+            }
+            div { class: "group-title", "样式" }
         }
     }
 }

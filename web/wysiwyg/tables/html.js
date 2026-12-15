@@ -1,3 +1,4 @@
+import { noteLabel, noteReferencePattern } from "../../notes.js";
 import { parseFragment } from 'parse5';
 import { tablePageBreakAttribute } from '../../table_layout.js';
 import { columnWidthsMm, sizeMm, sizePt, tableColumnStyles, validWidths, tableDOMAttrs } from './format.js';
@@ -100,7 +101,7 @@ function legacyTableNoteDefinitions(table, definitions) {
 
 function* legacyNoteReferences(value, definitions) {
   if (!definitions?.size || !value.includes('[^')) return;
-  for (const match of value.matchAll(/\[\^([^\[\]\\\r\n]{1,999})\]/gu)) {
+  for (const match of value.matchAll(noteReferencePattern)) {
     if (value[match.index - 1] === '\\') continue;
     const identifier = definitions.get(noteKey(match[1]));
     if (identifier !== undefined) yield { identifier, from: match.index, to: match.index + match[0].length };
@@ -350,7 +351,8 @@ function supportsPipeMarkup(node) {
     case 'sup':
       if (!attr['data-footnote-reference'] || node.attrs.some(({ name }) => !['class', 'data-footnote-reference'].includes(name))
         || (attr.class && attr.class !== 'footnote-reference')
-        || text(node) !== `[${attr['data-footnote-reference']}]`) return false;
+        || (text(node) !== noteLabel(attr['data-footnote-reference'])
+          && text(node) !== `[${attr['data-footnote-reference']}]`)) return false;
       break;
     default:
       if (!pipeTagsWithoutAttrs.has(tag) || node.attrs?.length) return false;

@@ -1,3 +1,5 @@
+import { authorsDOM, parseAuthors } from "./markdown/authors.js";
+import { noteLabel } from "../notes.js";
 import { Schema } from "prosemirror-model";
 import { tablePageBreakAttribute } from "../table_layout.js";
 import { bulletList, listItem, orderedList } from "prosemirror-schema-list";
@@ -27,6 +29,47 @@ const baseSchema = new Schema({
       group: "block",
       parseDOM: [{ tag: "p", getAttrs: (element) => ({ textAlign: readAlignment(element), indent: readIndent(element) }) }],
       toDOM: (node) => ["p", alignmentAttrs(node), 0],
+    },
+    authors: {
+      group: "block",
+      atom: true,
+      attrs: { data: {} },
+      parseDOM: [{
+        tag: "section[data-paper-authors][data-author-body]",
+        getAttrs: element => {
+          const data = parseAuthors(element.dataset.authorBody);
+          return data ? { data } : false;
+        },
+      }],
+      toDOM: node => authorsDOM(node.attrs.data),
+      leafText: node => node.attrs.data.people.map(person => person.name).join(", "),
+    },
+    author: {
+      group: "block",
+      content: "block+",
+      defining: true,
+      isolating: true,
+      parseDOM: [{ tag: "section[data-paper-author]" }],
+      toDOM: () => ["section", { class: "paper-author", "data-paper-author": "true" }, 0],
+    },
+    abstract: {
+      attrs: { title: { default: null } },
+      group: "block",
+      content: "block+",
+      defining: true,
+      isolating: true,
+      parseDOM: [{
+        tag: "section[data-paper-abstract]",
+        getAttrs: element => ({
+          title: element.dataset.abstractTitle?.replace(/[\r\n\0]/gu, " ").trim() || null,
+        }),
+        contentElement: element => element.querySelector(":scope > .paper-abstract-body") ?? element,
+      }],
+      toDOM: node => ["section", {
+        class: "paper-abstract",
+        "data-paper-abstract": "true",
+        "data-abstract-title": node.attrs.title,
+      }, ["div", { class: "paper-abstract-body" }, 0]],
     },
     blockquote: {
       content: "block+",
@@ -173,7 +216,7 @@ const baseSchema = new Schema({
       toDOM: (node) => [
         "section",
         { "data-footnote-definition": node.attrs.identifier, class: "footnote-definition" },
-        ["span", { class: "footnote-label", contenteditable: "false" }, `[${node.attrs.identifier}]`],
+        ["span", { class: "footnote-label", contenteditable: "false" }, noteLabel(node.attrs.identifier)],
         ["div", { "data-footnote-content": "true", class: "footnote-content" }, 0],
       ],
     },
@@ -189,7 +232,7 @@ const baseSchema = new Schema({
       toDOM: (node) => [
         "sup",
         { "data-footnote-reference": node.attrs.identifier, class: "footnote-reference" },
-        `[${node.attrs.identifier}]`,
+        noteLabel(node.attrs.identifier),
       ],
     },
     table: {

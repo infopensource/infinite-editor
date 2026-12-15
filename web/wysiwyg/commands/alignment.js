@@ -27,12 +27,12 @@ export function setTextAlignment(value) {
   };
 }
 
-export function selectionAlignments(state) {
+export function selectionAlignments(state, defaultAlignment = () => "left") {
   const values = new Set();
-  const collect = node => {
+  const collect = (node, position) => {
     const attribute = alignmentAttribute(node);
     if (!attribute) return;
-    values.add(node.attrs[attribute] ?? 'left');
+    values.add(node.attrs[attribute] ?? defaultAlignment(position));
     return false;
   };
   if (state.selection.forEachCell) state.selection.forEachCell(collect);

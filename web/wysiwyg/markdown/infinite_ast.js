@@ -1,3 +1,5 @@
+import { parsePaperBlock } from "./paper_block.js";
+
 export const INFINITE_AST_VERSION = 1;
 
 function rawSource(node, source) {
@@ -145,6 +147,8 @@ export function infiniteAstFromRemark(root, source, grids = new Map()) {
       };
       case "html": {
         const raw = rawSource(node, source);
+        const paper = parsePaperBlock(raw);
+        if (paper) return { kind: "opaque_block", syntax: paper.tag, source: raw };
         if (/^<!--\s*infinite-editor:empty-line\s*-->$/u.test(raw.trim())) {
           return { kind: "paragraph", children: [] };
         }

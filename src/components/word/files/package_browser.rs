@@ -1,10 +1,17 @@
 use super::explorer::{Chevron, ExplorerIcon, FileIcon};
 use super::package::PackageSession;
-use crate::document::package::{file_version, list_files, read_file, PackageWorkspace};
+use crate::document::package::{list_files, PackageWorkspace};
 use base64::Engine as _;
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use std::collections::BTreeSet;
+
+#[derive(Clone, Copy)]
+pub(crate) struct PackageEditor {
+    pub open: Callback<String>,
+    pub selected: Memo<Option<String>>,
+    pub owner: Memo<u64>,
+}
 
 fn add_files(
     mut state: PackageSession,
@@ -65,6 +72,7 @@ fn PackageTree(
     on_select: EventHandler<String>,
     on_drop: EventHandler<(String, DragEvent)>,
 ) -> Element {
+    let selected = (use_context::<PackageEditor>().selected)();
     let mut folders = BTreeSet::new();
     let mut direct = Vec::new();
     for (path, size) in files.read().iter() {
@@ -92,56 +100,10 @@ fn PackageTree(
             }
         }
         for (path, name, size) in direct {
-            button { class: "explorer-row explorer-package-file", r#type: "button", title: "{path} · {size} 字节", "data-package-path": path.clone(),
+            button { class: if selected.as_deref() == Some(path.as_str()) { "explorer-row explorer-package-file selected" } else { "explorer-row explorer-package-file" },
+                aria_current: if selected.as_deref() == Some(path.as_str()) { "page" } else { "false" }, r#type: "button", title: "{path} · {size} 字节", "data-package-path": path.clone(),
                 onclick: move |_| on_select.call(path.clone()),
                 FileIcon { name } span { class: "explorer-label", "{path.rsplit('/').next().unwrap_or_default()}" } small { "{size} B" }
-            }
-        }
-    }
-}
-
-#[component]
-fn PackageFileEditor(path: String, on_close: EventHandler<()>) -> Element {
-    let mut state = use_context::<PackageSession>();
-    let original = use_signal(|| {
-        read_file(&state.document.peek(), &state.resources.peek(), &path).unwrap_or_default()
-    });
-    let text_file = use_hook(|| std::str::from_utf8(&original.read()).is_ok());
-    let mut draft = use_signal(|| {
-        std::str::from_utf8(&original.read())
-            .unwrap_or_default()
-            .to_string()
-    });
-    let mut error = use_signal(|| None::<String>);
-    let readonly = path == "manifest.toml" || !text_file;
-    let apply_path = path.clone();
-    rsx! {
-        div { class: "explorer-package-preview-backdrop",
-            section { class: "explorer-package-preview", role: "dialog", aria_modal: "true", aria_label: "包内文件编辑器",
-                header { strong { "{path}" } button { r#type: "button", onclick: move |_| on_close.call(()), "关闭" } }
-                p { if readonly { "此文件只读" } else { "编辑包内文件，应用后随文档包一起保存" } }
-                if text_file {
-                    textarea { class: "package-text-editor", aria_label: "包内文件内容", readonly, value: draft(), onmounted: move |event| async move { let _ = event.data().set_focus(true).await; }, oninput: move |event| draft.set(event.value()) }
-                } else if let Some(mime) = crate::storage::resource_mime(std::path::Path::new(&path)).filter(|mime| matches!(*mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif")) {
-                    img { src: crate::storage::encode_data_url(mime, &original.read()), alt: path.clone() }
-                } else { p { "二进制文件 · {original.read().len()} 字节" } }
-                if let Some(error) = error() { p { class: "explorer-error", role: "alert", "{error}" } }
-                if !readonly {
-                    button { class: "explorer-open-folder", r#type: "button", onclick: move |_| {
-                        let mut document = state.document.peek().clone();
-                        let mut resources = state.resources.peek().clone();
-                        let result = PackageWorkspace { document: &mut document, resources: &mut resources }
-                            .write(&apply_path, draft().into_bytes(), Some(&file_version(&original.read())));
-                        match result {
-                            Ok(_) => {
-                                state.document.set(document); state.resources.set(resources);
-                                state.status.set(format!("已更新 {apply_path}；保存文档包后写入磁盘"));
-                                on_close.call(());
-                            }
-                            Err(message) => error.set(Some(message)),
-                        }
-                    }, "应用修改" }
-                }
             }
         }
     }
@@ -151,7 +113,7 @@ fn PackageFileEditor(path: String, on_close: EventHandler<()>) -> Element {
 pub(super) fn PackageBrowser(busy: bool) -> Element {
     let mut state = use_context::<PackageSession>();
     let mut open = use_signal(|| true);
-    let mut selected = use_signal(|| None::<String>);
+    let editor = use_context::<PackageEditor>();
     let mut selected_folder = use_signal(String::new);
     let mut query = use_signal(String::new);
     let mut creating = use_signal(|| None::<bool>);
@@ -159,8 +121,7 @@ pub(super) fn PackageBrowser(busy: bool) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut importing = use_signal(|| false);
     use_effect(move || {
-        let _ = (state.revision)();
-        selected.set(None);
+        let _ = (editor.owner)();
         selected_folder.set(String::new());
         creating.set(None);
         error.set(None);
@@ -283,7 +244,7 @@ pub(super) fn PackageBrowser(busy: bool) -> Element {
                 if folder {
                     selected_folder.set(path);
                 } else {
-                    selected.set(Some(path));
+                    editor.open.call(path);
                 }
             }
             Err(message) => error.set(Some(message)),
@@ -363,10 +324,7 @@ pub(super) fn PackageBrowser(busy: bool) -> Element {
                         input { r#type: "search", placeholder: "筛选包内文件…", aria_label: "筛选包内全部文件", value: query(), oninput: move |event| query.set(event.value()) }
                     }
                     div { class: "explorer-tree explorer-package-tree", "data-package-folder": "",
-                        PackageTree { files: filtered, prefix: String::new(), selected_folder, on_drop, on_select: move |path| {
-                            if state.document.peek().package.as_ref().is_some_and(|package| path == package.document) {
-                                let _ = document::eval("(document.querySelector('.ProseMirror') ?? document.querySelector('.cm-content'))?.focus();");
-                            } else { selected.set(Some(path)); }
+                        PackageTree { files: filtered, prefix: String::new(), selected_folder, on_drop, on_select: move |path| { if !busy { editor.open.call(path); }
                         } }
                         if filtered.read().is_empty() { p { class: "explorer-empty", "没有匹配的包内文件" } }
                     }
@@ -375,6 +333,6 @@ pub(super) fn PackageBrowser(busy: bool) -> Element {
             }
             if let Some(error) = error() { p { class: "explorer-error", role: "alert", "{error}" } }
         }
-        if let Some(path) = selected() { PackageFileEditor { key: "{path}", path, on_close: move |_| selected.set(None) } }
+
     }
 }

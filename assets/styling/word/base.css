@@ -12,7 +12,7 @@
     height: 100vh;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 44px 38px 124px 1fr 30px;
+    grid-template-rows: 44px 34px 104px 1fr 30px;
     background: var(--ie-shell-background, #f3f4f6);
     color: var(--ie-shell-text, #111827);
     overflow: hidden;
@@ -30,7 +30,7 @@
 }
 
 .word-shell.file-mode {
-    grid-template-rows: 44px 38px minmax(0, 1fr) 30px;
+    grid-template-rows: 44px 34px minmax(0, 1fr) 30px;
 }
 
 .word-shell input,

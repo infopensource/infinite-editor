@@ -1,4 +1,6 @@
+import { normalizeResourcePath } from "../resource_path.js";
 import { findTextMatches, searchIndex } from "../text_search.js";
+import { richInsertContext, richInsertTransaction, sourceInsertContext, sourceInsertSpec } from "./text_insert.js";
 import { TextSelection } from "prosemirror-state";
 import { installDocumentZoom } from '../document_zoom.js';
 import { createPipeTableConverter } from './markdown/table_source.js';
@@ -129,13 +131,43 @@ export function installWysiwygBridge(target = window) {
       return { ok: true };
     },
     insertImage(hostId, src) {
+      return this.insertMedia(hostId, { src, alt: "粘贴的图片" });
+    },
+    sourceInsertContext,
+    sourceInsertSpec,
+    textInsertContext(hostId, code) {
       const session = sessions.get(hostId);
-      if (!session || typeof src !== "string") return { ok: false, error: "WYSIWYG 会话不存在" };
+      const editor = session?.editor;
+      if (!editor || editor.compositionActive || editor.view.composing) return null;
+      session.flushChange("wysiwyg-before-command");
+      return richInsertContext(editor.state, code, code ? "" : target.InfiniteMarkdownEditor.getValue());
+    },
+    applyTextInsert(hostId, location, payload) {
+      const session = sessions.get(hostId);
+      const editor = session?.editor;
+      if (!editor || session.dirty || editor.compositionActive || editor.view.composing) return false;
+      const tr = richInsertTransaction(editor.state, location, payload);
+      if (!tr?.docChanged) return false;
+      editor.view.dispatch(tr.scrollIntoView());
+      editor.focus();
+      return true;
+    },
+    insertMedia(hostId, { src, alt, value, block, dataUrl }) {
+      const session = sessions.get(hostId);
+      if (!session || !(src || value)) return { ok: false, error: "WYSIWYG 会话不存在" };
       const editor = session.editor;
       if (editor.compositionActive || editor.view.composing) return { ok: false, deferred: true };
       session.flushChange("wysiwyg-before-command");
-      const image = editor.state.schema.nodes.image.create({ src, alt: "粘贴的图片", title: null });
-      editor.view.dispatch(editor.state.tr.replaceSelectionWith(image, false).scrollIntoView());
+      const nodes = editor.state.schema.nodes;
+      const node = src ? nodes.image.create({ src, alt, title: null })
+        : (block ? nodes.math_block : nodes.math_inline).create({ value });
+      const transaction = editor.state.tr.replaceSelectionWith(node, false);
+      if (!transaction.docChanged) return { ok: false };
+      // Node views resolve the source synchronously during dispatch, before the
+      // Rust resource bundle is committed and sent back to the editor.
+      const key = dataUrl && normalizeResourcePath(src);
+      if (key) session.resources = { ...session.resources, [key]: dataUrl };
+      editor.view.dispatch(transaction.scrollIntoView());
       session.flushChange("wysiwyg-command", "input", true);
       editor.focus();
       return { ok: true };

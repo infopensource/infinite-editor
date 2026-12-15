@@ -1,7 +1,9 @@
-use super::chrome::{ResizeHandles, RibbonPanel, RibbonTab, StatusBar, TabsRow, TitleBar};
+use super::chrome::{
+    EditorView, ResizeHandles, RibbonPanel, RibbonTab, StatusBar, TabsRow, TitleBar,
+};
 use super::dialogs::{
-    OpenDocumentDialog, PageFurnitureDialogTemplate, UnsavedAction, UnsavedChangesDialog,
-    WarningAlert,
+    InsertDialog, InsertKind, OpenDocumentDialog, PageFurnitureDialogTemplate, UnsavedAction,
+    UnsavedChangesDialog, WarningAlert,
 };
 use super::editor::analysis::{use_document_statistics, use_markdown_source};
 use super::editor::session::run_markdown_command;
@@ -12,8 +14,7 @@ use super::editor::{prosemirror, EditorSurface};
 #[cfg(feature = "desktop")]
 use super::files::actions::{browse_document_dialog, browse_import_dialog, file_name_or};
 use super::files::actions::{
-    handle_export_document, handle_open_document_from_path, handle_save_as_document,
-    handle_save_document, save_document_now, OpenDocumentState,
+    handle_export_document, handle_save_as_document, save_document_now, sync_document_from_editor,
 };
 use super::files::backstage::FileBackstage;
 use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
@@ -24,23 +25,44 @@ use crate::theme::ThemeSettings;
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 
+use super::files::member_tabs::{apply_edits, MemberEditor, MemberKey};
+use super::files::tabs::{DocumentTabBar, DocumentTabs, Draft, LiveDraft};
+
+enum TabAction {
+    Select(u64),
+    Member(MemberKey),
+    CloseMember(MemberKey),
+    HideBody(MemberKey),
+    Close(u64),
+    Exit,
+    New {
+        package: bool,
+    },
+    #[cfg(feature = "desktop")]
+    File(crate::import::StartupDocument),
+}
+
 #[component]
 pub fn WordWorkspace() -> Element {
     let explorer = super::files::explorer::use_explorer();
     let mut active_tab = use_signal(|| RibbonTab::Home);
+    let mut ribbon_collapsed = use_signal(|| false);
+    let theme_library = super::chrome::use_paper_theme_library();
     let mut zoom = use_signal(|| 100u16);
     let mut fit_width = use_signal(|| true);
     let mut editor_mode = use_signal(|| EditorMode::Wysiwyg);
     let mut mode_switch_pending = use_signal(|| None::<(EditorMode, EditorMode, u64)>);
     let mut markdown_preview_open = use_signal(|| true);
+    let split_ratio = use_signal(|| 50u8);
     let mut document = use_signal(|| ProjectDocument::new_package(String::new()));
+    #[allow(unused_mut)] // Desktop auto-save updates the saved snapshot.
     let mut saved_document = use_signal(|| ProjectDocument::new_package(String::new()));
     let mut document_revision = use_signal(|| 0u64);
     let mut editor_revision = use_signal(|| 0u64);
     #[allow(unused_mut)]
     let mut resources = use_signal(ResourceBundle::default);
     let mut show_ruler = use_signal(|| true);
-    let mut current_location = use_signal(|| None::<DocumentLocation>);
+    let current_location = use_signal(|| None::<DocumentLocation>);
     #[allow(unused_mut)]
     let mut status_hint = use_signal(|| "就绪".to_string());
     use_context_provider(move || super::files::package::PackageSession {
@@ -51,24 +73,17 @@ pub fn WordWorkspace() -> Element {
         editor_revision,
         status: status_hint,
     });
-    let mut new_dialog_visible = use_signal(|| false);
-    let mut new_saving = use_signal(|| false);
-    let mut new_save_feedback = use_signal(String::new);
-    let mut new_request_pending = use_signal(|| false);
-    let mut close_requested = use_signal(|| false);
+    let mut tabs = use_signal(DocumentTabs::default);
+    let mut transaction_pending = use_signal(|| false);
+    let mut save_pending = use_signal(|| false);
+    let mut confirmation = use_signal(|| None::<UnsavedAction>);
+    let mut exit_reviewed = use_signal(std::collections::BTreeSet::<u64>::new);
+    let mut feedback = use_signal(String::new);
     let mut auto_save_enabled = use_signal(|| false);
     let mut auto_save_start_pending = use_signal(|| false);
     let mut auto_save_error = use_signal(|| None::<String>);
-    let mut open_pending = use_signal(|| false);
-    #[allow(unused_mut)] // Web builds only read this signal.
-    let mut import_pending = use_signal(|| false);
     let export_pending = use_signal(|| false);
-    let mut pending_import = use_signal(|| None::<ProjectDocument>);
-    #[cfg(feature = "desktop")]
-    let mut pending_drop = use_signal(|| None::<crate::import::StartupDocument>);
-    #[cfg(feature = "desktop")]
-    let mut drop_pending = use_signal(|| false);
-    let mut open_generation = use_signal(|| 0u64);
+    let mut insert_kind = use_signal(|| None::<InsertKind>);
     let mut open_dialog_visible = use_signal(|| false);
     let mut warning_alert = use_signal(|| None::<String>);
     let mut open_path_input = use_signal(String::new);
@@ -77,6 +92,7 @@ pub fn WordWorkspace() -> Element {
     let mut global_note_kind = use_signal(NoteKind::default);
     use_effect(move || {
         let revision = document_revision();
+        insert_kind.set(None);
         let pending = *mode_switch_pending.peek();
         if let Some((_, _, expected)) = pending {
             if expected != revision {
@@ -169,51 +185,77 @@ pub fn WordWorkspace() -> Element {
     });
     #[allow(unused_mut)]
     let mut browse_pending = use_signal(|| false);
-    let document_dirty = use_memo(move || *document.read() != *saved_document.read());
-    // Only the switch restarts this task. Editing does not postpone a tick.
-    // Inspect borrowed values first; clone a snapshot only when a save is due.
+    let document_dirty = use_memo(move || {
+        *document.read() != *saved_document.read() || tabs.read().members.dirty(tabs.read().active)
+    });
+    // One clock also services parked tabs whose user enabled auto-save.
     #[cfg(feature = "desktop")]
-    use_resource(move || {
-        let enabled = auto_save_enabled();
-        async move {
-            if !enabled {
-                return;
+    use_future(move || async move {
+        let period = std::time::Duration::from_secs(30);
+        let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            if *transaction_pending.peek() || *save_pending.peek() || confirmation.peek().is_some()
+            {
+                continue;
             }
-            let period = std::time::Duration::from_secs(30);
-            let mut interval =
-                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                if !*auto_save_enabled.peek() {
-                    return;
-                }
-                if *open_pending.peek()
-                    || *import_pending.peek()
-                    || *new_dialog_visible.peek()
-                    || !*document_dirty.peek()
-                {
+            let due = tabs
+                .peek()
+                .parked
+                .iter()
+                .filter(|(id, tab)| {
+                    tab.auto_save
+                        && tab.location.is_some()
+                        && (tab.dirty() || tabs.peek().members.dirty(**id))
+                })
+                .map(|(&id, _)| id)
+                .collect::<Vec<_>>();
+            for id in due {
+                let mut book = tabs.write();
+                let DocumentTabs {
+                    members, parked, ..
+                } = &mut *book;
+                let tab = parked.get_mut(&id).unwrap();
+                if let Err(error) = members.apply_owner(id, &mut tab.document, &mut tab.resources) {
+                    status_hint.set(error);
                     continue;
                 }
-                let Some(location) = current_location.peek().clone() else {
-                    continue;
-                };
-                let snapshot = document.peek().clone();
-                match crate::storage::save_document(&location, &snapshot, &resources.peek()) {
-                    Ok(()) => {
-                        saved_document.set(snapshot);
-                        auto_save_error.set(None);
-                        status_hint
-                            .set(format!("已保存 {}", file_name_or(location.path(), "文档")));
-                    }
+                let location = tab.location.as_ref().unwrap();
+                match crate::storage::save_document(location, &tab.document, &tab.resources) {
+                    Ok(()) => tab.saved = tab.document.clone(),
                     Err(error) => {
-                        status_hint.set(format!("自动保存失败：{error}"));
-                        auto_save_error.set(Some(format!(
-                            "自动保存失败：{error}。请检查后重新开启，或手动保存。"
-                        )));
-                        auto_save_enabled.set(false);
-                        return;
+                        tab.auto_save = false;
+                        status_hint.set(format!(
+                            "{} 自动保存失败：{error}",
+                            location.path().display()
+                        ));
                     }
+                }
+            }
+            if !*auto_save_enabled.peek() || !*document_dirty.peek() {
+                continue;
+            }
+            let Some(location) = current_location.peek().clone() else {
+                continue;
+            };
+            if let Err(error) = apply_edits(tabs, document, resources) {
+                status_hint.set(error);
+                continue;
+            }
+            let snapshot = document.peek().clone();
+            match crate::storage::save_document(&location, &snapshot, &resources.peek()) {
+                Ok(()) => {
+                    saved_document.set(snapshot);
+                    auto_save_error.set(None);
+                    status_hint.set(format!("已保存 {}", file_name_or(location.path(), "文档")));
+                }
+                Err(error) => {
+                    status_hint.set(format!("自动保存失败：{error}"));
+                    auto_save_error.set(Some(format!(
+                        "自动保存失败：{error}。请检查后重新开启，或手动保存。"
+                    )));
+                    auto_save_enabled.set(false);
                 }
             }
         }
@@ -234,209 +276,387 @@ pub fn WordWorkspace() -> Element {
     let paper = current_layout.paper.clone();
     let margins = current_layout.margins.clone();
 
-    let mut create_document = move || {
-        pending_import.set(None);
-        open_generation.with_mut(|value| *value = value.wrapping_add(1));
-        open_pending.set(false);
-        open_dialog_visible.set(false);
-        open_path_input.set(String::new());
-        warning_alert.set(None);
-        let blank = ProjectDocument::new_package(String::new());
-        document.set(blank.clone());
-        saved_document.set(blank);
-        resources.set(ResourceBundle::default());
-        current_location.set(None);
-        document_revision.with_mut(|value| *value = value.wrapping_add(1));
+    let mut in_table = use_signal(|| false);
+    let live = LiveDraft {
+        document,
+        saved: saved_document,
+        resources,
+        location: current_location,
+        mode: editor_mode,
+        preview: markdown_preview_open,
+        auto_save: auto_save_enabled,
+    };
+    let mut reset_surface = move || {
+        document_revision.with_mut(|revision| *revision += 1);
         editor_revision.set(0);
+        in_table.set(false);
         statistics.clear_selection();
         page_status.set(PageStatus {
             current: 1,
             total: 1,
         });
         auto_save_error.set(None);
-        auto_save_enabled.set(false);
-        new_dialog_visible.set(false);
-        status_hint.set("已新建空白文档".into());
         active_tab.set(RibbonTab::Home);
     };
-
-    let mut finish_import = move || {
-        let Some(imported) = pending_import.write().take() else {
+    let busy = move || {
+        transaction_pending()
+            || save_pending()
+            || confirmation().is_some()
+            || export_pending()
+            || auto_save_start_pending()
+            || browse_pending()
+            || mode_switch_pending().is_some()
+    };
+    let save_current = use_callback(move |_| {
+        if busy() {
             return;
-        };
-        open_generation.with_mut(|value| *value = value.wrapping_add(1));
-        document.set(imported);
-        saved_document.set(ProjectDocument::new(String::new()));
-        resources.set(ResourceBundle::default());
-        current_location.set(None);
-        document_revision.with_mut(|value| *value = value.wrapping_add(1));
-        editor_revision.set(0);
-        statistics.clear_selection();
-        page_status.set(PageStatus {
-            current: 1,
-            total: 1,
+        }
+        save_pending.set(true);
+        spawn(async move {
+            save_document_now(
+                tabs,
+                document_revision(),
+                document,
+                resources,
+                current_location,
+                status_hint,
+                saved_document,
+            )
+            .await;
+            save_pending.set(false);
         });
-        auto_save_error.set(None);
-        auto_save_enabled.set(false);
-        new_dialog_visible.set(false);
-        status_hint.set("已导入，请保存为 .ipkg".into());
-        active_tab.set(RibbonTab::Home);
+    });
+    // On exit, visit every dirty document. The dialog always names the file
+    // that Save/Discard applies to, including a previously inactive tab.
+    let mut finish_close = move |action| {
+        confirmation.set(None);
+        if action == UnsavedAction::Close {
+            exit_reviewed.write().insert(tabs.peek().active);
+            let next = tabs
+                .peek()
+                .parked
+                .iter()
+                .find(|(id, draft)| {
+                    !exit_reviewed.peek().contains(id)
+                        && (draft.dirty() || tabs.peek().members.dirty(**id))
+                })
+                .map(|(&id, _)| id);
+            if let Some(id) = next {
+                tabs.write().activate(id, live);
+                reset_surface();
+                feedback.set(String::new());
+                confirmation.set(Some(action));
+            } else {
+                super::files::close_guard::close_window();
+            }
+        } else {
+            tabs.write().close_active(live);
+            reset_surface();
+            status_hint.set("已关闭标签页".into());
+        }
     };
 
-    #[cfg(feature = "desktop")]
-    let mut open_external = move |request: crate::import::StartupDocument| match request {
-        crate::import::StartupDocument::Open(path) => {
-            handle_open_document_from_path(
-                path.to_string_lossy().into_owned(),
-                OpenDocumentState {
-                    active_tab,
-                    document,
-                    saved_document,
-                    resources,
-                    document_revision,
-                    editor_revision,
-                    current_location,
-                    status_hint,
-                    open_dialog_visible,
-                    open_pending,
-                    open_generation,
-                    warning_alert,
-                },
-            );
+    let navigate = use_callback(move |action: TabAction| {
+        if busy() {
+            if confirmation.peek().is_none() {
+                status_hint.set("请先完成当前文件操作".into());
+            }
+            return;
         }
-        crate::import::StartupDocument::Import(path) => {
-            import_pending.set(true);
-            status_hint.set("正在导入文档…".into());
-            let revision = document_revision();
-            spawn(async move {
-                let converted =
-                    super::platform::background::run(move || crate::import::import_document(&path))
-                        .await
-                        .and_then(|result| result);
-                match converted {
-                    Ok(imported) => {
-                        let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-                        let snapshot =
-                            super::platform::javascript::eval_reply::<Option<String>>(&script)
-                                .await;
-                        import_pending.set(false);
-                        if document_revision() != revision {
-                            return;
-                        }
-                        match snapshot {
-                            Ok(Some(markdown)) => document.write().markdown = markdown,
-                            Ok(None) => {}
-                            Err(error) => {
-                                status_hint.set(format!("同步文档失败：{error}"));
-                                return;
+        let active = tabs.peek().active;
+        let action = if let TabAction::Close(id) = action {
+            let sibling = tabs
+                .peek()
+                .members
+                .open
+                .iter()
+                .find(|tab| tab.key.owner == id)
+                .map(|tab| tab.key.clone());
+            if let Some(key) = sibling {
+                if id != active || tabs.peek().members.selected.is_some() {
+                    tabs.write().hidden_body.insert(id);
+                    return;
+                }
+                TabAction::HideBody(key)
+            } else {
+                action
+            }
+        } else {
+            action
+        };
+        if matches!(action, TabAction::Select(id) if id == active)
+            && tabs.peek().members.selected.is_none()
+        {
+            active_tab.set(RibbonTab::Home);
+            return;
+        }
+        if let TabAction::Member(ref key) = action {
+            if tabs.peek().members.selected.as_ref() == Some(key) {
+                return;
+            }
+        }
+        if let TabAction::CloseMember(ref key) = action {
+            let book = tabs.peek();
+            if book.members.selected.as_ref() != Some(key)
+                && book
+                    .members
+                    .open
+                    .iter()
+                    .any(|t| t.key == *key && t.edit.is_none())
+            {
+                drop(book);
+                let mut book = tabs.write();
+                book.members.open.retain(|t| t.key != *key);
+                if !book.members.open.iter().any(|t| t.key.owner == key.owner) {
+                    book.hidden_body.remove(&key.owner);
+                }
+                return;
+            }
+        }
+        if let TabAction::Close(id) = action {
+            if tabs
+                .peek()
+                .parked
+                .get(&id)
+                .is_some_and(|draft| !draft.dirty() && !tabs.peek().members.dirty(id))
+            {
+                tabs.write().parked.remove(&id);
+                tabs.write().members.remove_owner(id);
+                tabs.write().hidden_body.remove(&id);
+                let _ = document::eval(&format!("window.InfiniteMarkdownEditor?.forgetTab({id});"));
+                return;
+            }
+        }
+        if matches!(action, TabAction::Exit) {
+            exit_reviewed.write().clear();
+        }
+        transaction_pending.set(true);
+        spawn(async move {
+            let result: Result<(), String> = async {
+                let revision = document_revision();
+                let mut message = String::new();
+                let mut next_id = None;
+                #[allow(unused_mut)]
+                let mut warning = None;
+                let next = match action {
+                    TabAction::New { package } => {
+                        message = "已新建文档".into();
+                        let blank = if package {
+                            ProjectDocument::new_package(String::new())
+                        } else {
+                            ProjectDocument::new(String::new())
+                        };
+                        Some(Draft::new(blank))
+                    }
+                    #[cfg(feature = "desktop")]
+                    TabAction::File(ref request) => {
+                        if let crate::import::StartupDocument::Open(path) = request {
+                            if current_location
+                                .peek()
+                                .as_ref()
+                                .is_some_and(|l| super::files::tabs::same_file(l.path(), path))
+                            {
+                                if tabs.peek().members.selected.is_none() {
+                                    active_tab.set(RibbonTab::Home);
+                                    return Ok(());
+                                }
+                                next_id = Some(active);
+                            } else {
+                                next_id = tabs.peek().parked_at(path);
                             }
                         }
-                        pending_import.set(Some(imported));
-                        if *document.peek() != *saved_document.peek() {
-                            new_save_feedback.set(String::new());
-                            new_dialog_visible.set(true);
+                        if next_id.is_some() {
+                            None
                         } else {
-                            finish_import();
+                            status_hint.set("正在读取文档…".into());
+                            let request = request.clone();
+                            let (draft, status, alert) =
+                                super::platform::background::run(move || Draft::from_file(request))
+                                    .await??;
+                            message = status;
+                            warning = alert;
+                            Some(draft)
                         }
                     }
-                    Err(error) => {
-                        import_pending.set(false);
-                        if document_revision() == revision {
-                            status_hint.set(error);
-                        }
+                    TabAction::Member(ref key) | TabAction::CloseMember(ref key) => {
+                        next_id = (key.owner != active).then_some(key.owner);
+                        None
+                    }
+                    TabAction::Select(id) | TabAction::Close(id)
+                        if id != active || matches!(action, TabAction::Select(_)) =>
+                    {
+                        next_id = Some(id);
+                        None
+                    }
+                    _ => None,
+                };
+                // Flush after disk I/O so typing during a slow load stays with its tab.
+                let synced = sync_document_from_editor(revision, document, status_hint).await;
+                let exiting = matches!(action, TabAction::Exit);
+                if !synced && !exiting {
+                    return Ok(());
+                }
+                let previous = tabs.peek().members.selected.clone();
+                if let Some(key) = previous {
+                    if tabs.peek().members.dirty(key.owner) {
+                        let _ = tabs.write().members.apply(
+                            &key,
+                            &mut document.write(),
+                            &mut resources.write(),
+                        );
                     }
                 }
-            });
-        }
-    };
-
-    #[cfg(feature = "desktop")]
-    use_effect(move || {
-        let Some(request) = startup_request.write().take() else {
-            return;
-        };
-        match request {
-            Ok(Some(request)) => open_external(request),
-            Ok(None) => {}
-            Err(error) => status_hint.set(error),
+                if let Some(id) = next_id {
+                    tabs.write().activate(id, live);
+                    reset_surface();
+                    message = format!(
+                        "已切换到 {}",
+                        super::files::actions::document_file_name(
+                            &document.peek(),
+                            current_location.peek().as_ref()
+                        )
+                    );
+                } else if let Some(draft) = next {
+                    let reuse = active == 0
+                        && tabs.peek().members.open.is_empty()
+                        && tabs.peek().parked.is_empty()
+                        && current_location.peek().is_none()
+                        && *document.peek() == *saved_document.peek();
+                    tabs.write().open(live, draft, reuse);
+                    reset_surface();
+                    warning_alert.set(warning);
+                }
+                match &action {
+                    TabAction::Member(key) | TabAction::HideBody(key) => {
+                        if matches!(action, TabAction::HideBody(_)) {
+                            tabs.write().hidden_body.insert(key.owner);
+                        }
+                        status_hint.set(format!("已打开 {}", key.path));
+                        tabs.write().members.select(key.clone());
+                        reset_surface();
+                        return Ok(());
+                    }
+                    TabAction::CloseMember(key) => {
+                        tabs.write().members.select(key.clone());
+                        reset_surface();
+                        tabs.write().members.apply(
+                            key,
+                            &mut document.write(),
+                            &mut resources.write(),
+                        )?;
+                        tabs.write().members.open.retain(|t| t.key != *key);
+                        tabs.write().members.selected = None;
+                        tabs.write().hidden_body.remove(&key.owner);
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                let closing = match action {
+                    TabAction::Close(_) => Some(UnsavedAction::CloseTab),
+                    TabAction::Exit => Some(UnsavedAction::Close),
+                    _ => None,
+                };
+                if let Some(action) = closing {
+                    if !synced
+                        || *document.peek() != *saved_document.peek()
+                        || tabs.peek().members.dirty(tabs.peek().active)
+                    {
+                        feedback.set(if synced {
+                            String::new()
+                        } else {
+                            status_hint.peek().clone()
+                        });
+                        confirmation.set(Some(action));
+                    } else {
+                        finish_close(action);
+                    }
+                } else if !message.is_empty() {
+                    status_hint.set(message);
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                status_hint.set(error);
+            }
+            transaction_pending.set(false);
+        });
+    });
+    let open_member = use_callback(move |path| {
+        let owner = tabs.peek().active;
+        if document
+            .peek()
+            .package
+            .as_ref()
+            .is_some_and(|package| package.document == path)
+        {
+            navigate.call(TabAction::Select(owner));
+        } else {
+            navigate.call(TabAction::Member(MemberKey { owner, path }));
         }
     });
-
+    let package_owner = use_memo(move || tabs.read().active);
+    let member_path = use_memo(move || {
+        tabs.read()
+            .members
+            .selected
+            .as_ref()
+            .map(|key| key.path.clone())
+            .or_else(|| document.read().package.as_ref().map(|p| p.document.clone()))
+    });
+    use_context_provider(|| super::files::package_browser::PackageEditor {
+        open: open_member,
+        selected: member_path,
+        owner: package_owner,
+    });
+    let selected_member = tabs.read().members.selected.clone();
+    let close_window = use_callback(move |_| navigate.call(TabAction::Exit));
+    super::files::close_guard::use_window_close(close_window);
     #[cfg(feature = "desktop")]
     let mut open_dropped_paths = move |paths: Vec<std::path::PathBuf>| {
         if paths.len() != 1 {
             status_hint.set("请一次只拖入一个文件".into());
             return;
         }
-        if drop_pending()
-            || open_pending()
-            || import_pending()
-            || new_request_pending()
-            || new_saving()
-            || new_dialog_visible()
-        {
-            status_hint.set("请先完成当前文件操作".into());
+        match crate::import::classify_startup_path(paths.into_iter().next().unwrap()) {
+            Ok(request) => navigate.call(TabAction::File(request)),
+            Err(error) => status_hint.set(error),
+        }
+    };
+    let view = EditorView::current(editor_mode(), markdown_preview_open());
+
+    let on_view = move |next: EditorView| {
+        if mode_switch_pending().is_some() || tabs.peek().members.selected.is_some() {
             return;
         }
-        let request = match crate::import::classify_startup_path(paths.into_iter().next().unwrap())
-        {
-            Ok(request) => request,
-            Err(error) => {
-                status_hint.set(error);
-                return;
-            }
+        if active_tab() == RibbonTab::File {
+            active_tab.set(RibbonTab::Home);
+        }
+        let target = if next == EditorView::Rich {
+            EditorMode::Wysiwyg
+        } else {
+            markdown_preview_open.set(next == EditorView::Split);
+            EditorMode::MarkdownSource
         };
-        drop_pending.set(true);
-        let revision = document_revision();
-        spawn(async move {
-            let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-            let snapshot = super::platform::javascript::eval_reply::<Option<String>>(&script).await;
-            drop_pending.set(false);
-            if document_revision() != revision {
-                return;
-            }
-            match snapshot {
-                Ok(Some(markdown)) => document.write().markdown = markdown,
-                Ok(None) if active_tab() != RibbonTab::File => {
-                    status_hint.set("编辑器尚未准备好，请稍后重新拖入文件".into());
-                    return;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    status_hint.set(format!("同步文档失败：{error}"));
-                    return;
-                }
-            }
-            if *document.peek() != *saved_document.peek() {
-                pending_drop.set(Some(request));
-                new_save_feedback.set(String::new());
-                new_dialog_visible.set(true);
-            } else {
-                open_external(request);
-            }
-        });
+        request_editor_mode(
+            target,
+            editor_mode,
+            mode_switch_pending,
+            document,
+            document_revision,
+            editor_revision,
+            status_hint,
+        );
     };
-
     let theme_settings = theme();
     let mut shell_class = format!("word-shell {}", theme_settings.class());
-    if active_tab() == RibbonTab::File {
+    let ribbon_visible = active_tab() != RibbonTab::File && selected_member.is_none() && !ribbon_collapsed();
+    if !ribbon_visible {
         shell_class.push_str(" file-mode");
     }
     if dialog_style_b() {
         shell_class.push_str(" dialog-style-b");
     }
-    #[cfg(feature = "desktop")]
-    let drop_is_import = matches!(
-        pending_drop(),
-        Some(crate::import::StartupDocument::Import(_))
-    );
-    #[cfg(feature = "desktop")]
-    let drop_is_open = matches!(
-        pending_drop(),
-        Some(crate::import::StartupDocument::Open(_))
-    );
-    #[cfg(not(feature = "desktop"))]
-    let (drop_is_import, drop_is_open) = (false, false);
     #[cfg(all(feature = "desktop", target_os = "linux"))]
     let drop_bridge = rsx! {
         textarea {
@@ -491,21 +711,21 @@ pub fn WordWorkspace() -> Element {
             },
             "data-page-furniture": serde_json::to_string(&current_layout.page_furniture).unwrap_or_default(),
             "data-page-layout": serde_json::to_string(&current_layout).unwrap_or_default(),
+            "data-document-tab": tabs.read().active.to_string(),
+            "data-member-selected": selected_member.is_some().to_string(),
+            "data-document-revision": document_revision().to_string(),
             {drop_bridge}
             ResizeHandles {}
-            super::files::close_guard::CloseDocumentGuard {
-                requested: close_requested,
-                document,
-                saved_document,
-                resources,
-                current_location,
-                status_hint,
-                document_revision,
-                busy: open_pending() || import_pending() || new_request_pending()
-                    || new_dialog_visible() || new_saving() || auto_save_start_pending()
-                    || browse_pending() || export_pending(),
-            }
             PageFurnitureDialogTemplate {}
+            if let Some(kind) = insert_kind() {
+                InsertDialog { kind, document, resources, revision: document_revision,
+                    default_note_kind: current_layout.notes.resolve(global_note_kind()),
+                    on_close: move |_| {
+                        insert_kind.set(None);
+                        let _ = document::eval("requestAnimationFrame(() => document.querySelector('.editor-surface .ProseMirror, .editor-surface .cm-content')?.focus());");
+                    }
+                }
+            }
             TitleBar {
                 document_title: title_name.clone(),
                 dirty: document_dirty(),
@@ -515,12 +735,12 @@ pub fn WordWorkspace() -> Element {
                 auto_save_hint: auto_save_error().unwrap_or_else(|| {
                     if !cfg!(feature = "desktop") { "当前平台暂不支持自动保存到本地文件".into() }
                     else if auto_save_start_pending() { "正在保存文档；保存成功后开启自动保存".into() }
-                    else if open_pending() { "正在打开文档，自动保存已暂停".into() }
+                    else if transaction_pending() { "正在打开文档，自动保存已暂停".into() }
                     else if auto_save_enabled() { "自动保存已开启：每 30 秒检查一次，仅保存未保存的修改".into() }
                     else { "自动保存已关闭：请使用保存按钮或 Ctrl+S 保存".into() }
                 }),
                 on_toggle_auto_save: move |_| {
-                    if auto_save_start_pending() { return; }
+                    if busy() { return; }
                     auto_save_error.set(None);
                     if auto_save_enabled() {
                         auto_save_enabled.set(false);
@@ -529,7 +749,7 @@ pub fn WordWorkspace() -> Element {
                     auto_save_start_pending.set(true);
                     let revision = document_revision();
                     spawn(async move {
-                        let saved = save_document_now(document, resources, current_location, status_hint, saved_document).await;
+                        let saved = save_document_now(tabs, document_revision(), document, resources, current_location, status_hint, saved_document).await;
                         auto_save_start_pending.set(false);
                         if saved && document_revision() == revision && current_location().is_some() {
                             auto_save_enabled.set(true);
@@ -537,41 +757,91 @@ pub fn WordWorkspace() -> Element {
                     });
                 },
                 on_rename: move |name| {
+                    if busy() { return; }
                     super::files::actions::rename_document(name, document, saved_document, current_location, status_hint);
                     let mut explorer = explorer;
                     explorer.refresh.with_mut(|value| *value = value.wrapping_add(1));
                 },
-                on_save: move |_| handle_save_document(document, resources, current_location, status_hint, saved_document),
-                on_close: move |_| close_requested.set(true),
-                on_command: move |command| {
-                    if editor_mode() == EditorMode::Wysiwyg {
+                on_save: save_current,
+                on_close: close_window,
+                on_command: move |command: String| {
+                    if tabs.peek().members.selected.is_some() {
+                        if matches!(command.as_str(), "undo" | "redo") {
+                            let _ = document::eval(&format!("document.querySelector('.package-text-editor')?.focus();document.execCommand('{command}');"));
+                        }
+                    } else if editor_mode() == EditorMode::Wysiwyg {
                         prosemirror::run_command(command);
                     } else {
                         run_markdown_command(command);
                     }
                 },
             }
-            TabsRow {
-                active_tab: active_tab(),
-                on_switch: move |tab| active_tab.set(tab),
+            input {
+                id: "table-context-bridge", r#type: "hidden",
+                oninput: move |event| {
+                    let active = event.value() == "true";
+                    in_table.set(active);
+                    if !active && active_tab() == RibbonTab::Table { active_tab.set(RibbonTab::Home); }
+                }
             }
-            if active_tab() != RibbonTab::File {
-                RibbonPanel {
+            if selected_member.is_some() && active_tab() != RibbonTab::File {
+                nav { class: "tabs-row", aria_label: "包内文件",
+                    button { class: "tab-item", onclick: move |_| active_tab.set(RibbonTab::File), "文件" }
+                    span { class: "member-breadcrumb", "{title_name} / {selected_member.as_ref().unwrap().path}" }
+                }
+            } else {
+                TabsRow {
+                    in_table: in_table() && view == EditorView::Rich,
                     active_tab: active_tab(),
-                    paper_mode: paper.mode,
-                    custom_width_mm: paper.width_mm.round() as u16,
-                    custom_height_mm: paper.height_mm.round() as u16,
+                    expanded: ribbon_visible,
+                    on_switch: move |tab| {
+                        if tab != RibbonTab::File {
+                            ribbon_collapsed.set(tab == active_tab() && !ribbon_collapsed());
+                        }
+                        active_tab.set(tab);
+                    },
+                }
+            }
+            if ribbon_visible {
+                RibbonPanel {
+                    split_ratio,
+                    view, on_view, sidebar: explorer.panel, fit_width,
+                    active_tab: active_tab(),
+                    theme_library,
+                    document_revision,
+                    on_custom_theme: move |next: crate::document::CustomPaperTheme| {
+                        match next.apply(&mut document.write().layout) {
+                            Ok(()) => status_hint.set(format!("已应用「{}」", next.name)),
+                            Err(error) => status_hint.set(error),
+                        }
+                    },
+                    on_paper_theme_change: move |next: crate::document::PaperTheme| {
+                        next.apply(&mut document.write().layout);
+                        status_hint.set(format!("已应用{}，可在布局中继续调整", next.label()));
+                    },
                     show_ruler: show_ruler(),
                     default_note_kind: document.read().layout.notes.default_kind,
                     global_note_kind: global_note_kind(),
                     on_default_note_kind_change: move |kind| document.write().layout.notes.default_kind = kind,
-                    on_paper_mode_change: move |mode| document.write().layout.paper.mode = mode,
-                    on_custom_width_change: move |width| { document.write().layout.paper.width_mm = width as f32 },
-                    on_custom_height_change: move |height| { document.write().layout.paper.height_mm = height as f32 },
+                    layout: current_layout.clone(),
+                    on_layout_preset: move |preset: super::chrome::PaperPreset| {
+                        let mut doc = document.write();
+                        doc.layout.paper = preset.paper;
+                        doc.layout.margins = preset.margins;
+                        status_hint.set("已应用纸张与布局设置".into());
+                    },
                     on_toggle_ruler: move |_| show_ruler.set(!show_ruler()),
                     on_reset_zoom: move |_| { fit_width.set(false); zoom.set(100); },
                     on_editor_command: move |command| {
-                        if command == "page_furniture" {
+                        if command == "citation" {
+                            insert_kind.set(Some(InsertKind::Citation));
+                        } else if command == "code_block" {
+                            insert_kind.set(Some(InsertKind::CodeBlock));
+                        } else if command == "image" {
+                            insert_kind.set(Some(InsertKind::Image));
+                        } else if command == "formula" {
+                            insert_kind.set(Some(InsertKind::Formula));
+                        } else if command == "page_furniture" {
                             let _ = document::eval("const prepared = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host'); if (!prepared?.deferred) window.InfiniteMarkdownEditor?.openPageFurniture();");
                         } else if editor_mode() == EditorMode::Wysiwyg {
                             prosemirror::run_command(command);
@@ -605,8 +875,7 @@ pub fn WordWorkspace() -> Element {
                     editor_mode: editor_mode(),
                     current_file: current_location().map(|location| location.path().to_path_buf()),
                     has_package: document.read().package.is_some(),
-                    busy: open_pending() || import_pending() || new_request_pending()
-                        || new_saving() || new_dialog_visible() || auto_save_start_pending(),
+                    busy: busy(),
                     on_open: move |path| {
                         #[cfg(feature = "desktop")]
                         open_dropped_paths(vec![path]);
@@ -681,31 +950,12 @@ pub fn WordWorkspace() -> Element {
                         theme.set(next);
                     },
                     on_back: move |_| active_tab.set(RibbonTab::Home),
-                    on_new: move |_| {
-                        if new_request_pending() || new_saving() || import_pending() { return; }
-                        pending_import.set(None);
-                        new_request_pending.set(true);
-                        let revision = document_revision();
-                        spawn(async move {
-                            // The source controller survives leaving the File tab. Read its
-                            // latest content before deciding whether unsaved work exists.
-                            let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-                            let result = super::platform::javascript::eval_reply::<Option<String>>(&script).await;
-                            new_request_pending.set(false);
-                            if document_revision() != revision { return; }
-                            match result {
-                                Ok(markdown) => {
-                                    if let Some(markdown) = markdown { document.write().markdown = markdown; }
-                                    if *document.peek() != *saved_document.peek() {
-                                        new_save_feedback.set(String::new());
-                                        new_dialog_visible.set(true);
-                                    } else {
-                                        create_document();
-                                    }
-                                }
-                                Err(error) => status_hint.set(format!("同步文档失败：{error}")),
-                            }
-                        });
+                    on_new: move |package| navigate.call(TabAction::New { package }),
+                    on_folder: move |_| {
+                        active_tab.set(RibbonTab::Home);
+                        let mut explorer = explorer;
+                        explorer.panel.set(Some(super::files::explorer::SidebarPanel::Files));
+                        super::files::explorer::choose_folder(explorer);
                     },
                     on_open: move |_| {
                         open_dialog_visible.set(true);
@@ -716,72 +966,52 @@ pub fn WordWorkspace() -> Element {
                     on_import: move |_| {
                         #[cfg(feature = "desktop")]
                         {
-                            if import_pending() || new_saving() || new_request_pending() { return; }
-                            import_pending.set(true);
+                            if busy() { return; }
+                            browse_pending.set(true);
                             let revision = document_revision();
                             spawn(async move {
                                 let Some(path) = browse_import_dialog().await else {
-                                    import_pending.set(false);
+                                    browse_pending.set(false);
                                     return;
                                 };
-                                status_hint.set("正在导入文档…".into());
-                                let import_path = path.clone();
-                                let converted = super::platform::background::run(move || crate::import::import_document(&import_path))
-                                    .await
-                                    .and_then(|result| result);
-                                if document_revision() != revision {
-                                    import_pending.set(false);
-                                    return;
-                                }
-                                match converted {
-                                    Ok(imported) => {
-                                        let script = format!("const snapshot = window.InfiniteMarkdownEditor?.getSnapshot(); return snapshot?.documentRevision === {revision} ? snapshot.markdown : null;");
-                                        let snapshot = super::platform::javascript::eval_reply::<Option<String>>(&script).await;
-                                        import_pending.set(false);
-                                        match snapshot {
-                                            Ok(markdown) => {
-                                                if document_revision() != revision { return; }
-                                                if let Some(markdown) = markdown { document.write().markdown = markdown; }
-                                                pending_import.set(Some(imported));
-                                                if *document.peek() != *saved_document.peek() {
-                                                    new_save_feedback.set(String::new());
-                                                    new_dialog_visible.set(true);
-                                                } else {
-                                                    finish_import();
-                                                }
-                                            }
-                                            Err(error) => status_hint.set(format!("同步文档失败：{error}")),
-                                        }
-                                    }
-                                    Err(error) => {
-                                        import_pending.set(false);
-                                        status_hint.set(error);
-                                    }
+                                browse_pending.set(false);
+                                if document_revision() == revision {
+                                    navigate.call(TabAction::File(crate::import::StartupDocument::Import(path)));
                                 }
                             });
                         }
                         #[cfg(not(feature = "desktop"))]
                         status_hint.set("当前平台暂不支持系统文件对话框".into());
                     },
-                    on_save: move |_| {
-                        handle_save_document(document, resources, current_location, status_hint, saved_document);
-                    },
+                    on_save: save_current,
                     on_save_as: move |target| {
-                        handle_save_as_document(
-                            document,
-                            resources,
-                            current_location,
-                            status_hint,
-                            Some(target),
-                            saved_document,
-                        );
+                        if busy() { return; }
+                        save_pending.set(true);
+                        spawn(async move {
+                            handle_save_as_document(tabs, document_revision(), document, resources, current_location, status_hint, Some(target), saved_document).await;
+                            save_pending.set(false);
+                        });
                     },
                     on_export: move |target| {
-                        handle_export_document(target, super::files::actions::document_file_name(&document.read(), current_location().as_ref()), document, global_note_kind(), resources, status_hint, export_pending);
+                        if busy() { return; }
+                        if let Err(error) = apply_edits(tabs, document, resources) { status_hint.set(error); return; }
+                        handle_export_document(document_revision(), target, super::files::actions::document_file_name(&document.read(), current_location().as_ref()), document, global_note_kind(), resources, status_hint, export_pending);
                     },
                 }
             } else {
-                EditorSurface {
+                DocumentTabBar {
+                    tabs, name: title_name.clone(), entry: document.read().package.as_ref().map(|p| p.document.clone()), location: current_location(), dirty: document_dirty(), busy: busy(),
+                    on_member: move |key| navigate.call(TabAction::Member(key)),
+                    on_close_member: move |key| navigate.call(TabAction::CloseMember(key)),
+                    on_select: move |id| navigate.call(TabAction::Select(id)),
+                    on_close: move |id| navigate.call(TabAction::Close(id)),
+                }
+                if let Some(member) = selected_member.as_ref() {
+                    MemberEditor { key: "{member.owner}-{member.path}", member: member.clone(), tabs, saving: save_pending() || auto_save_start_pending() }
+                } else {
+                {rsx! { EditorSurface {
+                    key: "{document_revision}",
+                    split_ratio,
                     default_note_kind: current_layout.notes.resolve(global_note_kind()),
                     editor_mode: editor_mode(),
                     markdown_preview_open: markdown_preview_open(),
@@ -792,6 +1022,14 @@ pub fn WordWorkspace() -> Element {
                     editor_revision,
                     on_mount_result: move |(mode, revision, ok): (EditorMode, u64, bool)| {
                         if revision != document_revision() || mode != editor_mode() { return; }
+                        #[cfg(feature = "desktop")]
+                        if let Some(request) = startup_request.write().take() {
+                            match request {
+                                Ok(Some(request)) => navigate.call(TabAction::File(request)),
+                                Err(error) => status_hint.set(error),
+                                _ => {}
+                            }
+                        }
                         if let Some((source, target, expected)) = mode_switch_pending() {
                             if target == mode && expected == revision {
                                 mode_switch_pending.set(None);
@@ -853,6 +1091,7 @@ pub fn WordWorkspace() -> Element {
                                         std::process::id(),
                                         request.request_id,
                                     );
+                                    let revision = document_revision();
                                     spawn(async move {
                                         let script_path = serde_json::to_string(&path)
                                             .unwrap_or_else(|_| "\"\"".into());
@@ -864,7 +1103,7 @@ pub fn WordWorkspace() -> Element {
                                         if matches!(
                                             document::eval(&script).join::<bool>().await,
                                             Ok(true)
-                                        ) {
+                                        ) && revision == document_revision() {
                                             resources.write().insert(path, data_url);
                                         }
                                     });
@@ -898,52 +1137,34 @@ pub fn WordWorkspace() -> Element {
                     show_ruler: show_ruler(),
                     on_left_margin_change: move |value| { document.write().layout.margins.left_mm = value },
                     on_right_margin_change: move |value| { document.write().layout.margins.right_mm = value },
+                } } }
                 }
                 }
             }
             UnsavedChangesDialog {
-                visible: new_dialog_visible(),
-                saving: new_saving(),
-                status: new_save_feedback(),
-                action: if drop_is_open { UnsavedAction::Open }
-                    else if pending_import.read().is_some() || drop_is_import { UnsavedAction::Import }
-                    else { UnsavedAction::New },
-                on_cancel: move |_| {
-                    pending_import.set(None);
-                    #[cfg(feature = "desktop")]
-                    pending_drop.set(None);
-                    new_dialog_visible.set(false);
-                },
-                on_discard: move |_| {
-                    #[cfg(feature = "desktop")]
-                    if let Some(request) = pending_drop.write().take() {
-                        new_dialog_visible.set(false);
-                        open_external(request);
-                        return;
-                    }
-                    if pending_import.peek().is_some() { finish_import(); } else { create_document(); }
-                },
+                visible: confirmation().is_some(),
+                saving: save_pending(),
+                status: feedback(),
+                name: title_name.clone(),
+                action: confirmation().unwrap_or(UnsavedAction::CloseTab),
+                on_cancel: move |_| confirmation.set(None),
+                on_discard: move |_| { if let Some(action) = confirmation() { finish_close(action); } },
                 on_save: move |_| {
-                    if new_saving() { return; }
-                    new_saving.set(true);
-                    new_save_feedback.set(String::new());
+                    let Some(action) = confirmation() else { return; };
+                    if save_pending() { return; }
+                    save_pending.set(true);
+                    feedback.set(String::new());
                     let revision = document_revision();
                     spawn(async move {
-                        let saved = save_document_now(document, resources, current_location, status_hint, saved_document).await;
-                        new_saving.set(false);
-                        if document_revision() != revision { return; }
-                        if saved && *document.peek() == *saved_document.peek() {
-                            #[cfg(feature = "desktop")]
-                            if let Some(request) = pending_drop.write().take() {
-                                new_dialog_visible.set(false);
-                                open_external(request);
-                                return;
-                            }
-                            if pending_import.peek().is_some() { finish_import(); } else { create_document(); }
-                        } else if saved {
-                            new_save_feedback.set("保存期间文档有新修改，请再次保存或取消新建。".into());
+                        let saved = save_document_now(tabs, revision, document, resources, current_location, status_hint, saved_document).await;
+                        let synced = saved && sync_document_from_editor(revision, document, status_hint).await;
+                        save_pending.set(false);
+                        if synced && *document.peek() == *saved_document.peek() && !tabs.peek().members.dirty(tabs.peek().active) {
+                            finish_close(action);
+                        } else if synced {
+                            feedback.set("保存期间文档有新修改，请再次保存或取消。".into());
                         } else {
-                            new_save_feedback.set(status_hint.peek().clone());
+                            feedback.set(status_hint.peek().clone());
                         }
                     });
                 },
@@ -952,10 +1173,8 @@ pub fn WordWorkspace() -> Element {
                 visible: open_dialog_visible(),
                 path_input: open_path_input(),
                 browse_pending: browse_pending(),
-                open_pending: open_pending(),
+                open_pending: transaction_pending(),
                 on_close: move |_| {
-                    open_generation.with_mut(|value| *value = value.wrapping_add(1));
-                    open_pending.set(false);
                     open_dialog_visible.set(false);
                 },
                 on_path_input: move |value| open_path_input.set(value),
@@ -978,55 +1197,34 @@ pub fn WordWorkspace() -> Element {
                     }
                 },
                 on_confirm: move |_| {
-                    handle_open_document_from_path(
-                        open_path_input(),
-                        OpenDocumentState {
-                            active_tab,
-                            document,
-                            saved_document,
-                            resources,
-                            document_revision,
-                            editor_revision,
-                            current_location,
-                            status_hint,
-                            open_dialog_visible,
-                            open_pending,
-                            open_generation,
-                            warning_alert,
-                        },
-                    );
+                    #[cfg(feature = "desktop")]
+                    {
+                        let path = open_path_input();
+                        if path.trim().is_empty() { return; }
+                        open_dialog_visible.set(false);
+                        open_dropped_paths(vec![path.trim().into()]);
+                    }
+                    #[cfg(not(feature = "desktop"))]
+                    status_hint.set("当前平台暂不支持系统文件对话框".into());
                 },
             }
             WarningAlert {
                 message: warning_alert(),
                 on_close: move |_| warning_alert.set(None),
             }
-            StatusBar {
+            if let Some(member) = selected_member.as_ref() {
+                footer { class: "status-bar", span { class: "status-state", role: "status", "{status_hint}" } span { "{member.path}" } }
+            } else { StatusBar {
                 zoom,
                 fit_width,
-                editor_mode: editor_mode(),
-                markdown_preview_open: markdown_preview_open(),
+                view, on_view, seamless: paper.mode == crate::document::PaperMode::Seamless,
                 status_hint: status_hint(),
-                current_file: Some(title_name),
                 word_count: word_count(),
                 selection_active: selection_active(),
                 selected_word_count: selected_word_count(),
                 current_page: page_status.read().current,
                 total_pages: page_status.read().total,
-                on_markdown_click: move |_| {
-                    if editor_mode() == EditorMode::MarkdownSource {
-                        markdown_preview_open.set(!markdown_preview_open());
-                    } else {
-                        markdown_preview_open.set(true);
-                        request_editor_mode(EditorMode::MarkdownSource, editor_mode, mode_switch_pending,
-                            document, document_revision, editor_revision, status_hint);
-                    }
-                },
-                on_wysiwyg_click: move |_| {
-                    request_editor_mode(EditorMode::Wysiwyg, editor_mode, mode_switch_pending,
-                        document, document_revision, editor_revision, status_hint);
-                },
-            }
+            } }
         }
     }
 }

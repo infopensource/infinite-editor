@@ -1,3 +1,5 @@
+import { openAuthorsDialog } from "../../authors_dialog.js";
+import { publishFormat } from "../../ribbon_state.js";
 import { Plugin } from "prosemirror-state";
 import { lift, setBlockType, toggleMark, wrapIn } from "prosemirror-commands";
 import { redo, undo } from "prosemirror-history";
@@ -29,11 +31,56 @@ export function fontFormattingCommand(name, schema) {
   };
 }
 
+function publishRichFormat(view) {
+  if (!view.dom.ownerDocument.getElementById("selection-format-bridge")) return;
+  const { selection, storedMarks, doc } = view.state;
+  const { $from, from, to, empty } = selection;
+  const markNames = { strong: "bold", em: "italic", strike: "strike", code: "inline_code" };
+  const counts = new Map();
+  let runs = 0;
+  const collect = marks => {
+    runs++;
+    for (const mark of marks) {
+      const name = markNames[mark.type.name];
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  };
+  if (empty) collect(storedMarks ?? $from.marks());
+  else doc.nodesBetween(from, to, node => { if (node.isText) collect(node.marks); });
+  const active = new Set(), mixed = [];
+  for (const [name, count] of counts) {
+    if (count === runs) active.add(name);
+    else mixed.push(name);
+  }
+  const ancestors = { blockquote: "quote", ordered_list: "ordered_list", bullet_list: "unordered_list", code_block: "code_block" };
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const node = $from.node(depth);
+    if (ancestors[node.type.name]) active.add(ancestors[node.type.name]);
+    if (node.type.name === "list_item" && node.attrs.checked != null) active.add("task_list");
+  }
+  const parent = $from.parent;
+  const style = parent.type.name === "heading" ? "heading" + parent.attrs.level
+    : parent.isTextblock && parent.type.name === "paragraph" ? "paragraph" : "";
+  const values = selectionAlignments(view.state, position => {
+    const dom = view.nodeDOM(position);
+    if (dom?.nodeType !== 1) return "left";
+    const { textAlign, direction } = dom.ownerDocument.defaultView.getComputedStyle(dom);
+    if (textAlign === "center" || textAlign === "justify" || textAlign === "left" || textAlign === "right") {
+      return textAlign;
+    }
+    return (textAlign === "end") === (direction !== "rtl") ? "right" : "left";
+  });
+  if (values.size === 1) active.add("align_" + [...values][0]);
+  else for (const value of values) mixed.push("align_" + value);
+  publishFormat(view.dom.ownerDocument, active, style, mixed);
+}
+
 export function fontToolbarPlugin() {
   return new Plugin({
     view(view) {
       const document = view.dom.ownerDocument;
       const update = () => {
+        publishRichFormat(view);
         const controls = document.querySelectorAll("[data-font-control]");
         if (!controls.length) return;
         const { from, to, empty, $from } = view.state.selection;
@@ -64,7 +111,10 @@ export function fontToolbarPlugin() {
         }
       };
       const observer = new document.defaultView.MutationObserver(update);
-      observer.observe(document.querySelector(".ribbon-panel")?.parentElement ?? document.body, { childList: true, subtree: true });
+      const ribbon = document.querySelector(".ribbon-panel");
+      if (ribbon) observer.observe(ribbon, { childList: true, subtree: true });
+      const surface = view.dom.closest(".infinite-pm-surface");
+      if (surface) observer.observe(surface, { attributes: true, attributeFilter: ["class", "style"] });
       const onBlur = event => { if (event.target.matches?.("[data-font-control]")) update(); };
       document.addEventListener("focusout", onBlur);
       update();
@@ -179,6 +229,19 @@ export function toolbarCommands(schema) {
     hard_break: blocks.hardBreak(),
     horizontal_rule: blocks.horizontalRule(),
     page_break: blocks.pageBreak(),
+    abstract: blocks.abstract(),
+    authors: (state, dispatch, view) => {
+      if (!dispatch || !view) return true;
+      openAuthorsDialog({
+        ownerDocument: view.dom.ownerDocument,
+        onSave(data) {
+          if (view.isDestroyed || view.state.doc !== state.doc) return false;
+          return blocks.authors(data)(view.state, transaction => dispatch(transaction.setMeta("infinite-structural-command", true)));
+        },
+        onClose: () => { if (!view.isDestroyed) view.focus(); },
+      });
+      return true;
+    },
     heading1: toggleHeading(schema, 1),
     heading2: toggleHeading(schema, 2),
     heading3: toggleHeading(schema, 3),
@@ -191,19 +254,3 @@ export function toolbarCommands(schema) {
 
 // The ribbon lives outside ProseMirror; expose the current textblock selection
 // on its alignment buttons without moving focus away from the document.
-export function alignmentToolbarPlugin() {
-  return new Plugin({
-    view(view) {
-      const update = () => {
-        const values = selectionAlignments(view.state);
-        for (const button of view.dom.ownerDocument.querySelectorAll("[data-paragraph-alignment]")) {
-          const active = values.size === 1 && values.has(button.dataset.paragraphAlignment);
-          button.setAttribute("aria-pressed", String(active));
-          button.classList.toggle("active", active);
-        }
-      };
-      update();
-      return { update };
-    },
-  });
-}

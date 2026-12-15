@@ -32,9 +32,9 @@
     caret-color: #174f7e;
     overflow-wrap: anywhere;
     word-break: break-word;
-    /* Avoid leaving a single trailing word/character on a page. Chromium's
-       pretty wrapping keeps short final lines with the following content. */
-    text-wrap: pretty;
+    /* Fill the available line width, as preview and PDF do. WebKit's pretty
+       wrapping can shorten every line of an otherwise left-aligned paragraph. */
+    text-wrap: wrap;
     /* Typora-style editing view: show source newlines and repeated spaces. */
     white-space: break-spaces;
 }
@@ -912,3 +912,12 @@
 .infinite-link-tooltip-address { overflow-wrap: anywhere; white-space: pre-wrap; color: var(--ie-accent-text, #235b89); }
 .infinite-link-tooltip-hint { display: flex; align-items: center; gap: 5px; margin-top: 6px; color: var(--ie-muted-text, #687789); font-size: 11px; }
 .infinite-link-tooltip kbd { padding: 0 5px; border: 1px solid var(--ie-panel-border, #d5dde5); border-radius: 4px; background: var(--ie-control-background, #fff); font: inherit; }
+
+.infinite-pm-host pre[data-code-info]::before {
+    content: attr(data-code-info);
+    display: block;
+    margin-bottom: 6px;
+    font: 600 11px/1.4 system-ui, sans-serif;
+    color: var(--ie-muted-text, #52647a);
+    user-select: none;
+}

@@ -1,3 +1,5 @@
+import { parsePaperBlock } from "./paper_block.js";
+import { remarkReferenceBackend } from "./backend.js";
 import { BLOCK_METADATA, blockMetadata } from "./block_metadata.js";
 import { parseFontSpan } from "../../font_format.js";
 import { isTableMetadata } from "../tables/format.js";
@@ -14,7 +16,7 @@ const AST_LEAF_KINDS = new Set([
 const PM_LEAF_TYPES = new Set([
   "code_block", "math_inline", "hard_break", "image", "math_block", "horizontal_rule",
   "page_break", "link_definition", "opaque_block", "opaque_inline",
-  "footnote_reference",
+  "footnote_reference", "authors",
 ]);
 
 function astLeaves(documentNode) {
@@ -53,7 +55,7 @@ function astLeaves(documentNode) {
 function proseMirrorLeaves(documentNode) {
   const output = [];
   const visit = (node, position, inTable = false) => {
-    if (node.type.name === "table") {
+    if (["table", "abstract", "author"].includes(node.type.name)) {
       output.push({ node, from: position, to: position + node.nodeSize });
       inTable = true;
     }
@@ -95,6 +97,7 @@ function sourceContentRange(markdown, leaf) {
 }
 
 function compatible(astNode, pmNode) {
+  if (astNode.kind === "opaque_block" && pmNode.type.name === "opaque_block") return true;
   const expected = {
     text: "text",
     code_inline: "text",
@@ -109,7 +112,7 @@ function compatible(astNode, pmNode) {
     definition: "link_definition",
     footnote_reference: "footnote_reference",
     table: "table",
-    opaque_block: "opaque_block",
+    opaque_block: ["abstract", "author", "authors"].includes(astNode.syntax) ? astNode.syntax : "opaque_block",
     opaque_inline: "opaque_inline",
   }[astNode.kind];
   return expected === pmNode.type.name;
@@ -222,6 +225,7 @@ export class MarkdownPositionMapper {
     let pmIndex = 0;
     let noteDefinitions;
     let hasGrid = false;
+    let paperContext;
     for (const astItem of astItems) {
       const html = astItem.node.kind === "opaque_block" && astItem.node.syntax === "html"
         && /^\s*<table(?=[\s>])/i.test(astItem.node.source);
@@ -232,6 +236,31 @@ export class MarkdownPositionMapper {
       }
       if (pmIndex >= pmItems.length) break;
       const pmItem = pmItems[pmIndex];
+      if (["abstract", "author"].includes(pmItem.node.type.name)) {
+        pmIndex++;
+        while (pmIndex < pmItems.length && pmItems[pmIndex].from < pmItem.to) pmIndex++;
+        const paper = parsePaperBlock(astItem.node.source);
+        if (paper) {
+          const { body, bodyOffset } = paper;
+          const innerDoc = documentNode.type.create(null, pmItem.node.content);
+          if (!paperContext) {
+            paperContext = { links: ast.children.filter(node => node.kind === 'definition').map(node => node.source).join('\n'), notes: new Set() };
+            const visit = nodes => { for (const node of nodes) {
+              if (node.kind === 'footnote_definition') paperContext.notes.add(node.identifier);
+              if (node.children) visit(node.children);
+            } };
+            visit(ast.children);
+          }
+          const innerAst = remarkReferenceBackend.parse(body, paperContext);
+          const mapping = new MarkdownPositionMapper(innerAst, innerDoc, body);
+          const base = astItem.range.from + bodyOffset;
+          for (const segment of mapping.segments) this.segments.push({
+            ...segment, sourceFrom: base + segment.sourceFrom, sourceTo: base + segment.sourceTo,
+            pmFrom: pmItem.from + 1 + segment.pmFrom, pmTo: pmItem.from + 1 + segment.pmTo,
+          });
+        }
+        continue;
+      }
       if (pmItem.node.type.name === "table") {
         pmIndex++;
         if (html || grid) {

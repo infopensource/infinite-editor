@@ -21,7 +21,7 @@ pub(crate) fn OpenDocumentDialog(
                 class: "dialog-card",
                 header { class: "dialog-header",
                     DialogTitle { class: "open-document-title", "打开文档" }
-                    p { role: "status", if open_pending { "正在读取文档，请稍候…" } else { "选择文档文件，正文使用 UTF-8 编码。" } }
+                    p { role: "status", if open_pending { "正在读取文档，请稍候…" } else { "Markdown 打开为独立文档，.ipkg 打开包内正文和资源。每份文档使用一个标签页。" } }
                 }
                 div { class: "dialog-body",
                     label { class: "dialog-label", "文件路径" }
@@ -29,7 +29,7 @@ pub(crate) fn OpenDocumentDialog(
                         input {
                             class: "dialog-input",
                             r#type: "text",
-                            value: path_input,
+                            value: path_input.clone(),
                             placeholder: "输入绝对路径或点击右侧浏览",
                             oninput: move |evt| on_path_input.call(evt.value()),
                         }
@@ -37,7 +37,7 @@ pub(crate) fn OpenDocumentDialog(
                             class: "dialog-browse-btn",
                             disabled: browse_pending || open_pending,
                             onclick: move |_| on_browse.call(()),
-                            if browse_pending { "浏览中" } else { "..." }
+                            if browse_pending { "浏览中" } else { "浏览" }
                         }
                     }
                 }
@@ -49,7 +49,7 @@ pub(crate) fn OpenDocumentDialog(
                     }
                     button {
                         class: "dialog-btn primary",
-                        disabled: open_pending,
+                        disabled: open_pending || browse_pending || path_input.trim().is_empty(),
                         onclick: move |_| on_confirm.call(()),
                         if open_pending { "正在打开…" } else { "打开" }
                     }

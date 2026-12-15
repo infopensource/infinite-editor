@@ -6,4 +6,6 @@ pub(super) mod explorer;
 mod outline;
 pub(super) mod package;
 
-mod package_browser;
+pub(super) mod package_browser;
+pub(super) mod tabs;
+pub(super) mod member_tabs;

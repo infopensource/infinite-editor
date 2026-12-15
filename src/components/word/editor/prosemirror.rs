@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{MARKDOWN_DOCUMENT_BRIDGE_ID, PAGE_STATUS_BRIDGE_ID, SELECTION_STATUS_BRIDGE_ID};
-use crate::document::render::{embedded_font_css, escape_css_string};
+use crate::document::render::embedded_font_css;
 
 pub(crate) const PROSEMIRROR_HOST_ID: &str = "infinite-prosemirror-host";
 static NEXT_MOUNT_ID: AtomicU64 = AtomicU64::new(1);
@@ -166,15 +166,15 @@ pub(crate) fn ProseMirrorSurface(
     let mut synchronized_document = use_signal(|| Some(document_revision()));
     let layout = use_memo(move || document.read().layout.clone());
     let font_css = use_memo(move || embedded_font_css(&layout.read(), &resources.read()));
-    let typography = layout.read().typography.clone();
+    let layout = layout.read();
+    let paper_theme_class = layout.paper_theme_class();
+    let paper_language = layout.paper_language();
     let default_note_kind = default_note_kind.as_str();
     let surface_style = format!(
-        "{page_style} --document-note-default: {default_note_kind}; --document-font-family: \"{}\"; --document-font-size: {:.3}pt; --document-line-height: {:.3}; --document-paragraph-spacing: {:.3}pt;",
-        escape_css_string(&typography.body_font),
-        typography.body_font_size_pt,
-        typography.line_height,
-        typography.paragraph_spacing_pt,
+        "{page_style} --document-note-default:{default_note_kind};{}",
+        layout.paper_typography_css(),
     );
+    drop(layout);
 
     use_effect(move || {
         let revision = document_revision();
@@ -207,8 +207,9 @@ pub(crate) fn ProseMirrorSurface(
 
     rsx! {
         section {
-            class: if seamless { "infinite-pm-surface seamless" } else { "infinite-pm-surface paged" },
+            class: format!("infinite-pm-surface {} {paper_theme_class}", if seamless { "seamless" } else { "paged" }),
             style: surface_style,
+            lang: paper_language,
             if !font_css.read().is_empty() {
                 style { "{font_css}" }
             }

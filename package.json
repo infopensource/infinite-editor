@@ -2,6 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:paper-presets-browser": "dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --paper-presets",
     "build:editor": "esbuild web/editor.js --bundle --minify --format=iife --outfile=assets/editor.bundle.js",
     "build:wysiwyg": "esbuild web/wysiwyg/bridge.js --bundle --minify --format=iife --outfile=assets/wysiwyg.bundle.js",
     "build:document-renderer": "esbuild web/document_renderer/index.js --bundle --minify-identifiers --minify-whitespace --format=iife --outfile=assets/document_renderer.js",
@@ -9,7 +10,10 @@
     "build": "npm run build:editor && npm run build:wysiwyg && npm run build:document-renderer && npm run build:math && npm run build:plugins",
     "test:plugins-browser": "npm run build:plugins && npm run build:editor && npm run build:wysiwyg && dx build --web --no-default-features --features web --offline && node scripts/test-plugins-browser.mjs",
     "test:editor": "npm run test:plugins && node --test web/*.test.js",
+    "test:templates-browser": "npm run build:editor && npm run build:wysiwyg && npm run build:document-renderer && dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --templates",
+    "test:ribbon-browser": "npm run build:editor && npm run build:wysiwyg && dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --ribbon",
     "test:font-format-browser": "npm run build:editor && npm run build:wysiwyg && dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --font-format",
+    "test:paper-themes-browser": "npm run build:editor && npm run build:wysiwyg && npm run build:document-renderer && CARGO_BUILD_JOBS=1 dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --paper-themes",
     "test:links-browser": "node scripts/test-pagination-browser.mjs links",
     "test:close-browser": "dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --close",
     "test:lists-browser": "node scripts/test-pagination-browser.mjs list-editing",

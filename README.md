@@ -48,6 +48,78 @@ documents that follow the editor default. Desktop stores it as
 `endnote`. Changing it applies to inheriting documents without marking their
 content or layout as modified.
 
+## Document templates
+
+Choose a template under **排版** to change the layout without editing the
+Markdown. Try the [official notice](examples/official.md) or the bilingual
+[newspaper](examples/newspaper.md). The newspaper uses a full-width headline,
+a drop cap, and two balanced columns. Narrow previews use one column.
+Paged editing and PDF use one column throughout documents containing tables
+or footnote definitions to preserve their layout.
+
+In the desktop app, export a PDF from **文件 → 导出 → PDF 精确版式**.
+Open **更多模板** for the journal layout and three single-column
+styles inspired by Physical Review, Nature, and PLOS ONE. Physical Review
+uses compact serif text on US Letter. Nature uses a larger serif title and
+sans-serif section headings. PLOS ONE uses double-spaced manuscript text.
+These presets cover typography and layout. Use the journal's current submission
+instructions for required sections, references, and supplementary material.
+Try the [English manuscript sample](examples/academic-paper-en.md).
+
+Select **导入模板** to import a UTF-8 `.ietheme` or `.toml` file (up to 16 KiB).
+An imported theme joins the local theme library and applies to the current
+document. The document also stores the applied settings, so a saved layout or
+package opens with the same theme on another machine. Reimporting the same
+`id` updates the library entry. Removing a library entry leaves saved documents
+and the current layout with their applied settings.
+
+Author a theme from [Field Notes](examples/themes/field-notes.ietheme). The
+top-level keys are `version = 1`, a lowercase `id` made of letters, digits,
+and hyphens, and a display `name`. The optional `[style]` table accepts:
+
+| Settings | Values |
+| --- | --- |
+| `paper`, `language` | `a4`, `a5`, `letter` / `english`, `chinese` |
+| `font`, `heading_font` | `times`, `georgia`, `sans`, `cjk-serif`, `cjk-sans` |
+| `body_size_pt`, `title_size_pt`, `section_size_pt` | 8–18, 14–32, and 10–20 pt |
+| `line_height`, `paragraph_spacing_pt` | 1.15–2.5, and 0–20 pt |
+| `margin_mm`, `body_indent_em` | 14–32 mm, and 0–3 em |
+| `title_alignment`, `section_alignment`, `abstract_alignment` | `start` or `center` |
+| `abstract_style`, `abstract_label` | `plain`, `ruled`, or `tinted` / label text |
+| `section_rule`, `hyphenation`, `accent` | Booleans for rule and hyphenation / `#RRGGBB` for accent |
+
+The format accepts these settings directly and does not run CSS or scripts from
+a theme file. Unspecified settings use the version 1 defaults. Automatic
+hyphenation uses the browser's language dictionaries.
+
+Use **插入 → 作者** to enter authors, affiliations, and correspondence in a
+form. You can also write `<authors>` directly below the paper title. Each row uses a
+self-closing tag. Authors refer to affiliations by ID, and the optional
+`email` field marks a corresponding author.
+
+```markdown
+<authors>
+<author name="Lin Chen" affiliations="cs, lab" email="lin@example.org" />
+<author name="Sam Lee" affiliations="cs" />
+
+<affiliation id="cs" name="Example University" />
+<affiliation id="lab" name="Example Institute" />
+</authors>
+```
+
+Affiliation numbers follow the order in which authors first use them.
+Use **编辑作者** in rich editing to edit the fields and reorder people. A singular
+`<author>` block is also supported for free-form Markdown bylines.
+See the [English manuscript sample](examples/academic-paper-en.md).
+
+Use **插入 → 摘要** to insert an abstract. In rich editing, select **编辑标题**
+next to the abstract to change its title. In source mode, use
+`<abstract title="Research summary">` and `</abstract>`, with blank lines
+around the block. Markdown, math and references work inside it.
+An omitted or empty title uses the theme’s default abstract label. The title is used in preview and PDF. See
+[the sample paper](examples/academic-paper.md). The theme gallery uses static
+miniatures and keeps the existing editor and document history when switching.
+
 ## Document formats
 
 The [Chinese table and notes manual](document/TABLE_EDITING.md) covers grid tables, notes inside cells, and pagination and layout metadata.
@@ -74,13 +146,13 @@ present and otherwise uses the default A4 layout. Saving a loose document writes
 both files. Markdown-only export remains available for interoperability.
 On desktop, dropping one supported file onto the editor opens it through the
 same path as **Open With**. Markdown and `.ipkg` retain their file location;
-PDF and Office documents are imported as unsaved documents. If the current
-document has unsaved changes, the editor asks whether to save, discard, or
-cancel before replacing it. Linux file managers that provide a `file://` URL
+PDF and Office documents are imported into new Markdown tabs. Opening a folder
+sets the explorer root. Opening a document adds a tab or focuses its existing
+tab, preserving drafts in the other tabs. Linux file managers that provide a `file://` URL
 instead of a file object are handled the same way.
 
 Closing the desktop window (including a system close request such as Alt+F4)
-checks the latest editor content for unsaved changes. Choose **Save and exit**,
+checks all open documents for unsaved changes. Choose **Save and exit**,
 **Don't save**, or **Cancel**. Cancelling the save dialog or a failed save keeps
 the editor open; changes made during saving must be saved before exiting.
 
@@ -162,7 +234,9 @@ paragraphs in the WYSIWYG view.
 Unmarked notes such as `[^1]` or `[^source]` default to **endnotes**, retaining
 their existing editable position in the document. Endnotes are never moved to
 the end automatically. Identifiers of the form `[^f1]`, `[^f2]`, etc. explicitly
-select **footnotes**; `[^e1]`, `[^e2]`, etc. explicitly select **endnotes**.
+select **footnotes** and display as [1], [2], etc. Write `[^\f1]` in both the
+reference and definition to show [f1]. Identifiers of the form
+`[^e1]`, `[^e2]`, etc. explicitly select **endnotes**.
 Other identifiers use **布局 → 默认注释类型**, which offers **跟随全局**, **脚注**,
 and **尾注**. New documents and layouts without a note setting inherit the editor
 default. An explicit document override is saved in its layout file and `.ipkg`
@@ -236,8 +310,8 @@ selectable text. Seamless documents use A4 for editable Office output.
 
 PNG and JPEG export use the same browser layout at 150 DPI. One page uses the
 selected filename; multiple pages use `proposal-1.png`, `proposal-2.png`, etc.
-The **长图 PNG** option always uses the WYSIWYG editor's Seamless layout:
-1120 CSS pixels wide, rendered at 2× resolution, without page gaps, header/footer
+The **长图 PNG** option uses continuous layout exported at
+1120 CSS pixels wide and 2× resolution, without page gaps, header/footer
 repetition, or page-break markers. Vertical tiles are streamed into one PNG
 to avoid a full-document screenshot buffer. Choosing PNG while already in
 Seamless mode also produces a long image. Export doesn't change the editor's
@@ -379,11 +453,11 @@ validated `infinite-editor-package` manifest, its document/layout entries, and
 arbitrary files or directories. Unrecognized binary attachments survive saving
 and Save As. Existing `.infdoc` and `.idoc` packages remain readable; opening an
 Idris `.ipkg` does not convert it or treat its text as an Infinite workspace.
-Normal Save converts an opened Markdown source through the IPKG save dialog; Markdown projects remain an explicit Save As/export option.
+Save writes each tab back to its original format. Choose **Save As** to convert between a Markdown project and a portable document package.
 
 The file explorer shows the live workspace tree, including generated manifest,
-body, layout, images, fonts, and other attachments. Text and supported images can
-be previewed. Workspace file changes are staged in the document and committed by
+body, layout, images, fonts, and other attachments. Open a member in its own tab to edit UTF-8 text, Markdown source, layout TOML,
+or the manifest. Images have a preview and binary files have a hex editor. Workspace file changes are staged in the document and committed by
 Save/autosave; they participate in the document's unsaved-change check.
 
 The reusable Rust API is `document::package::PackageWorkspace`: `list`, `read`,

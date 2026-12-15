@@ -1,3 +1,5 @@
+import { parseAuthors } from "./authors.js";
+import { parsePaperBlock } from "./paper_block.js";
 import { Fragment } from "prosemirror-model";
 import { assertInfiniteAst } from "./infinite_ast.js";
 import { blockMetadata } from "./block_metadata.js";
@@ -8,19 +10,28 @@ import { readHtmlTable, tableNoteDefinitions } from "../tables/html.js";
 import { collectGridNoteIds, remarkReferenceBackend } from "./backend.js";
 import { readGridTable } from "../tables/grid.js";
 
+function findContextForPaperBlock(nodes, notes) {
+  for (const node of nodes) {
+    if (node.kind === 'footnote_definition') notes.add(node.identifier);
+    if (node.children) findContextForPaperBlock(node.children, notes);
+  }
+}
+
 function withMark(nodes, mark) {
   return nodes.map((node) => node.mark(mark.addToSet(node.marks)));
 }
 
-function definitionMap(documentNode) {
-  return new Map(documentNode.children
-    .filter((node) => node.kind === "definition")
-    .map((node) => [node.identifier.toLowerCase(), node]));
+function definitionMap(documentNode, inherited) {
+  const definitions = new Map(inherited?.definitions);
+  for (const node of documentNode.children) {
+    if (node.kind === "definition") definitions.set(node.identifier.toLowerCase(), node);
+  }
+  return definitions;
 }
 
 export function documentFromInfiniteAst(input, schema, inherited = null) {
   const documentNode = assertInfiniteAst(input);
-  const definitions = definitionMap(documentNode);
+  const definitions = definitionMap(documentNode, inherited);
   let noteDefinitions;
   let gridContext;
   const grids = new WeakMap();
@@ -192,6 +203,20 @@ export function documentFromInfiniteAst(input, schema, inherited = null) {
         )];
       }
       case "opaque_block":
+        if (node.syntax === "authors") {
+          const paper = parsePaperBlock(node.source);
+          const data = paper?.tag === "authors" ? parseAuthors(paper.body) : null;
+          return data ? [schema.nodes.authors.create({ data })] : [opaque("opaque_block", node)];
+        }
+        if (node.syntax === "abstract" || node.syntax === "author") {
+          const paper = parsePaperBlock(node.source);
+          if (paper?.tag === node.syntax) {
+            const context = { definitions, notes: new Set(inherited?.notes), links: [...definitions.values()].map(value => value.source).filter(Boolean).concat(inherited?.links || []).join("\n") };
+            findContextForPaperBlock(documentNode.children, context.notes);
+            const content = documentFromInfiniteAst(remarkReferenceBackend.parse(paper.body, context), schema, context);
+            return [schema.nodes[paper.tag].create(paper.tag === "abstract" ? { title: paper.title } : null, content.content)];
+          }
+        }
         if (node.syntax === "grid_table") {
           const grid = gridFrom(node);
           if (grid) {

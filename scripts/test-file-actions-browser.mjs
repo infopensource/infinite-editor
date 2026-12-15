@@ -76,7 +76,22 @@ try {
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
   await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
-  if (process.argv.includes('--explorer-layout')) {
+  if (process.argv.includes('--templates')) {
+    const { testTemplates } = await import('./templates-browser.mjs');
+    const result = await testTemplates({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--text-insert')) {
+    const { testTextInsert } = await import('./text-insert-browser.mjs');
+    const result = await testTextInsert({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--ribbon')) {
+    const { testRibbon } = await import('./ribbon-browser.mjs');
+    const result = await testRibbon({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--explorer-layout')) {
     const { testExplorerLayout } = await import('./responsive-browser.mjs');
     const result = await testExplorerLayout({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
     if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
@@ -95,6 +110,16 @@ try {
     const { testTableEditor } = await import('./table-editor-browser.mjs');
     const result = await testTableEditor({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
     if (exceptions.length) throw new Error(exceptions.join('\n'));
+    console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--paper-presets')) {
+    const { testPaperPresets } = await import('./paper-presets-browser.mjs');
+    const result = await testPaperPresets({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--paper-themes')) {
+    const { testPaperThemes } = await import('./paper-themes-browser.mjs');
+    const result = await testPaperThemes({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
     console.log(JSON.stringify(result, null, 2));
   } else if (process.argv.includes('--font-format')) {
     const host = 'infinite-prosemirror-host';
@@ -337,32 +362,40 @@ try {
   // Immediately leave the editor, exercising its final pending change.
   await enterFile();
   await evaluate(`document.getElementById('file-new').click()`);
-  await until(`!!document.getElementById('new-document-dialog')`, 'Missing unsaved-changes confirmation');
-  if (!await evaluate(`(() => {
-    const dialog = document.getElementById('new-document-dialog');
-    const header = dialog.querySelector('.dialog-header').getBoundingClientRect();
-    const footer = dialog.querySelector('.dialog-footer').getBoundingClientRect();
-    return !dialog.querySelector('.dialog-body, .new-document-feedback') && footer.top - header.bottom < 3;
-  })()`)) throw new Error('Empty status area leaves a gap in New confirmation');
-  await evaluate(`document.getElementById('new-cancel').click()`);
-  await until(`!document.getElementById('new-document-dialog')`, 'Cancel did not dismiss');
-  if (!await evaluate(`window.InfiniteMarkdownEditor.getValue().includes('需要保留的内容')`)) throw new Error('Cancel lost content');
-  await evaluate(`document.getElementById('file-new').click()`);
-  await until(`!!document.getElementById('new-save')`, 'Confirmation did not reopen');
+  const dirtyTab = `[...document.querySelectorAll('.document-tab')].find(t => t.textContent.includes('旧文档标题'))`;
+  const tabCount = `document.querySelectorAll('.document-tab').length`;
+  const ready = `!!document.querySelector('.ProseMirror') && !document.querySelector('[data-slot="dialog-content"]')`;
+  await until(`${tabCount} === 2 && ${ready} && window.InfiniteMarkdownEditor.getValue() === ''`, 'New did not open a second tab');
+  if (!await evaluate(`${dirtyTab}.querySelector('[aria-label="有未保存修改"]') !== null && !window.InfiniteMarkdownEditor.historyStatus().undo`)) throw new Error('New tab inherited history or previous tab lost its dirty marker');
+  await evaluate(`${dirtyTab}.querySelector('.document-tab-select').click()`);
+  await until(`${ready} && document.querySelector('.ProseMirror').textContent.includes('需要保留的内容')`, 'Switch lost pending rich edits');
+  if (!await evaluate(`window.InfiniteMarkdownEditor.historyStatus().undo`)) throw new Error('Switch lost undo history');
+  const split = `[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown'))`;
+  await evaluate(`${split}.click()`);
+  await until(`document.querySelector('.cm-content')?.textContent.includes('需要保留的内容') && !document.querySelector('[data-slot="dialog-content"]')`, 'Source mode did not load the draft');
+  await enterFile();
+  await evaluate(`[...document.querySelectorAll('.file-nav-item')].find(b => b.textContent.includes('新建 Markdown')).click()`);
+  await until(`${ready} && ${tabCount} === 3 && document.querySelector('.document-tab.active').textContent.includes('.md')`, 'Markdown draft did not open');
+  await evaluate(`document.querySelector('.ProseMirror').focus()`);
+  await send('Input.insertText', { text: '独立 Markdown 草稿' }, sessionId);
+  await evaluate(`document.querySelector('.window-btn.close').click()`);
+  await until(`document.getElementById('close-document-dialog')?.textContent.includes('.md')`, 'Window close missed active Markdown changes');
+  await evaluate(`document.getElementById('close-discard').click()`);
+  await until(`document.getElementById('close-document-dialog')?.textContent.includes('旧文档标题')`, 'Window close missed a background draft');
+  await evaluate(`document.getElementById('close-cancel').click()`);
+  const sourceReady = `!!document.querySelector('.cm-content') && !document.querySelector('[data-slot="dialog-content"]')`;
+  await until(`${sourceReady} && ${tabCount} === 3 && document.querySelector('#markdown-math-preview')?.textContent.includes('需要保留的内容')`, 'Cancel exit did not restore source mode and its preview');
+  const closeDirtyTab = `${dirtyTab}.querySelector('.document-tab-close').click()`;
+  await evaluate(closeDirtyTab);
+  await until(`!!document.getElementById('new-document-dialog')`, 'Dirty tab closed without asking');
   await evaluate(`document.getElementById('new-save').click()`);
-  await until(`document.getElementById('new-document-dialog')?.textContent.includes('不支持') && !document.getElementById('new-save').disabled`, 'Unsupported web save did not preserve dialog');
-  if (!await evaluate(`window.InfiniteMarkdownEditor.getValue().includes('需要保留的内容')`)) throw new Error('Failed save lost content');
+  await until(`document.getElementById('new-document-dialog')?.textContent.includes('不支持') && !document.getElementById('new-save').disabled`, 'Save failure dismissed tab');
   await evaluate(`document.getElementById('new-cancel').click()`);
-  await until(`!document.getElementById('new-document-dialog')`, 'Cannot cancel after save failure');
-  await evaluate(`document.getElementById('file-new').click()`);
-  await until(`!!document.getElementById('new-document-dialog')`, 'Cannot reopen after save failure');
-  if (await evaluate(`!!document.querySelector('#new-document-dialog .new-document-feedback')`)) throw new Error('Old save error leaked into a new confirmation');
-  const oldRevision = await evaluate(`window.InfiniteMarkdownEditor.getSnapshot().documentRevision`);
+  await until(`${sourceReady} && window.InfiniteMarkdownEditor.getValue().includes('需要保留的内容')`, 'Cancel close lost edits');
+  await evaluate(closeDirtyTab);
+  await until(`!!document.getElementById('new-discard')`, 'Cannot close tab after cancelling');
   await evaluate(`document.getElementById('new-discard').click()`);
-  await until(`!!document.querySelector('.ProseMirror') && window.InfiniteMarkdownEditor.getSnapshot().documentRevision > ${oldRevision}`, 'Discard did not create a new session');
-  if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === '' && !window.InfiniteMarkdownEditor.historyStatus().undo && !window.InfiniteMarkdownEditor.historyStatus().redo`)) throw new Error('New retained old content or history');
-  if (!await evaluate(`document.querySelector('.doc-title-trigger').textContent.includes('未命名文档')`)) throw new Error('New retained old title');
-  if (!await evaluate(`${toggle}.getAttribute('aria-checked') === 'false' && !${toggle}.disabled`)) throw new Error('New incorrectly enabled AutoSave without a saved path');
+  await until(`${tabCount} === 2 && ${ready} && !(${dirtyTab})`, 'Discard did not close only the selected tab');
   for (const width of [1200, 760, 520, 400]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
     // Include desktop window buttons when inspecting the production title bar.
@@ -379,7 +412,7 @@ try {
     writeFileSync(join(output, `title-${width}.png`), Buffer.from(screenshot.data, 'base64'));
   }
   if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
-  console.log(JSON.stringify({ ok: true, checks: ['failed initial save leaves AutoSave off', 'blank New', 'cancel New', 'save failure preserves content', 'discard resets history', 'responsive title bar'], output }));
+  console.log(JSON.stringify({ ok: true, checks: ['failed initial save leaves AutoSave off', 'open Markdown and package tabs', 'switch preserves drafts and history', 'window close checks background tabs', 'failed save and cancel preserve tabs', 'discard closes one tab', 'responsive title bar'], output }));
   }
 } finally {
   browser.kill();

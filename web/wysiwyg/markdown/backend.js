@@ -1,3 +1,5 @@
+import { noteReferencePattern } from "../../notes.js";
+import { coalescePaperBlocks } from "./paper_block.js";
 import { unified } from "unified";
 import remarkDirective from "remark-directive";
 import remarkGfm from "remark-gfm";
@@ -12,6 +14,10 @@ const processor = unified()
   .use(remarkGfm)
   .use(remarkMath)
   .use(remarkDirective);
+
+export function parseTree(source) {
+  return coalescePaperBlocks(processor.parse(source), source);
+}
 
 function walkBlocks(node, visit) {
   if (visit(node) === false) return;
@@ -44,7 +50,7 @@ function gridNotes(grids, output, depth = 0) {
   for (const { table } of grids.values()) {
     for (const row of table.rows) for (const cell of row.cells) {
       if (!cell.source.includes("[^") || !cell.source.includes("]:")) continue;
-      const tree = processor.parse(cell.source);
+      const tree = parseTree(cell.source);
       noteIds(tree, output);
       gridNotes(findGrids(tree, cell.source), output, depth + 1);
     }
@@ -60,7 +66,7 @@ export function collectGridNoteIds(table, output) {
 export const remarkReferenceBackend = Object.freeze({
   name: "remark-reference",
   parse(markdown, context = null) {
-    let root = processor.parse(markdown);
+    let root = parseTree(markdown);
     const grids = findGrids(root, markdown);
     const legacyNotes = markdown.includes("data-footnote-definition");
     if (!grids.size && !legacyNotes && !context?.notes?.size && !context?.links) return infiniteAstFromRemark(root, markdown);
@@ -73,7 +79,7 @@ export const remarkReferenceBackend = Object.freeze({
     });
     const definitions = [];
     const normalized = value => value.trim().replace(/\s+/gu, " ").toLowerCase().toUpperCase().toLowerCase();
-    for (const match of markdown.matchAll(/\[\^([^\[\]\\\r\n]{1,999})\]/gu)) {
+    for (const match of markdown.matchAll(noteReferencePattern)) {
       const id = normalized(match[1]);
       if (!local.has(id) && (embedded.has(id) || context?.notes?.has(id))) {
         definitions.push("[^" + id + "]: note");
@@ -83,7 +89,7 @@ export const remarkReferenceBackend = Object.freeze({
     if (context?.links && markdown.includes("[")) definitions.push(context.links);
     if (definitions.length) {
       const original = markdown.length;
-      root = processor.parse(markdown + "\n\n" + definitions.join("\n\n"));
+      root = parseTree(markdown + "\n\n" + definitions.join("\n\n"));
       root.children = root.children.filter(node => node.position.start.offset < original);
     }
     return infiniteAstFromRemark(root, markdown, grids);

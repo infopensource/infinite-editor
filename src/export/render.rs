@@ -191,7 +191,7 @@ fn build_seamless_html(
     document: &ProjectDocument,
     resources: &ResourceBundle,
 ) -> Result<String, String> {
-    use crate::document::render::{embedded_font_css, escape_css_string};
+    use crate::document::render::embedded_font_css;
     const WYSIWYG_CSS: &str = include_str!("../../assets/styling/wysiwyg_core.css");
     const WYSIWYG_JS: &str = include_str!("../../assets/wysiwyg.bundle.js");
     const MATH_CSS: &str = include_str!("../../assets/math.bundle.css");
@@ -204,8 +204,13 @@ fn build_seamless_html(
         "markdown":document.markdown,"document_revision":0,"edit_revision":0,
         "resources":resources.entries()
     }))?;
-    let typography = &document.layout.typography;
-    let style = format!("--page-width:1120px;--page-height:auto;--page-padding-left:88px;--page-padding-right:88px;--page-padding-top:72px;--page-padding-bottom:72px;--document-font-family:\"{}\";--document-font-size:{}pt;--document-line-height:{};--document-paragraph-spacing:{}pt;",escape_css_string(&typography.body_font),typography.body_font_size_pt,typography.line_height,typography.paragraph_spacing_pt);
+    let layout = &document.layout;
+    let language = layout.paper_language();
+    let paper_theme_class = layout.paper_theme_class();
+    let style = format!(
+        "--page-width:1120px;--page-height:auto;--page-padding-left:88px;--page-padding-right:88px;--page-padding-top:72px;--page-padding-bottom:72px;{}",
+        layout.paper_typography_css()
+    );
     let style = super::office_layout::escape(&style);
     let css = crate::styling::DOCUMENT_CSS;
     let fonts = format!(
@@ -214,14 +219,14 @@ fn build_seamless_html(
         embedded_font_css(&document.layout, resources)
     );
     Ok(format!(
-        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+        r#"<!doctype html><html lang="{language}"><head><meta charset="utf-8"><style>
 {css}{WYSIWYG_CSS}{MATH_CSS}{fonts}
 html,body {{ margin:0; padding:0; background:white; }}
 .infinite-pm-surface {{ padding:0; }}
 .document-page {{ margin:0; box-shadow:none; border-color:transparent; }}
-.infinite-pm-host [data-page-break] {{ display:none; }}
+.infinite-pm-host [data-page-break], .paper-abstract-edit, .paper-author-edit {{ display:none; }}
 </style></head><body><input id="export-bridge" hidden>
-<section class="infinite-pm-surface seamless" style="{style}"><article class="document-page seamless-page infinite-pm-page"><div id="export-host" class="document-page-content infinite-pm-host"></div></article></section>
+<section class="infinite-pm-surface seamless {paper_theme_class}" style="{style}"><article class="document-page seamless-page infinite-pm-page"><div id="export-host" class="document-page-content infinite-pm-host"></div></article></section>
 <script>{MATH_JS}</script><script>{WYSIWYG_JS}</script><script>
 window.addEventListener('load', async () => {{
   try {{

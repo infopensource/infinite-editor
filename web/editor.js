@@ -1,6 +1,10 @@
+import { publishFormat } from "./ribbon_state.js";
+import { openAuthorsDialog } from "./authors_dialog.js";
+import { authorsMarkdown } from "./wysiwyg/markdown/authors.js";
 import { documentChanges } from './changes/store.js';
 import { fontCommand, fontSpan } from './font_format.js';
 import { installFontPicker } from './font_picker.js';
+import { parsePaperBlock } from "./wysiwyg/markdown/paper_block.js";
 
 if (typeof window !== "undefined") {
   if (document.body) installFontPicker(window);
@@ -17,7 +21,7 @@ import { gridTableMarkdown, sourceTableFormat } from "./source_table_format.js";
 import { openTablePicker, closeTablePicker } from "./table_picker.js";
 import { handleLocalFileDrop } from "./local_file_drop.js";
 import { openLinkDialog } from "./link_dialog.js";
-import { markdownLink, sourceLinkContext } from "./markdown_links.js";
+import { markdownImage, markdownLink, sourceLinkContext } from "./markdown_links.js";
 import { readScrollProgress, restoreScrollProgress, sourceScrollAnchor, sourceAnchorScrollTop } from "./scroll_progress.js";
 import { documentScheduler } from "./document_scheduler.js";
 import { renderScheduledPreview } from "./preview_scheduler.js";
@@ -48,13 +52,15 @@ import {
   syntaxHighlighting,
   defaultHighlightStyle,
   bracketMatching,
-  indentOnInput
+  indentOnInput,
+  syntaxTree
 } from "@codemirror/language";
 
 const views = new Map();
 const scrollSyncs = new Map();
 const pendingScrollSyncs = new Map();
 let controller = null;
+const parkedEditors = new Map();
 let sourceLinkDialog = null;
 const sourceLanguage = new Compartment();
 // One history owns both surfaces. Rich snapshots are inverted with the same
@@ -421,6 +427,18 @@ function updateAttachedViews(transactions, sourceView = null) {
 
 function updateSourceFontToolbar() {
   if (documentScheduler().scope?.mode !== "source") return;
+  const { from, to } = controller.state.selection.main;
+  const names = { StrongEmphasis: "bold", Emphasis: "italic", Strikethrough: "strike",
+    InlineCode: "inline_code", Blockquote: "quote", OrderedList: "ordered_list",
+    BulletList: "unordered_list", Task: "task_list", FencedCode: "code_block" };
+  const marks = new Set();
+  let style = "paragraph";
+  for (let node = syntaxTree(controller.state).resolveInner(from, 1); node; node = node.parent) {
+    if (node.to < to) continue;
+    if (names[node.name]) marks.add(names[node.name]);
+    if (/^(ATX|Setext)Heading[1-6]$/.test(node.name)) style = "heading" + node.name.at(-1);
+  }
+  publishFormat(document, marks, style);
   for (const control of document.querySelectorAll("[data-font-control]")) {
     control.disabled = false;
     if (document.activeElement !== control) {
@@ -475,6 +493,19 @@ function initialize(value, documentRevision, bridgeId, editRevision = 0) {
   }
 
   if (!controller || controller.documentRevision < documentRevision) {
+    const shell = globalThis.document?.querySelector?.(".word-shell[data-document-tab]");
+    if (shell && Number(shell.dataset.documentRevision) !== documentRevision) {
+      return { ok: true, reset: false, staleDocument: true };
+    }
+    const tab = shell?.dataset.documentTab;
+    if (controller?.tab && shell?.querySelector(`[data-tab-id="${controller.tab}"]`)) {
+      parkedEditors.set(controller.tab, controller);
+    }
+    const parked = parkedEditors.get(tab);
+    parkedEditors.delete(tab);
+    const restored = parked?.state.doc.toString() === value ? parked : null;
+    // A new mount generation starts its own edit counter, including when
+    // restoring undo history. Preview and plugin snapshots use that counter.
     documentScheduler().reset(documentRevision, editRevision);
     sourceLinkDialog?.close(false);
     sourceLinkDialog = null;
@@ -485,12 +516,13 @@ function initialize(value, documentRevision, bridgeId, editRevision = 0) {
     }
     views.clear();
     controller = {
-      state: createState(value),
+      tab,
+      state: restored?.state ?? createState(value),
       documentRevision,
       editRevision,
       bridgeId: bridgeId ?? null,
-      scrollProgress: null,
-      scrollAnchor: null,
+      scrollProgress: restored?.scrollProgress ?? null,
+      scrollAnchor: restored?.scrollAnchor ?? null,
       lastOrigin: "initialize"
     };
     documentChanges(typeof window === 'undefined' ? globalThis : window).sync({ documentRevision, editRevision, markdown: value });
@@ -723,6 +755,70 @@ function insertMarkdownBlock(content) {
   } });
 }
 
+// Markdown treats blank lines inside these wrappers as block boundaries.
+// When inserting another wrapper, advance past the enclosing one.
+function enclosingPaperBlockEnd(doc, block) {
+  const candidate = node => node.name === "HTMLBlock" || node.name === "Paragraph";
+  const openingTag = node => {
+    if (!candidate(node)) return null;
+    const prefix = doc.sliceString(node.from, Math.min(node.from + 9, node.to));
+    if (prefix === "<authors>") return "authors";
+    if (prefix.startsWith("<author>")) return "author";
+    return prefix === "<abstract" ? "abstract" : null;
+  };
+  const ending = node => candidate(node) ? doc.lineAt(node.to).text.trimEnd() : "";
+  let first = block;
+  let tag;
+  while (first && !(tag = openingTag(first))) {
+    if (first !== block && /<\/(?:abstract|authors?)>$/u.test(ending(first))) return null;
+    first = first.prevSibling;
+  }
+  if (!first) return null;
+  const close = "</" + tag + ">";
+  for (let end = block; end; end = end.nextSibling) {
+    if (end !== first && openingTag(end)) return null;
+    if (ending(end).endsWith(close)) {
+      return parsePaperBlock(doc.sliceString(first.from, end.to))?.tag === tag ? end.to : null;
+    }
+  }
+  return null;
+}
+
+function insertMarkdownPaperBlock(authors = null) {
+  if (!controller) return { ok: false, changed: false, error: "Markdown 文档控制器尚未初始化" };
+  const { state } = controller;
+  const { doc } = state;
+  const position = state.selection.main.to;
+  let block = syntaxTree(state).resolve(position, -1);
+  while (block.parent?.parent) block = block.parent;
+  const end = block.parent ? enclosingPaperBlockEnd(doc, block) ?? block.to : position;
+  const line = doc.lineAt(end);
+  const from = line.to;
+  const before = doc.length && line.text.trim() ? "\n\n" : from ? "\n" : "";
+  const placeholder = '<abstract title="">';
+  const markup = authors ? authorsMarkdown(authors) : placeholder + "\n\n</abstract>";
+  const insert = before + markup + (from < doc.length ? "\n" : "");
+  return applySourceTransaction({
+    changes: { from, insert },
+    selection: { anchor: from + before.length + (authors ? markup.length : placeholder.length - 2) },
+  });
+}
+
+function insertMarkdownAuthors() {
+  if (!controller) return { ok: false, changed: false, error: "Markdown 文档控制器尚未初始化" };
+  const session = controller;
+  const original = controller.state.doc;
+  const sourceView = views.values().next().value?.view;
+  openAuthorsDialog({
+    onSave(data) {
+      if (controller !== session || controller.state.doc !== original) return false;
+      return insertMarkdownPaperBlock(data).ok;
+    },
+    onClose: () => { if (controller === session && sourceView?.dom.isConnected) sourceView.focus(); },
+  });
+  return { ok: true, changed: false, opened: true };
+}
+
 function insertMarkdownTable(rows, columns, header = true) {
   if (!controller) return { ok: false, changed: false, error: "Markdown 文档控制器尚未初始化" };
   const line = controller.state.doc.lineAt(controller.state.selection.main.from);
@@ -745,7 +841,7 @@ function insertMarkdownImage() {
   const { from, to } = controller.state.selection.main;
   const text = controller.state.doc.sliceString(from, to) || "图片";
   return applySourceTransaction({ changes: {
-    from, to, insert: `![${text}](${href})`,
+    from, to, insert: markdownImage(text, href),
   } });
 }
 
@@ -814,6 +910,8 @@ function sourceCommand(name) {
       ? insertMarkdownTable(dimensions.rows, dimensions.columns)
       : { ok: false, changed: false, error: "表格尺寸无效" };
   }
+  if (name === "abstract") return insertMarkdownPaperBlock();
+  if (name === "authors") return insertMarkdownAuthors();
   if (name === "page_break") return insertMarkdownBlock("<!-- infinite-editor:page-break -->");
   if (name === "hard_break") return applySourceTransaction({ changes: { from: controller.state.selection.main.from, insert: "  " + controller.state.lineBreak } });
   if (name === "link") return editMarkdownLink();
@@ -857,6 +955,7 @@ window.InfiniteMarkdownEditor = {
     if (result.changed) project?.(this.getSnapshot());
     return { ok: true, ...result };
   },
+  findTextMatches, searchIndex,
   historyStatus() { return { undo: controller ? undoDepth(controller.state) > 0 : false, redo: controller ? redoDepth(controller.state) > 0 : false }; },
   replaceMatches(query, replacement, requested = 0, all = false) {
     if (!controller || [...views.values()].some(entry => entry.view.composing)) return { count: 0, deferred: true };
@@ -881,6 +980,7 @@ window.InfiniteMarkdownEditor = {
     return { index, total: matches.length };
   },
   initialize,
+  forgetTab(id) { parkedEditors.delete(String(id)); },
   navigateTo(hostId, offset) {
     const view = views.get(hostId)?.view;
     if (!view || view.composing) return false;
@@ -1051,6 +1151,50 @@ window.InfiniteMarkdownEditor = {
       isolate || origin === "wysiwyg-command"
     ));
     return { ok: true, ...applyTransactions([transaction], origin) };
+  },
+
+  textInsertContext(revision, code) {
+    if (!controller || controller.documentRevision !== revision || documentScheduler().transition) return null;
+    const rich = !!document.querySelector("#infinite-prosemirror-host .ProseMirror");
+    const bridge = window.InfiniteWysiwygEditor;
+    const source = views.get("markdown-editor-host")?.view;
+    if (!rich && (!source?.dom.isConnected || source.composing)) return null;
+    const context = rich
+      ? bridge.textInsertContext("infinite-prosemirror-host", code)
+      : bridge.sourceInsertContext(controller.state.doc.toString(), controller.state.selection.main, code);
+    if (context?.target) Object.assign(context.target, { revision, edit: controller.editRevision, rich });
+    return context;
+  },
+
+  applyTextInsert(target, payload) {
+    if (!controller || controller.documentRevision !== target.revision
+      || controller.editRevision !== target.edit || documentScheduler().transition) return false;
+    const rich = !!document.querySelector("#infinite-prosemirror-host .ProseMirror");
+    if (rich !== target.rich) return false;
+    const bridge = window.InfiniteWysiwygEditor;
+    if (rich) return bridge.applyTextInsert("infinite-prosemirror-host", target, payload);
+    const source = views.get("markdown-editor-host")?.view;
+    const { from, to } = controller.state.selection.main;
+    if (!source?.dom.isConnected || source.composing || from !== target.from || to !== target.to) return false;
+    return applySourceTransaction(bridge.sourceInsertSpec(controller.state.doc.toString(), target, payload)).ok;
+  },
+
+  insertMedia(payload, revision) {
+    if (!controller || controller.documentRevision !== revision || documentScheduler().transition) return false;
+    const rich = document.querySelector("#infinite-prosemirror-host .ProseMirror");
+    if (rich) return window.InfiniteWysiwygEditor?.insertMedia("infinite-prosemirror-host", payload)?.ok === true;
+    const source = views.get("markdown-editor-host")?.view;
+    if (!source?.dom.isConnected || source.composing) return false;
+    const { from, to } = controller.state.selection.main;
+    let insert;
+    if (payload.src) {
+      insert = markdownImage(payload.alt, payload.src);
+    } else {
+      insert = payload.block ? "\n\n$$\n" + payload.value + "\n$$\n\n" : "$" + payload.value + "$";
+    }
+    return applySourceTransaction({
+      changes: { from, to, insert }, selection: { anchor: from + insert.length },
+    }).ok;
   },
 
   insertText(hostId, value) {

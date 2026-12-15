@@ -1,5 +1,5 @@
 import { changesPlugin } from './plugins/changes.js';
-import { alignmentKeyBindings, alignmentToolbarPlugin, fontToolbarPlugin } from "./commands/toolbar.js";
+import { alignmentKeyBindings, fontToolbarPlugin } from "./commands/toolbar.js";
 import { MarkdownProjection } from "./markdown/projection.js";
 import { baseKeymap, chainCommands } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
@@ -31,7 +31,6 @@ function editorPlugins(options = {}) {
   return [
     ...(sharedHistory ? [] : [history()]),
     tableEditingPlugin(),
-    alignmentToolbarPlugin(),
     fontToolbarPlugin(),
     changesPlugin({ editor: options.changeEditor }),
     linkEditorPlugin({ onEdit: options.onLinkEdit }),

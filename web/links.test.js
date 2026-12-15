@@ -7,7 +7,7 @@ import { MinimalWysiwygEditor } from "./wysiwyg/editor.js";
 import { toolbarCommands } from "./wysiwyg/commands/toolbar.js";
 import { WysiwygBridgeSession } from "./wysiwyg/bridge/session.js";
 import { remarkReferenceBackend } from "./wysiwyg/markdown/backend.js";
-import { sourceLinkContext, markdownLink } from "./markdown_links.js";
+import { sourceLinkContext, markdownLink, markdownImage } from "./markdown_links.js";
 import { openLinkDialog, validateLinkHref } from "./link_dialog.js";
 import { installDocumentLinkNavigation } from "./link_navigation.js";
 
@@ -397,4 +397,9 @@ test("macOS hints and navigation also support Command-click", async () => {
     window.open = originalOpen;
     installDocumentLinkNavigation(window).destroy();
   }
+});
+
+test("image Markdown preserves empty alt text and escapes formatting and path delimiters", () => {
+  assert.equal(markdownImage("", "a.png"), "![](a.png)");
+  assert.equal(markdownImage("图[1]*", "a(1).png"), "![图\\[1\\]\\*](a\\(1\\).png)");
 });

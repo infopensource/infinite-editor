@@ -1,3 +1,5 @@
+import { openAuthorsDialog } from "../authors_dialog.js";
+import { DOMSerializer } from "prosemirror-model";
 import { cancelMathRender } from "./math_render_queue.js";
 import { openMathEditor, renderMath } from "./math_editor.js";
 import { resolveResource } from "../resource_path.js";
@@ -138,8 +140,128 @@ class TaskListItemNodeView {
   }
 }
 
+class AbstractNodeView {
+  constructor(node, view, getPos) {
+    const { dom, contentDOM } = DOMSerializer.renderSpec(view.dom.ownerDocument, node.type.spec.toDOM(node));
+    this.dom = dom;
+    this.contentDOM = contentDOM;
+    this.node = node;
+
+    const button = dom.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "paper-abstract-edit";
+    button.textContent = "编辑标题";
+    button.contentEditable = "false";
+    this.button = button;
+    const controls = dom.ownerDocument.createElement("div");
+    controls.className = "paper-abstract-controls";
+    controls.contentEditable = "false";
+    controls.append(button);
+    dom.append(controls);
+
+    button.addEventListener("click", () => {
+      if (!view.editable || view.composing || this.input) return;
+      const input = dom.ownerDocument.createElement("input");
+      input.type = "text";
+      input.className = "paper-abstract-title-input";
+      input.setAttribute("aria-label", "摘要标题");
+      input.placeholder = "留空使用主题默认标题";
+      input.value = this.node.attrs.title ?? "";
+      input.contentEditable = "false";
+      this.input = input;
+      button.hidden = true;
+      controls.append(input);
+
+      const finish = (save, focus) => {
+        if (this.input !== input) return;
+        this.input = null;
+        input.remove();
+        button.hidden = false;
+        const title = input.value.replaceAll("\0", "").trim() || null;
+        const position = getPos();
+        if (save && Number.isInteger(position) && title !== this.node.attrs.title) {
+          view.dispatch(view.state.tr.setNodeMarkup(position, undefined, { title })
+            .setMeta("infinite-structural-command", true));
+        }
+        if (focus) button.focus({ preventScroll: true });
+      };
+      input.addEventListener("blur", () => finish(true, false));
+      input.addEventListener("keydown", event => {
+        if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish(event.key === "Enter", true);
+      });
+      input.focus();
+      input.select();
+    });
+  }
+
+  update(node) {
+    if (node.type !== this.node.type) return false;
+    this.node = node;
+    if (node.attrs.title) this.dom.dataset.abstractTitle = node.attrs.title;
+    else delete this.dom.dataset.abstractTitle;
+    return true;
+  }
+
+  destroy() {
+    this.input = null;
+  }
+
+  stopEvent(event) {
+    return event.target === this.button || event.target === this.input;
+  }
+
+  ignoreMutation(mutation) {
+    if (mutation.type === "selection") return false;
+    return !this.contentDOM.contains(mutation.target);
+  }
+}
+
+class AuthorsNodeView {
+  constructor(node, view, getPos) {
+    const { dom } = DOMSerializer.renderSpec(view.dom.ownerDocument, node.type.spec.toDOM(node));
+    this.dom = dom;
+    const button = dom.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "paper-author-edit";
+    button.textContent = "编辑作者";
+    button.addEventListener("click", () => {
+      if (!view.editable || view.composing) return;
+      this.dialog = openAuthorsDialog({
+        ownerDocument: dom.ownerDocument,
+        data: node.attrs.data,
+        onSave(data) {
+          const position = getPos();
+          if (view.isDestroyed || !Number.isInteger(position) || view.state.doc.nodeAt(position) !== node) return false;
+          view.dispatch(view.state.tr.setNodeMarkup(position, undefined, { data })
+            .setMeta("infinite-structural-command", true));
+          return true;
+        },
+        onClose: () => { if (!view.isDestroyed) view.focus(); },
+      });
+    });
+    dom.appendChild(button);
+  }
+
+  stopEvent(event) {
+    return event.target.classList?.contains("paper-author-edit");
+  }
+
+  ignoreMutation() {
+    return true;
+  }
+
+  destroy() {
+    this.dialog?.close();
+  }
+}
+
 export function createNodeViews(resourceProvider = () => ({})) {
   return {
+    authors: (node, view, getPos) => view.editable ? new AuthorsNodeView(node, view, getPos) : null,
+    abstract: (node, view, getPos) => view.editable ? new AbstractNodeView(node, view, getPos) : null,
     table: node => new TableNodeView(node),
     image: (node) => new ImageNodeView(node, resourceProvider),
     math_inline: (node, view, getPos) => new MathNodeView(node, false, view, getPos),

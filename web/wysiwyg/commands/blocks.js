@@ -1,5 +1,5 @@
 import { Fragment } from "prosemirror-model";
-import { Selection } from "prosemirror-state";
+import { Selection, TextSelection } from "prosemirror-state";
 import { tableAt, cellCaret } from "../tables/state.js";
 
 function insertNode(node) {
@@ -23,6 +23,31 @@ function insertTable(node) {
       });
     });
     if (tablePosition !== null) tr.setSelection(cellCaret(tr.doc, tablePosition + 2));
+    dispatch(tr.scrollIntoView());
+    return true;
+  };
+}
+
+// The Markdown wrapper is a top-level block, even when the caret is in a list or table.
+function insertPaperBlock(schema, tag, attrs = null) {
+  return (state, dispatch) => {
+    if (!dispatch) return true;
+    const { $to } = state.selection;
+    const node = schema.nodes[tag].createAndFill(attrs);
+    const current = $to.depth ? $to.node(1) : null;
+    const replaceEmpty = current?.type === schema.nodes.paragraph && current.content.size === 0;
+    const after = $to.depth ? $to.after(1) : $to.pos;
+    const from = replaceEmpty ? $to.before(1) : after;
+    const tr = state.tr.replaceWith(from, after, node);
+    if (from + node.nodeSize === tr.doc.content.size) {
+      tr.insert(tr.doc.content.size, schema.nodes.paragraph.create());
+    }
+    if (node.isAtom) {
+      const after = tr.doc.resolve(from + node.nodeSize);
+      tr.setSelection(Selection.findFrom(after, 1, true) ?? Selection.near(after));
+    } else {
+      tr.setSelection(TextSelection.create(tr.doc, from + 2));
+    }
     dispatch(tr.scrollIntoView());
     return true;
   };
@@ -58,6 +83,8 @@ export function blockCommands(schema) {
     horizontalRule: () => insertNode(schema.nodes.horizontal_rule.create()),
     hardBreak: () => insertHardBreak(schema),
     pageBreak: () => insertPageBreak(schema),
+    abstract: () => insertPaperBlock(schema, "abstract"),
+    authors: data => insertPaperBlock(schema, "authors", { data }),
     image: (attrs) => insertNode(schema.nodes.image.create(attrs)),
     inlineMath: (value) => insertNode(schema.nodes.math_inline.create({ value })),
     blockMath: (value, meta = null) => insertNode(

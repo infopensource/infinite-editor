@@ -55,7 +55,16 @@ export function sourceLinkContext(markdown, selection) {
   return { from, to, text, links: selected, href: single?.href ?? "", rawTitle: single?.rawTitle ?? "" };
 }
 
-export function markdownLink(text, href, rawTitle = "") {
+function formatLink(text, href, rawTitle) {
   const destination = href.replace(/[\\()<>]/gu, "\\$&");
-  return `[${text || href}](${destination}${rawTitle ? ` ${rawTitle}` : ""})`;
+  return `[${text}](${destination}${rawTitle ? ` ${rawTitle}` : ""})`;
+}
+
+export function markdownLink(text, href, rawTitle = "") {
+  return formatLink(text || href, href, rawTitle);
+}
+
+export function markdownImage(alt, src) {
+  const escaped = alt.replace(/[\\[\]*_`]/gu, "\\$&");
+  return "!" + formatLink(escaped, src);
 }

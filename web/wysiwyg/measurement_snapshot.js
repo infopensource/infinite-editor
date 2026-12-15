@@ -17,6 +17,9 @@ export class MeasurementWorkspace {
     const source = this.sourceView;
     const doc = source.state.doc;
     const width = getComputedStyle(source.dom).width;
+    // The desktop viewport applies a transform for zoom/fit-to-width.
+    // Pagination, CSS millimeters and all spacer heights use unscaled pixels.
+    const scale = source.dom.getBoundingClientRect().width / parseFloat(width) || 1;
     if (!this.editor) {
       const root = document.createElement('div');
       Object.assign(root.style, { position: "absolute", left: "-100000px", top: "0", width, visibility: "hidden", contain: "layout paint style" });
@@ -43,6 +46,7 @@ export class MeasurementWorkspace {
     Object.assign(root.style, {
       position: 'absolute', left: '-100000px', top: '0',
       width,
+      transformOrigin: 'top left', transform: Math.abs(scale - 1) < .001 ? 'none' : `scale(${1 / scale})`,
       minHeight: '0', height: 'auto', paddingBottom: '0',
       visibility: 'hidden', pointerEvents: 'none', contain: 'layout paint style',
     });

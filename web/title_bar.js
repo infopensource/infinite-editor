@@ -22,6 +22,8 @@
   document.addEventListener('focusin', e => {
     if (e.target.id === 'title-search' && panel) { panel.hidden = false; trigger?.setAttribute('aria-expanded', 'true'); }
   }, { signal: abort.signal });
+  const memberSelected = () => !!document.querySelector('.word-shell[data-member-selected="true"]');
+  const memberText = () => document.querySelector('.package-member-surface textarea');
   let feedbackTimer;
   const bar = document.querySelector('.title-bar');
   const observer = new MutationObserver(records => {
@@ -38,19 +40,31 @@
     const state = window.InfiniteMarkdownEditor?.historyStatus();
     for (const action of ['undo', 'redo']) {
       const button = document.getElementById(`title-${action}`);
-      if (button) button.disabled = !state?.[action];
+      if (button) button.disabled = memberSelected() ? !memberText() : !state?.[action];
     }
     if (!bar?.isConnected) abort.abort();
   }, 200);
   abort.signal.addEventListener('abort', () => { clearInterval(historyTimer); clearTimeout(feedbackTimer); observer.disconnect(); }, { once: true });
+  const memberMatches = requested => {
+    const field = memberText();
+    const api = window.InfiniteMarkdownEditor;
+    const matches = field && api ? api.findTextMatches(field.value, query) : [];
+    const index = matches.length ? api.searchIndex(requested, matches.length) : -1;
+    return { field, matches, index, total: matches.length };
+  };
   const search = (step = 0) => {
     const input = document.getElementById('title-search');
     if (!input) return;
     if (query !== input.value) { query = input.value; index = -1; }
     const rich = document.getElementById('infinite-prosemirror-host');
     const api = rich ? window.InfiniteWysiwygEditor : window.InfiniteMarkdownEditor;
-    const result = rich ? api?.search('infinite-prosemirror-host', query, (index < 0 ? 0 : index + step))
-      : api?.search(query, (index < 0 ? 0 : index + step));
+    const requested = index < 0 ? 0 : index + step;
+    const result = memberSelected() ? memberMatches(requested)
+      : rich ? api?.search('infinite-prosemirror-host', query, requested) : api?.search(query, requested);
+    if (result?.field && result.total) {
+      const {from, to} = result.matches[result.index];
+      result.field.setSelectionRange(from, to);
+    }
     index = result?.index ?? -1;
     const count = document.getElementById('title-search-count');
     if (count) count.textContent = !query ? '输入关键词查找' : result?.total ? `${index + 1} / ${result.total} 项匹配` : '未找到匹配';
@@ -62,7 +76,16 @@
     if (!input?.value) return;
     query = input.value;
     const rich = document.getElementById('infinite-prosemirror-host');
-    const result = rich
+    let result;
+    if (memberSelected()) {
+      const {field, matches, index: current} = memberMatches(Math.max(0, index));
+      const selected = all ? matches : matches.slice(current, current + 1);
+      if (selected.length) {
+        for (const {from, to} of selected.reverse()) field.setRangeText(replacement, from, to, 'end');
+        field.dispatchEvent(new Event('input', {bubbles:true}));
+      }
+      result = {count: selected.length};
+    } else result = rich
       ? window.InfiniteWysiwygEditor?.replaceMatches('infinite-prosemirror-host', query, replacement, Math.max(0, index), all)
       : window.InfiniteMarkdownEditor?.replaceMatches(query, replacement, Math.max(0, index), all);
     search();
@@ -79,7 +102,7 @@
     if (e.target.closest('#title-search-next')) search(1);
   }, { signal: abort.signal });
   document.addEventListener('keydown', e => {
-    if (e.isComposing) return;
+    if (e.isComposing || e.target?.closest?.('[role="dialog"], dialog, [data-slot="dialog-content"]')) return;
     if ((e.ctrlKey || e.metaKey) && ['f', 'h', 's'].includes(e.key.toLowerCase())) {
       e.preventDefault(); e.stopImmediatePropagation();
       if (e.key.toLowerCase() === 's') document.getElementById('title-save')?.click();

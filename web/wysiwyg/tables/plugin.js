@@ -140,6 +140,14 @@ class TableTools {
     this.schedule();
   }
   updateRibbon(state) {
+    const bridge = this.ribbonRoot?.querySelector('#table-context-bridge');
+    if (bridge) {
+      const active = String(!!state && !!selectedTable(state));
+      if (bridge.value !== active) {
+        bridge.value = active;
+        bridge.dispatchEvent(new this.window.Event('input', { bubbles: true }));
+      }
+    }
     const ribbon = this.ribbonRoot?.querySelector('.ribbon-panel');
     const buttons = ribbon?.querySelectorAll('[data-table-ribbon-command]');
     if (!buttons?.length) return;

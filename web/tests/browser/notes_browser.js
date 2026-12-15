@@ -25,13 +25,13 @@ async function mount(markdown) {
   await settled();
 }
 function definition(id) { return editor.view.dom.querySelector(`[data-footnote-definition="${id}"]`); }
-function checkNotes() {
+function checkNotes(scale = 1) {
   const state = paginationKey.getState(editor.state);
   const origin = editor.view.dom.getBoundingClientRect();
   for (const note of state.notes) {
     const node = editor.view.nodeDOM(note.position);
     assert(getComputedStyle(node).position === 'absolute', 'Footnote did not leave body flow');
-    assert(Math.abs(node.getBoundingClientRect().top - origin.top - note.top) < 1, 'Footnote placement drifted');
+    assert(Math.abs((node.getBoundingClientRect().top - origin.top) / scale - note.top) < 1, 'Footnote placement drifted');
   }
   return state;
 }
@@ -39,6 +39,9 @@ function checkNotes() {
   const source = '引用脚注[^f1]和普通注释[^plain]。\n\n[^plain]: 保持原位。\n\n后续正文。\n\n[^f1]: 页底注释 **格式**。';
   await mount(source);
   checkNotes();
+  assert(editor.view.dom.querySelector('[data-footnote-reference="f1"]').textContent === '[1]', 'Type marker leaked into reference label');
+  assert(definition('f1').querySelector('.footnote-label').textContent === '[1]', 'Type marker leaked into note label');
+  assert(editor.getMarkdown().includes('[^f1]'), 'Formatting the label rewrote the Markdown identifier');
   assert(getComputedStyle(definition('plain')).position !== 'absolute', 'Default endnote moved');
   assert(definition('plain').nextElementSibling.textContent.includes('后续正文'), 'Endnote order changed');
   assert(definition('f1').getBoundingClientRect().top > editor.view.dom.querySelector('p').getBoundingClientRect().bottom + 100, 'Footnote is not at the bottom');
@@ -75,6 +78,9 @@ function checkNotes() {
   for (const content of root.querySelectorAll('[data-document-pages] .document-page-content')) {
     const area = content.querySelector('.document-footnotes');
     if (!area) continue;
+    const body = content.querySelector('.document-page-body');
+    assert(getComputedStyle(area).position === 'static', 'Export did not put notes in the page layout');
+    assert(body.scrollHeight <= body.clientHeight + 1, 'Export body paint exceeds its reserved area');
     const bounds = area.getBoundingClientRect();
     for (const body of content.children) {
       if (body === area) continue;
@@ -148,12 +154,68 @@ function checkNotes() {
       assert(rect.bottom <= bounds.top + 1 || rect.top >= bounds.bottom - 1, `Footnote text overlaps page chrome: ${rect.top}–${rect.bottom}, ${bounds.top}–${bounds.bottom}`);
     }
   }
+  const nearBottom = Array.from({ length: 15 }, (_, index) =>
+    'Paragraph ' + index + ' shows why footnotes need their own layout space. This paragraph has enough text to wrap.').join('\n\n');
+  const paper = '<abstract>\n\nSummary with a reference[^f7].\n\n[^f7]: A definition nested inside the abstract.\n\n</abstract>\n\n'
+    + nearBottom + '\n\nA final reference[^f9].\n\n[^f9]: ' + 'Notes can contain several measured lines. '.repeat(12);
+  for (const key of ['nature-article', 'humanities', 'plos-manuscript']) {
+    surface.className = 'infinite-pm-surface paged paper-theme paper-theme-' + key;
+    surface.style.setProperty('--document-line-height', key === 'plos-manuscript' ? '2' : '1.5');
+    for (const scale of [.66, 1.2]) {
+      surface.style.transform = 'scale(' + scale + ')';
+      surface.style.transformOrigin = 'top left';
+      await mount(paper);
+      const planned = checkNotes(scale);
+      assert(planned.notes.length === 2, 'Nested note and ordinary note must both be placed');
+      const y = editor.view.dom.getBoundingClientRect().top;
+      const measure = note => (editor.view.nodeDOM(note.position).getBoundingClientRect().top - y) / scale;
+      const bodyEnds = new Map();
+      const text = document.createTreeWalker(editor.view.dom, NodeFilter.SHOW_TEXT);
+      while (text.nextNode()) {
+        const node = text.currentNode;
+        if (node.parentElement.closest('[data-footnote-definition], .infinite-pm-page-gap, [contenteditable=false]')) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const top = (rect.top - y) / scale;
+          const bottom = (rect.bottom - y) / scale;
+          const page = Math.floor((top + bottom) / 2 / stride) + 1;
+          bodyEnds.set(page, Math.max(bodyEnds.get(page) ?? 0, bottom));
+        }
+      }
+      for (const note of planned.notes) {
+        const bottom = bodyEnds.get(note.page);
+        assert(bottom == null || bottom <= measure(note) + 1, 'Text overlaps footnotes in ' + key + ' at zoom ' + scale + ': ' + JSON.stringify({bottom,note,planned:planned.positions,origin:y, actual:measure(note), gaps:[...editor.view.dom.querySelectorAll('.infinite-pm-page-gap')].map(gap=>({top:(gap.getBoundingClientRect().top-y)/scale,bottom:(gap.getBoundingClientRect().bottom-y)/scale}))}));
+      }
+    }
+  }
+  surface.style.removeProperty('transform');
+  surface.style.removeProperty('--document-line-height');
+  await settled();
+  editor.view.dom.querySelector('.paper-abstract-edit').click();
+  const title = editor.view.dom.querySelector('.paper-abstract-title-input');
+  title.value = 'Notes in an abstract';
+  title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await settled();
+  assert(editor.getMarkdown().includes('<abstract title="Notes in an abstract">'), 'Abstract controls stopped editing their title');
   surface.className = 'infinite-pm-surface seamless';
   await settled();
-  assert(getComputedStyle(definition('f1')).position !== 'absolute', 'Seamless mode retained floating notes');
+  assert(getComputedStyle(definition('f7')).position !== 'absolute', 'Seamless mode retained floating notes');
   assert(!editor.view.dom.querySelector('.infinite-note-continuation-gap'), 'Seamless mode retained continuation spacers');
   surface.className = 'infinite-pm-surface paged';
   await mount(source);
+  const escaped = "引用[^\\f1]。\n\n[^\\f1]: 脚注标签保留前缀。";
+  await mount(escaped);
+  assert(checkNotes().notes.length === 1, 'Escaped marker did not produce a footnote');
+  assert(editor.view.dom.querySelector('[data-footnote-reference]').textContent === '[f1]', 'Escaped reference lost the f prefix');
+  assert(editor.view.dom.querySelector('.footnote-label').textContent === '[f1]', 'Escaped definition lost the f prefix');
+  assert(editor.getMarkdown() === escaped, 'Escaped identifier did not survive serialization');
+  root.querySelector('.document-pagination-source').replaceChildren(DOMSerializer.fromSchema(wysiwygSchema).serializeFragment(editor.state.doc.content));
+  document.body.appendChild(root);
+  assert(window.InfiniteDocumentRenderer.paginate(root, false).ok, 'Escaped note did not paginate for export');
+  assert(root.querySelector('[data-document-pages] .document-footnotes .footnote-label')?.textContent === '[f1]', 'Export lost the escaped footnote label');
+  root.remove();
   window.__paginationResult = { ok: true, scenario: 'notes', pages: state.positions.length + 1, exportPages: exported.pages };
 } catch (error) {
   window.__paginationResult = { ok: false, error: String(error), stack: error.stack };

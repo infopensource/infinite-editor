@@ -434,7 +434,7 @@ export class WysiwygBridgeSession {
       : null);
     if (!command) return { ok: false, changed: false, error: `未知 WYSIWYG 命令：${name}` };
     this.flushChange("wysiwyg-before-command");
-    if (name === "link") {
+    if (name === "link" || name === "authors") {
       const opened = command(this.editor.state, tr => this.editor.view.dispatch(tr), this.editor.view);
       return { ok: true, changed: false, opened, revision: this.editRevision };
     }
