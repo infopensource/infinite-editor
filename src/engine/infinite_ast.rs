@@ -405,6 +405,11 @@ fn block_node(
             let raw = source_slice(&Node::Html(html), source);
             if is_page_break(&raw) {
                 InfiniteAstNode::PageBreak { source: raw }
+            } else if let Some(block) = super::paper_block::parse(&raw) {
+                InfiniteAstNode::OpaqueBlock {
+                    syntax: block.tag.into(),
+                    source: raw,
+                }
             } else if is_empty_line(&raw) {
                 InfiniteAstNode::Paragraph { children: vec![] }
             } else {

@@ -1,4 +1,4 @@
-import { defaultNoteKind, noteKind, planNotePages } from '../notes.js';
+import { defaultNoteKind, FOOTNOTE_GAP, noteKind, noteLabel, planNotePages } from '../notes.js';
 import { tableRowGroups } from '../table_layout.js';
 
 const before = node => ({ node: node.parentNode, offset: [...node.parentNode.childNodes].indexOf(node) });
@@ -20,10 +20,16 @@ function cloneRange(root, start, finish) {
   }
   const copy = root.cloneNode(false);
   copy.appendChild(fragment);
+  const startElement = start.node.nodeType === Node.TEXT_NODE ? start.node.parentElement : start.node;
+  const paperBlock = '.paper-abstract, .paper-author';
+  if (startElement.closest?.(paperBlock)) {
+    const continued = copy.matches(paperBlock) ? copy : copy.querySelector(paperBlock);
+    if (continued) continued.dataset.splitContinuation = 'true';
+  }
   return copy;
 }
 
-function measureFlow(root) {
+function measureFlow(root, authorBudget = 0) {
   const origin = root.getBoundingClientRect().top;
   const units = [];
   function visit(element) {
@@ -43,7 +49,8 @@ function measureFlow(root) {
       }
       return;
     }
-    if (element.matches('img, hr, .infinite-math.math-display, .infinite-page-break')) {
+    if (element.matches('img, hr, .infinite-math.math-display, .infinite-page-break')
+      || (element.matches('.paper-author') && bounds.height <= authorBudget)) {
       units.push({ start: before(element), top: bounds.top - origin, bottom: bounds.bottom - origin,
         forcePageBreakAfter: element.matches('.infinite-page-break') });
       return;
@@ -114,7 +121,7 @@ function measureFlow(root) {
     if (element.children.length) {
       const start = units.length;
       [...element.children].forEach(visit);
-      if (units.length > start && element.matches('[data-footnote-definition], blockquote')) {
+      if (units.length > start && element.matches('[data-footnote-definition], blockquote, .paper-abstract, .paper-author')) {
         units[start].start = before(element);
         units[start].top = bounds.top - origin;
         units.at(-1).bottom = Math.max(units.at(-1).bottom, bounds.bottom - origin);
@@ -142,90 +149,124 @@ export function paginateNotes(nodes, pages, createPage, root) {
   }
   if (!notes.size) return false;
   const measurement = createPage(pages, false);
-  const contentHeight = measurement.content.clientHeight;
-  if (contentHeight <= 0) throw new Error('无法测量脚注页面高度');
-  Object.assign(measurement.content.style, { height: 'auto', minHeight: '0', overflow: 'visible', position: 'relative' });
-  for (const node of nodes) {
-    if (node.dataset.explicitPageBreak) {
-      const marker = document.createElement('div');
-      marker.className = 'infinite-page-break';
-      // It must be measurable, but consume no body height.
-      marker.style.display = 'block';
-      measurement.content.appendChild(marker);
-      delete node.dataset.explicitPageBreak;
+  try {
+    const contentHeight = measurement.content.clientHeight;
+    if (contentHeight <= 0) throw new Error('无法测量脚注页面高度');
+    Object.assign(measurement.content.style, { height: 'auto', minHeight: '0', overflow: 'visible', position: 'relative' });
+    const body = createBody();
+    const noteMeasures = document.createElement('div');
+    noteMeasures.className = 'document-footnotes';
+    Object.assign(noteMeasures.style, { position: 'absolute', top: '0', width: '100%' });
+    measurement.content.append(body, noteMeasures);
+    for (const node of nodes) {
+      if (node.dataset.explicitPageBreak) {
+        const marker = document.createElement('div');
+        marker.className = 'infinite-page-break';
+        marker.style.display = 'block';
+        body.appendChild(marker);
+        delete node.dataset.explicitPageBreak;
+      }
+      body.appendChild(node);
     }
-    measurement.content.appendChild(node);
+    for (const note of notes.values()) {
+      noteMeasures.appendChild(note.dom);
+      note.dom.dataset.noteKind = 'footnote';
+    }
+    const blocks = measureFlow(body, contentHeight / 2);
+    const origin = body.getBoundingClientRect().top;
+    for (const ref of body.querySelectorAll('[data-footnote-reference]')) {
+      if (ref.closest('[data-footnote-definition]')) continue;
+      const bounds = ref.getBoundingClientRect();
+      const center = (bounds.top + bounds.bottom) / 2 - origin;
+      const block = blocks.find(block => center >= block.top - 1 && center <= block.bottom + 1);
+      if (block) (block.notes ??= []).push(ref.dataset.footnoteReference);
+    }
+    for (const note of notes.values()) {
+      note.units = measureFlow(note.dom);
+      let previous = 0;
+      note.units.forEach((unit, index) => {
+        if (!index) unit.start = { node: note.dom, offset: 0 };
+        const bottom = index === note.units.length - 1 ? Math.max(unit.bottom, note.dom.getBoundingClientRect().height) : unit.bottom;
+        unit.height = Math.max(0, bottom - previous);
+        previous = bottom;
+      });
+      if (!note.units.length) note.units = [{ start: { node: note.dom, offset: 0 }, height: note.dom.getBoundingClientRect().height }];
+    }
+    let allowance = 0;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const plan = planNotePages(blocks, notes, contentHeight, { gap: FOOTNOTE_GAP, allowance });
+      const rendered = plan.map(page => {
+        const current = createPage(pages, false);
+        const pageBody = createBody();
+        current.content.appendChild(pageBody);
+        if (page.end > page.start) {
+          const copy = cloneRange(body, blocks[page.start].start, blocks[page.end]?.start ?? end(body));
+          const table = blocks[page.start].table;
+          if (table) {
+            const continued = copy.querySelector('table');
+            if (continued && !continued.tHead && table.tHead) continued.prepend(table.tHead.cloneNode(true));
+            if (continued && !continued.querySelector(':scope > colgroup')) {
+              continued.prepend(...Array.from(table.querySelectorAll(':scope > colgroup'), group => group.cloneNode(true)));
+            }
+          }
+          pageBody.append(...copy.childNodes);
+        }
+        let area = null;
+        if (page.segments.length) {
+          current.content.classList.add('document-page-with-notes');
+          current.content.style.rowGap = page.end > page.start ? FOOTNOTE_GAP + 'px' : '0';
+          area = document.createElement('div');
+          area.className = 'document-footnotes';
+          for (const { note, from, to } of page.segments) {
+            const copy = cloneRange(note.dom, note.units[from].start, note.units[to]?.start ?? end(note.dom));
+            if (from) {
+              const label = document.createElement('span');
+              label.className = 'footnote-label';
+              label.textContent = noteLabel(note.id);
+              copy.prepend(label);
+              copy.dataset.noteContinuation = 'true';
+            }
+            area.appendChild(copy);
+          }
+          current.content.appendChild(area);
+        }
+        return { ...current, pageBody, area };
+      });
+
+      // Fragmentation can change actual line breaks (for example in an
+      // indented paragraph or a table with repeated headers). Fit the real
+      // body and note regions before accepting a page. Neither is clipped.
+      let reflow = 0;
+      let oversized = 0;
+      rendered.forEach(({ page, pageBody, area }, index) => {
+        const bodyOverflow = pageBody.scrollHeight - (area ? pageBody.clientHeight : contentHeight);
+        const noteHeight = area?.getBoundingClientRect().height ?? 0;
+        const overflow = Math.max(bodyOverflow, noteHeight - contentHeight);
+        if (!area && overflow > 1 && plan[index].bodyHeight > contentHeight + 1) {
+          page.classList.add('contains-oversized-block');
+          oversized++;
+          return;
+        }
+        if (overflow > 1) {
+          // Moving the same line break a few pixels at a time can never
+          // eliminate fixed fragment costs, such as a table's block margins.
+          const estimated = plan[index].bodyHeight + plan[index].segments.reduce((sum, segment) => sum + segment.height, 0);
+          const drift = pageBody.scrollHeight + noteHeight - estimated;
+          reflow = Math.max(reflow, overflow + 1, drift - allowance + 1);
+        }
+      });
+      if (!reflow) return { oversized };
+      rendered.forEach(({ page }) => page.remove());
+      allowance += reflow;
+    }
+    throw new Error('正文和脚注无法在可用的页面区域内完成分页');
+  } finally {
+    measurement.page.remove();
   }
-  for (const note of notes.values()) {
-    if (note.dom.parentElement !== measurement.content) measurement.content.appendChild(note.dom);
-    Object.assign(note.dom.style, { position: 'absolute', top: '0', left: '0', width: '100%', margin: '0' });
-  }
-  // Exclude floating definitions from body measurement while leaving their
-  // content in the same font/width context for note measurements.
+}
+
+function createBody() {
   const body = document.createElement('div');
-  measurement.content.appendChild(body);
-  for (const node of [...measurement.content.children]) if (node !== body && !notes.has(node.dataset.footnoteDefinition)) body.appendChild(node);
-  const blocks = measureFlow(body);
-  const origin = body.getBoundingClientRect().top;
-  for (const ref of body.querySelectorAll('[data-footnote-reference]')) {
-    if (ref.closest('[data-footnote-definition]')) continue;
-    const bounds = ref.getBoundingClientRect();
-    const center = (bounds.top + bounds.bottom) / 2 - origin;
-    const block = blocks.find(block => center >= block.top - 1 && center <= block.bottom + 1);
-    if (block) (block.notes ??= []).push(ref.dataset.footnoteReference);
-  }
-  for (const note of notes.values()) {
-    note.units = measureFlow(note.dom);
-    let previous = 0;
-    note.units.forEach((unit, index) => {
-      if (!index) unit.start = { node: note.dom, offset: 0 };
-      const bottom = index === note.units.length - 1 ? Math.max(unit.bottom, note.dom.getBoundingClientRect().height) : unit.bottom;
-      unit.height = Math.max(0, bottom - previous);
-      previous = bottom;
-    });
-    if (!note.units.length) note.units = [{ start: { node: note.dom, offset: 0 }, height: note.dom.getBoundingClientRect().height }];
-  }
-  const plan = planNotePages(blocks, notes, contentHeight);
-  let oversized = 0;
-  for (const page of plan) {
-    const current = createPage(pages, false);
-    current.content.style.position = 'relative';
-    if (page.end > page.start) {
-      const copy = cloneRange(body, blocks[page.start].start, blocks[page.end]?.start ?? end(body));
-      const table = blocks[page.start].table;
-      if (table) {
-        const continued = copy.querySelector('table');
-        if (continued && !continued.tHead && table.tHead) continued.prepend(table.tHead.cloneNode(true));
-        if (continued && !continued.querySelector(':scope > colgroup')) {
-          continued.prepend(...Array.from(table.querySelectorAll(':scope > colgroup'), group => group.cloneNode(true)));
-        }
-      }
-      current.content.append(...copy.childNodes);
-    }
-    if (page.bodyHeight > contentHeight + 1) { current.page.classList.add('contains-oversized-block'); oversized++; }
-    if (page.segments.length) {
-      const area = document.createElement('div');
-      area.className = 'document-footnotes';
-      Object.assign(area.style, { position: 'absolute', bottom: '0', left: '0', width: '100%' });
-      for (const segment of page.segments) {
-        const note = segment.note;
-        const copy = cloneRange(note.dom, note.units[segment.from].start, note.units[segment.to]?.start ?? end(note.dom));
-        copy.removeAttribute('style');
-        copy.dataset.noteKind = 'footnote';
-        if (segment.from) {
-          const label = document.createElement('span');
-          label.className = 'footnote-label'; label.textContent = `[${note.id}]`;
-          copy.prepend(label);
-          copy.dataset.noteContinuation = 'true';
-        }
-        // Use the measured fragment height; continuation labels must not add
-        // a second line or change the available space reserved by the planner.
-        copy.style.cssText = `margin:0;height:${segment.height}px;overflow:hidden;`;
-        area.appendChild(copy);
-      }
-      current.content.appendChild(area);
-    }
-  }
-  measurement.page.remove();
-  return { oversized };
+  body.className = 'document-page-body markdown-rendered-html';
+  return body;
 }

@@ -1,9 +1,26 @@
+const explicitFootnote = /^f[0-9]+$/iu;
+
+// Legacy HTML and inherited definitions accept the same escaped footnote IDs
+// without interpreting arbitrary backslashes as note markers.
+export const noteReferencePattern = /\[\^(\\[fF][0-9]{1,997}|[^\[\]\\\r\n]{1,999})\]/gu;
+
+function unescapeFootnote(id) {
+  return id.startsWith("\\") && explicitFootnote.test(id.slice(1)) ? id.slice(1) : id;
+}
+
 // Identifiers stay stable in Markdown; changing the default never rewrites them.
 export function noteKind(identifier, defaultKind = "endnote") {
   const id = String(identifier).toLowerCase();
-  if (/^f\d+$/u.test(id)) return "footnote";
+  if (explicitFootnote.test(unescapeFootnote(id))) return "footnote";
   if (/^e\d+$/u.test(id)) return "endnote";
   return defaultKind === "footnote" ? "footnote" : "endnote";
+}
+
+export function noteLabel(identifier) {
+  const id = String(identifier);
+  const unescaped = unescapeFootnote(id);
+  const label = unescaped === id && explicitFootnote.test(id) ? id.slice(1) : unescaped;
+  return "[" + label + "]";
 }
 
 export function defaultNoteKind(element) {
@@ -15,7 +32,9 @@ export function defaultNoteKind(element) {
 // on subsequent pages. Each referenced note starts on its first reference's
 // page. A repeated reference reuses that definition rather than duplicating it.
 // Units are measured lines/atomic blocks, never character-count estimates.
-export function planNotePages(blocks, notes, contentHeight) {
+export const FOOTNOTE_GAP = 8;
+
+export function planNotePages(blocks, notes, contentHeight, { gap = 0, allowance = 0 } = {}) {
   const pages = [];
   const seen = new Set();
   let pending = [];
@@ -32,7 +51,9 @@ export function planNotePages(blocks, notes, contentHeight) {
   };
   while (index < blocks.length || pending.length) {
     const start = index;
-    const top = (blocks[index]?.top ?? 0) - (blocks[index]?.repeatHeaderHeight ?? 0);
+    const top = pages.length === 0 ? Math.min(0, blocks[index]?.top ?? 0)
+      : (blocks[index]?.top ?? 0) - (blocks[index]?.repeatHeaderHeight ?? 0);
+    const limit = Math.max(1, contentHeight - allowance);
     let bodyHeight = 0;
     let explicit = false;
     const deferred = [];
@@ -44,8 +65,8 @@ export function planNotePages(blocks, notes, contentHeight) {
     for (const entry of pending) {
       if (deferred.length) { deferred.push(entry); continue; }
       let candidate = entry;
-      if (reserved + minimum(candidate) > contentHeight + 0.5) candidate = { ...entry, split: true };
-      if (reserved + minimum(candidate) > contentHeight + 0.5) {
+      if (reserved + minimum(candidate) > limit + 0.5) candidate = { ...entry, split: true };
+      if (reserved + minimum(candidate) > limit + 0.5) {
         if (!active.length) throw new Error("脚注中的不可分割内容超过页面高度");
         deferred.push(entry);
       } else {
@@ -59,12 +80,14 @@ export function planNotePages(blocks, notes, contentHeight) {
       const newIds = [...new Set(block.notes ?? [])].filter(id => notes.has(id) && !seen.has(id));
       let candidates = [...active, ...newIds.map(id => ({ note: notes.get(id), from: 0 }))];
       const height = Math.max(0, Math.max(block.bottom, blocks[index + 1]?.top ?? block.bottom) - top);
-      if (index === start && !active.length && height + candidates.reduce((total, entry) => total + minimum(entry), 0) > contentHeight + 0.5) {
+      const fits = entries => height + (entries.length ? gap : 0)
+        + entries.reduce((total, entry) => total + minimum(entry), 0) <= limit + 0.5;
+      if (index === start && !active.length && !fits(candidates)) {
         // Several short notes on the same reference line may need to continue
         // even though each would fit individually. Keep their first lines here.
         candidates = candidates.map(entry => ({ ...entry, split: true }));
       }
-      if (!block.forcePageBreakAfter && height + candidates.reduce((total, entry) => total + minimum(entry), 0) > contentHeight + 0.5) {
+      if (!block.forcePageBreakAfter && !fits(candidates)) {
         // Atomic media larger than a page must still make progress. Never
         // silently clip it or enter a pagination loop.
         if (index === start && active.length === 0) {
@@ -82,7 +105,8 @@ export function planNotePages(blocks, notes, contentHeight) {
     }
     // Include the inter-block spacing that a page spacer replaces.
     const flowHeight = index > start ? Math.max(bodyHeight, (blocks[index]?.top ?? blocks[index - 1].bottom) - top) : 0;
-    let available = Math.max(0, contentHeight - Math.min(contentHeight, flowHeight));
+    const bodyGap = index > start && active.length ? gap : 0;
+    let available = Math.max(0, limit - flowHeight - bodyGap);
     const counts = active.map(minimumCount);
     available -= active.reduce((total, entry, i) => total + heightBetween(entry.note, entry.from, entry.from + counts[i]), 0);
     for (let i = 0; i < active.length; i++) {

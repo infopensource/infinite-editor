@@ -50,11 +50,13 @@ function sameResources(left = {}, right = {}) {
       return { ok: true, changed: false };
     }
 
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    hydrateResourceImages(template.content, resources);
     const staging = document.createElement("div");
-    staging.innerHTML = html;
+    staging.append(template.content);
     staging.className = "markdown-rendered-html";
     normalizeBlockWhitespace(staging);
-    hydrateResourceImages(staging, resources);
     const math = window.InfiniteMathRenderer?.render(staging);
     const scroller = root.closest(".markdown-preview-pane");
     const scrollTop = scroller?.scrollTop ?? 0;

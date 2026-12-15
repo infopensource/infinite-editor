@@ -1,0 +1,420 @@
+.paper-theme-gallery {
+    display: flex; min-width: 0; max-width: 100%; align-items: center;
+    gap: 16px; padding-inline: 10px; color: var(--ie-chrome-text);
+}
+.paper-theme-cards {
+    display: flex; min-width: 0; align-items: center; gap: 4px; padding: 1px;
+    overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--ie-panel-border) transparent;
+}
+.paper-theme-card {
+    appearance: none; border: 0; cursor: pointer;
+    flex: none; width: clamp(80px, 10vw, 108px); height: 89px; border-radius: 6px;
+    display: grid; grid-template-rows: 63px auto; justify-items: center; align-items: center;
+    position: relative; padding: 3px 0; background: transparent; color: inherit;
+    font-size: 12px; font-weight: 500;
+}
+.paper-theme-card:hover { background: var(--ie-chrome-hover); }
+.paper-theme-card.selected { background: var(--ie-accent-background); color: var(--ie-accent-text); }
+.paper-theme-card:focus-visible { outline: 2px solid var(--ie-accent); outline-offset: -2px; }
+.paper-theme-sample {
+    display: flex; flex-direction: column; width: 49px; height: 63px; padding: 6px 5px; gap: 4px;
+    background: white; color: #212d3e; border: 1px solid #cbd3dd; border-radius: 1px;
+    box-shadow: 0 1px 3px #15283a19; overflow: hidden;
+    font: 700 6px/1.3 "Noto Serif CJK SC",serif; text-align: center;
+}
+.selected .paper-theme-sample { border-color: var(--ie-accent); box-shadow: 0 0 0 1px var(--ie-accent); }
+.sample-title { display: block; flex: none; }
+.sample-body { display: flex; flex-direction: column; flex: 1; gap: 3px; }
+.sample-lines {
+    flex: 1; background: repeating-linear-gradient(to bottom, #a5afbc 0 1px, transparent 1px 4px);
+    clip-path: polygon(0 0,100% 0,100% 75%,65% 75%,65% 100%,0 100%);
+}
+.sample-original { text-align: left; font-family: system-ui,sans-serif; color: #354666; }
+.sample-original .sample-title { font-size: 6px; }
+.sample-official .sample-title { color: #a12723; font-size: 4.2px; padding-block: 2px 4px; border-bottom: 1.5px double; }
+.sample-official .sample-lines { background-size: 100% 5px; }
+.sample-newspaper { padding: 5px 4px; gap: 3px; }
+.sample-newspaper .sample-title { font-size: 8px; padding: 1px 0; border-block: 1px solid; color: #141d24; }
+.sample-newspaper .sample-body { flex-direction: row; gap: 3px; }
+.sample-newspaper .sample-lines { background: repeating-linear-gradient(to bottom,#85919e 0 1px,transparent 1px 3px); }
+.sample-newspaper .sample-lines:first-child::before { content: "N"; display: block; width: 8px; color: #1e262d; background: white; font: bold 8px Georgia,serif; }
+.sample-humanities { color: #74412e; padding-inline: 6px; }
+.sample-humanities .sample-title { padding-bottom: 4px; border-bottom: 1px solid #b08c73; }
+.sample-humanities .sample-lines { background: repeating-linear-gradient(to bottom,#ada49c 0 1px, transparent 1px 5px); }
+.sample-classic .sample-title { font: bold 7px Georgia,serif; }
+.sample-classic .sample-lines:first-child { flex: 0 0 10px; margin-inline: 3px; clip-path: none; background: #e1e5ea; }
+.sample-thesis .sample-title { letter-spacing: 1px; font-size: 5px; border-top: 1px solid; padding-top: 5px; }
+.sample-thesis .sample-body { margin-inline: 2px; }
+.template-modified {
+    position: absolute; top: 48px; font-size: 10px; padding: 2px 5px;
+    background: var(--ie-accent-background); color: var(--ie-accent-text); border: 1px solid var(--ie-accent); border-radius: 3px;
+}
+.paper-theme-help {
+    flex: 0 0 180px; display: grid; gap: 5px; align-content: center; min-width: 0; min-height: 84px;
+    padding-left: 16px; border-left: 1px solid var(--ie-panel-border); font-size: 12px;
+}
+.paper-theme-library, .paper-theme-actions, .paper-theme-import { display: flex; align-items: center; gap: 6px; }
+.template-chooser { flex: 1; position: relative; min-width: 0; }
+.template-chooser svg { position: absolute; left: 8px; top: 7px; pointer-events: none; }
+.template-chooser .ribbon-select { padding-left: 32px; font-size: 12px; }
+.paper-theme-import, .paper-theme-remove { position: relative; padding: 0 8px; border-radius: 4px; color: inherit; cursor: pointer; }
+.paper-theme-remove { border: 0; background: transparent; font-size: 17px; height: 30px; }
+.paper-theme-import input { position: absolute; opacity: 0; inset: 0; height: 100%; width: 100%; cursor: pointer; }
+.paper-theme-import:focus-within { outline: 2px solid var(--ie-accent); }
+.paper-theme-message { font-size: 11px; line-height: 15px; max-height: 30px; overflow: auto; }
+.library-modified { font-size: 11px; color: var(--ie-muted-text); }
+@media (max-width: 740px) {
+    .paper-theme-gallery { padding-inline: 0; gap: 6px; }
+    .paper-theme-help { flex-basis: 130px; padding-left: 6px; }
+    .paper-theme-card { width: 72px; }
+}
+/* Page typography is shared by the editor, the preview and PDF. */
+.paper-theme {
+    --paper-accent: #222b36;
+    --paper-indent: 0em;
+    --paper-title-align: center;
+    --paper-section-align: start;
+    --paper-abstract-align: center;
+    --paper-abstract-label: "Abstract";
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) {
+    color: #17191b;
+    font-family: var(--document-font-family, serif);
+    font-size: var(--document-font-size, 11pt);
+    line-height: var(--document-line-height, 1.5);
+    font-kerning: normal;
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) p {
+    color: inherit;
+    margin: 0 0 var(--document-paragraph-spacing, 6pt);
+    text-align: start;
+    text-align-last: auto;
+    word-break: normal;
+    overflow-wrap: anywhere;
+    hyphens: var(--paper-hyphens, manual);
+    orphans: 2;
+    widows: 2;
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) > p { text-indent: var(--paper-indent); }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) > :is(h1,h2,h3,h4,h5,h6) + p { text-indent: 0; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) :is(h1,h2,h3,h4,h5,h6) {
+    color: inherit;
+    border: 0;
+    padding: 0;
+    line-height: 1.24;
+    break-after: avoid;
+    font-family: var(--paper-heading-font, inherit);
+    font-weight: 700;
+    font-kerning: normal;
+    text-wrap: balance;
+    word-break: normal;
+    overflow-wrap: anywhere;
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) h1 {
+    font-size: var(--paper-title-size, 1.85em);
+    text-align: var(--paper-title-align);
+    margin: 0 0 .85em;
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) h2 {
+    font-size: var(--paper-section-size, 1.25em);
+    text-align: var(--paper-section-align);
+    color: var(--paper-accent);
+    margin: 1.35em 0 .55em;
+    border-bottom: var(--paper-section-rule, 0);
+    padding-bottom: var(--paper-section-padding, 0);
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) h3 { font-size: 1.1em; margin: 1em 0 .45em; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) :is(h4,h5,h6) { font-size: 1em; margin: .9em 0 .4em; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) a { color: var(--paper-accent); text-underline-offset: .12em; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) blockquote { color: inherit; background: transparent; border-inline-start: 1px solid #a0a6ad; font-size: .95em; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) :is(th,td,figcaption,caption) { font-size: .92em; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) th { background: #f4f5f6; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) td p,
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) th p { margin: 0; text-align: inherit; text-align-last: inherit; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) img { max-width: 100%; }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) .infinite-math.math-inline {
+    margin-inline: 0;
+    text-indent: 0;
+    white-space: nowrap;
+}
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) .math-display { margin-block: .85em; }
+.paper-theme-journal {
+    --paper-title-align: start;
+    --paper-section-rule: 1px solid #9ba3ac;
+    --paper-section-padding: .28em;
+    --paper-abstract-align: start;
+    --paper-abstract-border: 1px solid #aab1bb;
+    --paper-abstract-padding: .8em 0;
+}
+.paper-theme-humanities, .paper-theme-thesis { --paper-indent: 2em; }
+.paper-theme-thesis {
+    --paper-heading-font: "Noto Sans CJK SC", system-ui, sans-serif;
+    --paper-section-align: center;
+    --paper-abstract-label: "摘　要";
+}
+.paper-theme-physical-review {
+    --paper-title-size: 19pt;
+    --paper-section-size: 11.5pt;
+    --paper-section-align: center;
+    --paper-hyphens: auto;
+}
+.paper-theme-physical-review :is(.ProseMirror,.markdown-rendered-html) h2 {
+    font-variant-caps: small-caps;
+    letter-spacing: .025em;
+}
+.paper-theme-nature-article {
+    --paper-title-align: start;
+    --paper-title-size: 24pt;
+    --paper-section-size: 13pt;
+    --paper-abstract-align: start;
+    --paper-abstract-border: 1px solid #c3c8cd;
+    --paper-abstract-background: #f6f7f8;
+    --paper-abstract-padding: 1em 1.25em;
+    --paper-hyphens: auto;
+}
+.paper-theme-nature-article :is(.ProseMirror,.markdown-rendered-html) :is(h2,h3,h4,h5,h6) {
+    font-family: Carlito, "Noto Sans CJK SC", sans-serif;
+}
+.paper-theme-plos-manuscript {
+    --paper-title-align: start;
+    --paper-title-size: 18pt;
+    --paper-section-size: 13pt;
+    --paper-abstract-align: start;
+    --paper-abstract-padding: 0;
+    --paper-abstract-size: 1em;
+    --paper-abstract-line: 2;
+}
+.paper-theme-custom { --paper-abstract-padding: .85em 1.15em; --paper-section-padding: .28em; }
+
+/* Safe semantic abstract markup works with the default document style too. */
+:is(.ProseMirror,.markdown-rendered-html) .paper-abstract { display:block; margin:1.5em 0; padding:var(--paper-abstract-padding, 0 1.8em); font-size:var(--paper-abstract-size, .92em); line-height:var(--paper-abstract-line, 1.5); border-block:var(--paper-abstract-border, 0); background:var(--paper-abstract-background, transparent); }
+:is(.ProseMirror,.markdown-rendered-html) .paper-abstract::before { content:var(--paper-abstract-label, "Abstract"); display:block; text-align:var(--paper-abstract-align, center); font-weight:700; font-size:1.05em; margin-bottom:.65em; overflow-wrap:anywhere; break-after:avoid; }
+:is(.ProseMirror,.markdown-rendered-html) .paper-abstract p { text-indent:0; }
+:is(.ProseMirror,.markdown-rendered-html) .paper-abstract[data-abstract-title]::before {
+    content:attr(data-abstract-title);
+}
+
+/* Anchor editing controls without positioning the abstract body. Nested
+   footnote definitions need the page, not the abstract, as containing block. */
+.ProseMirror .paper-abstract { display:grid; grid-template-columns:minmax(0,1fr); }
+.ProseMirror .paper-abstract::before, .paper-abstract-controls { grid-area:1 / 1; }
+.ProseMirror .paper-abstract-body { grid-area:2 / 1; min-width:0; }
+.paper-abstract-controls { position:relative; align-self:start; height:0; }
+
+.paper-abstract-edit, .paper-abstract-title-input {
+    position:absolute;
+    top:0;
+    z-index:1;
+    border:1px solid var(--ie-panel-border,#cbd5e1);
+    border-radius:4px;
+    background:var(--ie-panel-background,#fff);
+    color:var(--ie-chrome-text,#334155);
+}
+.paper-abstract-edit { right:0; padding:2px 6px; font:12px/1.4 system-ui,sans-serif; cursor:pointer; opacity:0; pointer-events:none; }
+.paper-abstract-edit[hidden] { display:none; }
+.paper-abstract:hover .paper-abstract-edit,
+.paper-abstract-edit:focus { opacity:1; pointer-events:auto; }
+@media (hover: none) and (pointer: coarse) {
+    .paper-abstract-edit { opacity:1; pointer-events:auto; }
+}
+.paper-abstract-title-input { inset-inline:0; width:100%; box-sizing:border-box; padding:3px 7px; font:inherit; }
+.paper-abstract-edit:focus-visible, .paper-abstract-title-input:focus-visible {
+    outline:2px solid var(--ie-accent,#3978ad);
+    outline-offset:2px;
+}
+/* Continued abstract fragments retain the typography without repeating a label. */
+.paper-abstract[data-split-continuation="true"]::before { display:none; }
+@media print { .paper-theme { print-color-adjust:exact; -webkit-print-color-adjust:exact; } }
+
+/* The first paragraph is the byline. Subsequent paragraphs carry affiliations
+   and correspondence, with the same theme alignment as the paper title. */
+:is(.ProseMirror, .markdown-rendered-html) .paper-author {
+    margin: .45em 0 1.4em;
+    font-size: .92em;
+    line-height: 1.45;
+    color: #404a55;
+    text-align: var(--paper-title-align, center);
+    overflow-wrap: anywhere;
+}
+:is(.ProseMirror, .markdown-rendered-html) .paper-author p {
+    margin: 0 0 .35em;
+    color: inherit;
+    text-align: inherit;
+    text-indent: 0;
+}
+:is(.ProseMirror, .markdown-rendered-html) .paper-author > p:first-child {
+    color: #20252b;
+    font-size: 1.12em;
+    font-weight: 600;
+    margin-bottom: .42em;
+}
+:is(.ProseMirror, .markdown-rendered-html) .paper-author > p:last-child { margin-bottom: 0; }
+:is(.ProseMirror, .markdown-rendered-html) .paper-author[data-split-continuation] > p:first-child {
+    color: inherit;
+    font-size: inherit;
+    font-weight: inherit;
+}
+
+.paper-authors {
+    position: relative;
+}
+.paper-author-edit {
+    position: absolute;
+    inset: 0 0 auto auto;
+    border:1px solid var(--ie-panel-border,#cbd5e1);
+    border-radius:4px;
+    background:var(--ie-panel-background,#fff);
+    color:var(--ie-chrome-text,#334155);
+    padding:2px 6px;
+    font:12px/1.4 system-ui,sans-serif;
+    cursor:pointer;
+    opacity:0;
+    pointer-events:none;
+}
+.paper-authors:hover > .paper-author-edit,
+.paper-author-edit:focus,
+.paper-authors:not(:has(> p)) > .paper-author-edit { opacity:1; pointer-events:auto; }
+@media (hover:none) and (pointer:coarse) {
+    .paper-author-edit { opacity:1; pointer-events:auto; }
+}
+.ProseMirror .paper-authors:not(:has(> p)) { min-height:1.6em; }
+
+.paper-authors-dialog {
+    box-sizing:border-box;
+    width:min(720px, calc(100vw - 32px));
+    max-height:calc(100vh - 32px);
+    padding:0;
+    background:var(--ie-panel-background,#fff);
+    color:var(--ie-chrome-text,#263044);
+    border:1px solid var(--ie-panel-border,#cbd5e1);
+    border-radius:10px;
+    box-shadow:0 18px 58px #18253538;
+}
+.paper-authors-dialog::backdrop { background:#14233b55; }
+.paper-authors-dialog form { display:flex; flex-direction:column; max-height:calc(100vh - 34px); }
+.paper-authors-dialog h2 { margin:0 auto 0 0; font-size:17px; }
+.paper-authors-form-body { overflow:auto; padding:12px 16px; }
+.paper-authors-fields { min-width:0; margin:0 0 12px; border:1px solid var(--ie-panel-border,#d5dce5); border-radius:6px; }
+.paper-authors-fields legend { padding:0 4px; font-weight:600; }
+.paper-authors-rows { display:grid; gap:8px; margin-bottom:8px; }
+.paper-authors-row { display:flex; flex-wrap:wrap; align-items:end; gap:6px; }
+.paper-authors-field { display:grid; gap:4px; flex:1 1 135px; min-width:0; font-size:12px; }
+.paper-authors-field input { min-width:0; }
+.paper-authors-row-actions { display:flex; gap:4px; }
+
+/* Shared typesetting for the editable page, source preview and print. */
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) {
+    font-variant-numeric: lining-nums;
+    line-break: strict;
+    text-spacing-trim: trim-start;
+    text-autospace: normal;
+}
+.paper-theme-classic {
+    --paper-title-size: 21pt;
+    --paper-section-size: 14pt;
+    --paper-abstract-padding: .85em 1.6em;
+    --paper-abstract-border: 1px solid #a5a7ac;
+}
+.paper-theme-humanities {
+    --paper-title-size: 22pt;
+    --paper-section-size: 14pt;
+    --paper-accent: #753d2a;
+    --paper-abstract-align: start;
+    --paper-abstract-padding: .2em 1.5em;
+}
+.paper-theme-humanities :is(.ProseMirror, .markdown-rendered-html) h1 {
+    margin: .15em 0 1em;
+    line-height: 1.42;
+    letter-spacing: .02em;
+    color: #29231e;
+}
+.paper-theme-humanities :is(.ProseMirror, .markdown-rendered-html) :is(blockquote, .paper-abstract) {
+    border-inline-start: 2px solid #b69372;
+    color: #463d34;
+    line-height: 1.7;
+}
+.paper-theme-humanities :is(.ProseMirror, .markdown-rendered-html) h2 {
+    margin: 1.6em 0 .7em;
+    line-height: 1.4;
+}
+.paper-theme-official {
+    --paper-title-size: 22pt;
+    --paper-section-size: 16pt;
+    --paper-indent: 2em;
+    --paper-accent: #211d1b;
+}
+.paper-theme-official :is(.ProseMirror, .markdown-rendered-html) h1 {
+    color: #932b26;
+    letter-spacing: .035em;
+    line-height: 1.48;
+    border-bottom: 3px double #a0342c;
+    padding-bottom: .6em;
+    margin: .2em 0 1em;
+}
+.paper-theme-official :is(.ProseMirror, .markdown-rendered-html) h2 {
+    font-family: "Noto Sans CJK SC", system-ui, sans-serif;
+    margin: .65em 0 .12em;
+    line-height: 1.65;
+    text-indent: 2em;
+}
+.paper-theme-official :is(.ProseMirror, .markdown-rendered-html) > p:not([style*="text-align"]) {
+    text-indent: 2em;
+    text-align: justify;
+}
+.paper-theme-official :is(.ProseMirror, .markdown-rendered-html) > h1 + p:not([style*="text-align"]) { text-indent: 0; }
+
+.paper-theme-newspaper {
+    --paper-title-size: 26pt;
+    --paper-section-size: 14pt;
+    --paper-accent: #18252d;
+    --paper-hyphens: auto;
+    --paper-abstract-align: start;
+    --paper-abstract-padding: .6em 0;
+}
+.paper-theme-newspaper :is(.ProseMirror, .markdown-rendered-html) {
+    column-count: 2;
+    column-gap: 2.1em;
+    column-rule: 1px solid #b9bfc2;
+    column-fill: balance;
+    color: #1e2325;
+}
+.paper-theme-newspaper :is(.ProseMirror, .markdown-rendered-html) :is(h1, .paper-author, .paper-abstract, .infinite-pm-page-gap) {
+    column-span: all;
+}
+.paper-theme-newspaper :is(.ProseMirror, .markdown-rendered-html) h1 {
+    border-top: 4px solid #17252e;
+    border-bottom: 3px double #17252e;
+    padding: .45em 0;
+    margin: 0 0 .66em;
+    line-height: 1.3;
+    letter-spacing: -.012em;
+}
+.paper-theme-newspaper :is(.ProseMirror, .markdown-rendered-html) h2 {
+    margin: .8em 0 .48em;
+    line-height: 1.4;
+}
+.paper-theme-newspaper :is(.ProseMirror, .markdown-rendered-html) > p {
+    text-align: justify;
+    text-justify: auto;
+    text-wrap: pretty;
+}
+/* Only the opening paragraph gets a drop cap, including after a byline. */
+.paper-theme-newspaper :is(.ProseMirror,.markdown-rendered-html) > p:first-of-type:not(:empty, :has(> br:first-child))::first-letter {
+    float: left;
+    font: 700 3.1em/.94 Georgia,"Noto Serif CJK SC",serif;
+    margin: .035em .09em 0 0;
+    color: #182b36;
+}
+/* Footnote reservations and table row spacers require the full page width. */
+.paper-theme-newspaper.paged .ProseMirror:has([data-footnote-definition],table),
+.document-renderer.paper-theme-newspaper:has(.document-pagination-source :is([data-footnote-definition],table)) .markdown-rendered-html {
+    column-count: auto;
+}
+.paper-theme-newspaper .ProseMirror.column-continuation > p:first-of-type::first-letter,
+.paper-theme-newspaper .document-flow .document-page:not(:first-child) .markdown-rendered-html > p:first-of-type::first-letter {
+    float: none; font: inherit; color: inherit; margin: 0;
+}
+.markdown-preview-pane.paper-theme-newspaper, .seamless.paper-theme-newspaper .infinite-pm-host { container-type: inline-size; }
+@container (max-width: 410px) {
+    .paper-theme-newspaper :is(.ProseMirror,.markdown-rendered-html) { column-count: 1; }
+}

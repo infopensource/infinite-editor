@@ -93,6 +93,9 @@ pub struct LayoutDocument {
     pub notes: NoteSettings,
     pub page_furniture: PageFurnitureSettings,
     pub typography: TypographySettings,
+    pub paper_theme: super::PaperTheme,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_paper_theme: Option<super::CustomPaperTheme>,
     pub resources: ResourceSettings,
     pub export: ExportSettings,
 }
@@ -109,6 +112,8 @@ impl Default for LayoutDocument {
             notes: NoteSettings::default(),
             page_furniture: PageFurnitureSettings::default(),
             typography: TypographySettings::default(),
+            paper_theme: super::PaperTheme::default(),
+            custom_paper_theme: None,
             resources: ResourceSettings::default(),
             export: ExportSettings::default(),
         }
@@ -227,6 +232,9 @@ impl LayoutDocument {
         self.typography.body_font_size_pt = self.typography.body_font_size_pt.clamp(1.0, 512.0);
         self.typography.line_height = self.typography.line_height.clamp(0.5, 10.0);
         self.typography.paragraph_spacing_pt = self.typography.paragraph_spacing_pt.max(0.0);
+        if let Some(theme) = &self.custom_paper_theme {
+            theme.validate()?;
+        }
         self.page_furniture.validate(&self.margins)?;
         if !self.export.pdf.scale.is_finite() {
             return Err("PDF 缩放比例必须是有限数值".to_string());

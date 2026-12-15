@@ -56,11 +56,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn escaped_footnote_retains_prefix_inside_an_abstract_and_legacy_table() {
+        let source = r#"<abstract>
+
+Summary[^\f1].
+
+</abstract>
+
+<table><tr><td>Table[^\f1].</td></tr></table>
+
+[^\f1]: Keep the prefix."#;
+        let html = render_html_with_page_breaks(source).unwrap();
+        assert_eq!(
+            html.matches(r#"data-footnote-reference="\f1" class="footnote-reference">[f1]"#)
+                .count(),
+            2,
+            "{html}"
+        );
+        assert!(html.contains(r#"data-footnote-definition="\f1""#), "{html}");
+        assert!(html.contains(r#"class="footnote-label">[f1]"#), "{html}");
+    }
+
+    #[test]
     fn notes_keep_their_source_order_and_cross_page_references() {
         let html = render_html_with_page_breaks(
             "引用[^f1]与普通注释[^plain]。\n\n[^plain]: 原位尾注。\n\n<!-- infinite-editor:page-break -->\n\n后续正文。\n\n[^f1]: 脚注 **加粗**。\n\n    第二段。",
         ).unwrap();
-        assert!(html.contains("data-footnote-reference=\"f1\""), "{html}");
+        assert!(
+            html.contains(r#"data-footnote-reference="f1" class="footnote-reference">[1]"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"class="footnote-label">[1]"#), "{html}");
         assert!(html.contains("data-footnote-reference=\"plain\""), "{html}");
         assert!(
             html.find("data-footnote-definition=\"plain\"").unwrap()

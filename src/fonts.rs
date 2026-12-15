@@ -256,14 +256,39 @@ mod desktop {
             .map(|catalog| catalog.css.clone())
             .unwrap_or_default();
         let layout = serde_json::to_string(&document.layout).unwrap_or_default();
+        let theme_css = document.layout.paper_typography_css();
         for (family, file) in BUNDLED_FONTS {
-            if !document.markdown.contains(family) && !layout.contains(family) {
+            let theme_font = theme_css.contains(family)
+                || (matches!(
+                    document.layout.paper_theme,
+                    crate::document::PaperTheme::Thesis | crate::document::PaperTheme::Official
+                )
+                    && *family == "Noto Sans CJK SC")
+                || (document.layout.paper_theme == crate::document::PaperTheme::NatureArticle
+                    && matches!(*family, "Carlito" | "Noto Sans CJK SC"));
+            if !theme_font && !document.markdown.contains(family) && !layout.contains(family) {
                 continue;
             }
             let path = dioxus::asset_resolver::asset_path(format!("{FONT_DIRECTORY}/{file}"))
                 .unwrap_or_else(|_| FONT_DIRECTORY.resolve().join(file));
-            if let Ok(bytes) = std::fs::read(path) {
-                css.push_str(&format!("@font-face{{font-family:\"{family}\";src:url(\"data:font/otf;base64,{}\");font-weight:400;font-style:normal;}}", STANDARD.encode(bytes)));
+            // Chromium reads the local font directly and embeds used glyphs in
+            // the PDF. Avoid copying multi-megabyte CJK fonts into base64 HTML.
+            let path = std::fs::canonicalize(path).or_else(|_error| {
+                // cargo test/run does not copy Manganis assets. Desktop
+                // bundles use the resolved asset path above.
+                #[cfg(debug_assertions)]
+                return std::fs::canonicalize(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("assets/fonts")
+                        .join(file),
+                );
+                #[cfg(not(debug_assertions))]
+                Err(_error)
+            });
+            if let Ok(path) = path {
+                if let Ok(url) = url::Url::from_file_path(path) {
+                    css.push_str(&format!("@font-face{{font-family:\"{family}\";src:url(\"{url}\");font-weight:400;font-style:normal;}}"));
+                }
             }
         }
         css

@@ -193,7 +193,13 @@
 }
 .markdown-rendered-html .footnote-content { min-width: 0; }
 .markdown-rendered-html .footnote-content > :last-child { margin-bottom: 0; }
-.document-footnotes { background: #fff; }
+.document-page-body { display: flow-root; min-width: 0; }
+.document-page-content.document-page-with-notes {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+}
+.document-footnotes { display: flow-root; min-width: 0; background: #fff; }
+.document-footnotes .footnote-definition { margin: 0; }
 .document-footnotes [data-note-continuation] { padding-top: 0; border-top: 0; }
 
 .document-renderer .markdown-rendered-html p:not(:where(td > p, th > p)) {

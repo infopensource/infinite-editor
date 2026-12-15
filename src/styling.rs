@@ -24,7 +24,10 @@ macro_rules! word_css {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) const DOCUMENT_CSS: &str = word_css!();
+pub(crate) const DOCUMENT_CSS: &str = concat!(
+    word_css!(),
+    include_str!("../assets/styling/word/paper-themes.css")
+);
 
 pub(crate) const APP_CSS: &str = concat!(
     include_str!("../assets/styling/main.css"),
@@ -39,4 +42,5 @@ pub(crate) const APP_CSS: &str = concat!(
     include_str!("../assets/styling/word/plugins.css"),
     include_str!("../assets/styling/word/changes.css"),
     include_str!("../assets/styling/word/responsive.css"),
+    include_str!("../assets/styling/word/paper-themes.css"),
 );

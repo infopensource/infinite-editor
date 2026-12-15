@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { noteKind, planNotePages } from './notes.js';
+import { noteKind, noteLabel, planNotePages } from './notes.js';
 
 test('unmarked notes default to endnotes and explicit identifiers override either default', () => {
   for (const id of ['1', 'plain', 'footnote', 'f-name', 'e-name']) {
@@ -71,4 +71,22 @@ test('several long continuations can finish without overfilling a later page', (
   assert.equal(pages[0].segments.length, 4);
   assert.equal(pages.flatMap(page => page.segments).reduce((sum, segment) => sum + segment.height, 0), 720);
   for (const page of pages) assert.ok(page.bodyHeight <= page.segments[0].top);
+});
+
+test('explicit footnotes display their number without changing the identifier', () => {
+  assert.equal(noteLabel('F42'), '[42]');
+  assert.equal(noteLabel('f7'), '[7]');
+  assert.equal(noteLabel('f-name'), '[f-name]');
+  assert.equal(noteLabel('e1'), '[e1]');
+  assert.equal(noteLabel('\\f1'), '[f1]');
+  assert.equal(noteKind('\\f1'), 'footnote');
+  assert.equal(noteKind('\\e1'), 'endnote');
+});
+
+test('the first page includes the leading body offset and the body-to-note gap', () => {
+  const notes = new Map([['f1', note('f1', [20])]]);
+  const blocks = [block(12, 65), block(65, 79, ['f1'])];
+  const pages = planNotePages(blocks, notes, 100, { gap: 8 });
+  assert.equal(pages[0].end, 1);
+  assert.equal(pages[1].segments[0].note.id, 'f1');
 });

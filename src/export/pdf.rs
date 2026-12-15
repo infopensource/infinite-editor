@@ -1,4 +1,4 @@
-use crate::document::render::{embedded_font_css, escape_css_string, render_html_with_page_breaks};
+use crate::document::render::{embedded_font_css, render_html_with_page_breaks};
 use crate::document::{ProjectDocument, ResourceBundle};
 use std::path::Path;
 
@@ -42,17 +42,13 @@ pub(super) fn build_print_html(
         embedded_font_css(layout, resources)
     );
     let resources = json_for_inline_script(resources.entries())?;
-    let typography = &layout.typography;
     let mut style = format!(
-        "--page-width:{width_mm:.3}mm;--page-height:{height_mm:.3}mm;--page-padding-left:{:.3}mm;--page-padding-right:{:.3}mm;--page-padding-top:{:.3}mm;--page-padding-bottom:{:.3}mm;--document-font-family:\"{}\";--document-font-size:{:.3}pt;--document-line-height:{:.3};--document-paragraph-spacing:{:.3}pt;",
+        "--page-width:{width_mm:.3}mm;--page-height:{height_mm:.3}mm;--page-padding-left:{:.3}mm;--page-padding-right:{:.3}mm;--page-padding-top:{:.3}mm;--page-padding-bottom:{:.3}mm;{}",
         layout.margins.left_mm,
         layout.margins.right_mm,
         layout.margins.top_mm,
         layout.margins.bottom_mm,
-        escape_css_string(&typography.body_font),
-        typography.body_font_size_pt,
-        typography.line_height,
-        typography.paragraph_spacing_pt,
+        layout.paper_typography_css(),
     );
     style.push_str(&format!(
         "--document-note-default:{};",
@@ -71,11 +67,13 @@ pub(super) fn build_print_html(
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
+    let paper_theme_class = layout.paper_theme_class();
+    let language = layout.paper_language();
     let mode = if seamless { "seamless" } else { "paged" };
 
     Ok(format!(
         r#"<!doctype html>
-<html lang="zh-CN">
+<html lang="{language}">
 <head>
 <meta charset="utf-8">
 <title>Infinite Editor PDF</title>
@@ -91,7 +89,7 @@ html, body {{ margin: 0; padding: 0; background: #fff; }}
 </style>
 </head>
 <body>
-<section id="infinite-document-renderer" class="document-renderer {mode}" style="{style}">
+<section id="infinite-document-renderer" class="document-renderer {mode} {paper_theme_class}" style="{style}">
   <div class="document-pagination-source markdown-rendered-html" aria-hidden="true">{content}</div>
   <div class="document-flow {mode}" data-document-pages="true"></div>
 </section>
@@ -140,6 +138,107 @@ fn json_for_inline_script<T: serde::Serialize>(value: &T) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paper_theme_is_shared_by_print_and_preview_without_copying_font_bytes() {
+        let mut document =
+            ProjectDocument::new("# Title\n\n<abstract>**Summary** $x$.</abstract>".into());
+        for theme in crate::document::PaperTheme::ALL {
+            theme.apply(&mut document.layout);
+            let html = build_print_html(&document, &ResourceBundle::default(), 210.0, 297.0, false)
+                .unwrap();
+            assert!(html.contains("data-paper-abstract=\"true\""));
+            assert!(html.contains("<strong>Summary</strong>"));
+            assert!(html.contains(&format!("document-renderer paged {}", theme.class())));
+            // Bundled CJK fonts are loaded from local files, not duplicated
+            // as base64 payloads in every export's HTML and JS buffers.
+            assert!(!html.contains("data:font/otf;base64,"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local Chromium and pdftotext; exports the built-in and imported paper presets"]
+    fn chromium_academic_themes_export_readable_paginated_pdfs() {
+        let directory = super::super::render::ExportDirectory::new("paper-theme-test").unwrap();
+        let theme_sample = crate::document::CustomPaperTheme::parse(include_bytes!(
+            "../../examples/themes/field-notes.ietheme"
+        ))
+        .unwrap();
+        let mut document =
+            ProjectDocument::new(include_str!("../../examples/academic-paper.md").into());
+        document.markdown.push_str("\n\n");
+        document
+            .markdown
+            .push_str(include_str!("../../examples/academic-paper-en.md"));
+        for theme in crate::document::PaperTheme::ALL
+            .into_iter()
+            .filter(|t| *t != crate::document::PaperTheme::Original)
+            .map(Some)
+            .chain([None])
+        {
+            let key = if let Some(theme) = theme {
+                theme.apply(&mut document.layout);
+                theme.key()
+            } else {
+                theme_sample.apply(&mut document.layout).unwrap();
+                "field-notes"
+            };
+            let mut rendered = super::super::render::RenderedDocument::new(
+                &document,
+                &ResourceBundle::default(),
+                false,
+            )
+            .unwrap();
+            let state = rendered.browser.evaluate(r#"(() => {
+                const root = document.getElementById('infinite-document-renderer');
+                const summary = document.querySelector('.document-flow .paper-abstract');
+                return { oversized: root.dataset.oversizedBlocks, summary: !!summary,
+                    font: getComputedStyle(document.querySelector('.document-flow .document-page-content')).fontFamily,
+                    loaded: [...document.fonts].filter(font => font.status === 'loaded').map(font => font.family) };
+            })()"#).unwrap();
+            assert_eq!(state["oversized"], "0", "{theme:?}: {state}");
+            assert_eq!(state["summary"], true);
+            let family = document.layout.typography.body_font.as_str();
+            assert!(
+                state["font"].as_str().unwrap_or_default().contains(family),
+                "{key}: {state}"
+            );
+            if crate::fonts::BUNDLED_FONTS
+                .iter()
+                .any(|(name, _)| *name == family)
+            {
+                assert!(
+                    state["loaded"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|font| font.as_str() == Some(family)),
+                    "{key}: {state}"
+                );
+            }
+            let target = directory.0.join(format!("{key}.pdf"));
+            rendered.pdf(&target).unwrap();
+            let output = std::process::Command::new("pdftotext")
+                .arg(&target)
+                .arg("-")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("增量排版"), "{theme:?}: {text}");
+            assert!(text.contains("研究摘要"), "{theme:?}: {text}");
+            assert!(text.contains("[1]"), "{theme:?}: {text}");
+            assert!(!text.contains("[f1]"), "{theme:?}: {text}");
+            assert!(text.contains("incremental layout"), "{theme:?}: {text}");
+            assert!(text.contains("Lin Chen"), "{theme:?}: {text}");
+            assert!(text.contains("Example University"), "{theme:?}: {text}");
+            if key == "field-notes" {
+                assert!(text.lines().any(|line| line.trim() == "Summary"), "{text}");
+            }
+            assert!(!text.contains("<abstract>"));
+            assert!(std::fs::metadata(target).unwrap().len() > 1000);
+        }
+    }
 
     #[test]
     fn print_html_uses_document_page_size_and_embeds_resources() {

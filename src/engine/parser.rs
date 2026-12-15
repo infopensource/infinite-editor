@@ -357,7 +357,24 @@ fn count_visible_words(
         {
             counter.boundary();
         }
-        Node::Html(node) => html_table::count_words(&node.value, counter),
+        Node::Html(node) => {
+            if let Some(block) = super::paper_block::parse(&node.value) {
+                if block.tag == "authors" {
+                    if let Some(authors) = super::authors::parse(block.body) {
+                        for author in authors.people {
+                            count_atomic_words(&author.name, counter);
+                        }
+                        for (_, affiliation) in authors.affiliations {
+                            count_atomic_words(&affiliation, counter);
+                        }
+                    }
+                } else if let Ok(document) = grid_table::parse(block.body, Some(notes)) {
+                    count_visible_words(&document.root, counter, &document.grids, notes);
+                }
+            } else {
+                html_table::count_words(&node.value, counter);
+            }
+        }
         _ => {}
     }
 }

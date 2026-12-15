@@ -20,6 +20,7 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
     // Keep existing explicit breaks, including adjacent HTML blocks. A
     // marker inside a recognized grid belongs to its cell Markdown.
     let mut grid_ranges = document.grids.iter().peekable();
+    let mut blocks = document.root.children().into_iter().flatten().peekable();
     let mut section_start = 0;
     let mut offset = 0;
     let mut utf16 = 0;
@@ -35,6 +36,21 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
             .peek()
             .is_some_and(|(start, grid)| **start <= position && position < grid.end)
         {
+            continue;
+        }
+        while blocks
+            .peek()
+            .and_then(|node| node.position())
+            .is_some_and(|range| range.end.offset <= position)
+        {
+            blocks.next();
+        }
+        if blocks.peek().is_some_and(|node| {
+            matches!(node, Node::Html(html) if super::paper_block::parse(&html.value).is_some())
+                && node
+                    .position()
+                    .is_some_and(|range| range.start.offset <= position)
+        }) {
             continue;
         }
         render_section(
@@ -78,11 +94,11 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
 }
 
 pub(super) fn render_grid_markdown(source: &str) -> Result<Option<String>, String> {
-    if !grid_table::might_contain_grid(source) {
+    if !grid_table::might_contain_grid(source) && !super::paper_block::might_contain(source) {
         return Ok(None);
     }
     let document = parse(source, None)?;
-    if document.grids.is_empty() {
+    if document.grids.is_empty() && !document.root.children().is_some_and(|nodes| nodes.iter().any(|node| matches!(node, Node::Html(html) if super::paper_block::parse(&html.value).is_some()))) {
         return Ok(None);
     }
     let definitions = definitions(source, &document);
@@ -164,13 +180,31 @@ fn render_document(
     Ok(())
 }
 
-fn escape_html(value: &str) -> String {
+pub(super) fn escape_html(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+fn explicit_footnote_number(identifier: &str) -> Option<&str> {
+    identifier
+        .strip_prefix(['f', 'F'])
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+pub(super) fn escaped_footnote_identifier(identifier: &str) -> Option<&str> {
+    identifier
+        .strip_prefix('\\')
+        .filter(|id| explicit_footnote_number(id).is_some())
+}
+
+pub(super) fn visible_note_identifier(identifier: &str) -> &str {
+    escaped_footnote_identifier(identifier)
+        .or_else(|| explicit_footnote_number(identifier))
+        .unwrap_or(identifier)
 }
 
 fn render_note(
@@ -180,8 +214,9 @@ fn render_note(
     definitions: &Definitions,
 ) -> Result<String, String> {
     let id = escape_html(&note.identifier);
+    let label = escape_html(visible_note_identifier(&note.identifier));
     let mut output = format!(
-        r#"<section data-footnote-definition="{id}" class="footnote-definition"><span class="footnote-label">[{id}]</span><div data-footnote-content="true" class="footnote-content">"#
+        r#"<section data-footnote-definition="{id}" class="footnote-definition"><span class="footnote-label">[{label}]</span><div data-footnote-content="true" class="footnote-content">"#
     );
     for child in &note.children {
         output.push_str(&render_block(source, child, grids, definitions, true)?);
@@ -322,6 +357,39 @@ fn render_block(
             return render_grid(&grid.table, definitions);
         }
     }
+    if let Node::Html(html) = node {
+        if let Some(block) = super::paper_block::parse(&html.value) {
+            if block.tag == "authors" {
+                return Ok(match super::authors::parse(block.body) {
+                    Some(authors) => super::authors::render(&authors),
+                    None => format!("<pre>{}</pre>", escape_html(&html.value)),
+                });
+            }
+            let parsed = parse(block.body, Some(&definitions.notes))?;
+            let tag = block.tag;
+            let mut output = format!(r#"<section class="paper-{tag}" data-paper-{tag}="true""#);
+            if let Some(title) = block.title {
+                let title = super::paper_block::decode_entities(title);
+                let title = title.trim();
+                if !title.is_empty() {
+                    write!(output, r#" data-abstract-title="{}""#, escape_html(title)).unwrap();
+                }
+            }
+            output.push('>');
+            render_document(
+                block.body,
+                &parsed,
+                definitions,
+                &mut output,
+                &mut 0,
+                &mut 0,
+                0,
+                false,
+            )?;
+            output.push_str("</section>");
+            return Ok(output);
+        }
+    }
     if let Node::FootnoteDefinition(note) = node {
         return render_note(source, note, grids, definitions);
     }
@@ -346,10 +414,11 @@ fn render_block(
             Replacement::Reference(identifier) => {
                 write!(block, "[^{token}]").unwrap();
                 let id = escape_html(identifier);
+                let label = escape_html(visible_note_identifier(identifier));
                 (
                     format!("[^{token}]"),
                     format!(
-                        r#"<sup data-footnote-reference="{id}" class="footnote-reference">[{id}]</sup>"#
+                        r#"<sup data-footnote-reference="{id}" class="footnote-reference">[{label}]</sup>"#
                     ),
                 )
             }

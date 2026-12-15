@@ -13,7 +13,10 @@ function createPage(pages, seamless) {
 }
 
 function isOverflowing(content) {
-  return content.clientHeight > 0 && content.scrollHeight > content.clientHeight + 1;
+  if (content.clientHeight <= 0) return false;
+  // A full multicolumn page spills into a third column, not below the page.
+  return content.scrollHeight > content.clientHeight + 1
+    || (content.scrollWidth > content.clientWidth + 1 && getComputedStyle(content).columnCount === "2");
 }
 
 function textPosition(root, offset) {
@@ -103,7 +106,7 @@ function splitToFit(node, content) {
   const length = node.textContent?.length ?? 0;
   if (
     length < 2
-    || !node.matches("p, pre, blockquote, ul, ol")
+    || !node.matches("p, pre, blockquote, ul, ol, .paper-abstract, .paper-author")
     || node.querySelector("img, video, iframe, svg, table, .infinite-math")
   ) return null;
 
@@ -126,10 +129,10 @@ function splitToFit(node, content) {
     candidate.remove();
   }
   if (best === 0 || best >= length) return null;
-  return {
-    head: cloneTextRange(node, 0, best),
-    tail: cloneTextRange(node, best, length),
-  };
+  const head = cloneTextRange(node, 0, best);
+  const tail = cloneTextRange(node, best, length);
+  if (tail?.matches('.paper-abstract, .paper-author')) tail.dataset.splitContinuation = 'true';
+  return { head, tail };
 }
 
 function sourceNodes(source) {
@@ -183,6 +186,8 @@ export function paginate(root, seamless) {
       current.content.appendChild(node);
       if (!isOverflowing(current.content)) continue;
 
+      const keepAuthor = node.matches('.paper-author')
+        && node.getBoundingClientRect().height <= current.content.clientHeight / 2;
       node.remove();
       if (current.content.childElementCount > 0) {
         const previous = current.content.lastElementChild;
@@ -193,7 +198,7 @@ export function paginate(root, seamless) {
           queue.unshift(previous);
           continue;
         }
-        const split = splitToFit(node, current.content);
+        const split = keepAuthor ? null : splitToFit(node, current.content);
         if (split?.head && split?.tail) {
           current.content.appendChild(split.head);
           current = createPage(pages, false);

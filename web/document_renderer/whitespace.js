@@ -2,8 +2,8 @@
 // break-spaces these become anonymous line boxes (including before a list's
 // first paragraph). Keep authored inline whitespace, but discard formatting
 // newlines at structural block boundaries before measuring or displaying HTML.
-const containers = 'ul, ol, li, blockquote, table, thead, tbody, tfoot, tr';
-const blocks = 'p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, table, thead, tbody, tfoot, tr, th, td, hr';
+const containers = '.paper-abstract, .paper-author, ul, ol, li, blockquote, table, thead, tbody, tfoot, tr';
+const blocks = '.paper-abstract, .paper-author, p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, table, thead, tbody, tfoot, tr, th, td, hr';
 
 export function normalizeBlockWhitespace(root) {
   const parents = [root, ...root.querySelectorAll(containers)];

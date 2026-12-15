@@ -594,11 +594,18 @@ pub(super) fn grid_note_ids(
     }
 }
 
+fn is_note_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 999
+        && !label.contains(['[', ']', '\r', '\n'])
+        && (!label.contains('\\')
+            || super::document_html::escaped_footnote_identifier(label).is_some())
+}
+
 fn note_stubs<'a>(identifiers: impl Iterator<Item = &'a String>) -> String {
     use std::fmt::Write;
     let mut stubs = String::new();
-    for id in identifiers.filter(|id| !id.is_empty() && !id.contains(['[', ']', '\\', '\r', '\n']))
-    {
+    for id in identifiers.filter(|id| is_note_label(id)) {
         write!(stubs, "\n\n[^{id}]: note").unwrap();
     }
     stubs
@@ -620,6 +627,7 @@ pub(super) fn parse(
         })
     };
     let mut root = parse(source)?;
+    super::paper_block::coalesce(&mut root, source);
     let grids = grids_in(&root, source);
     let mut notes = HashSet::new();
     if source.contains("[^") || !grids.is_empty() || source.contains("data-footnote-definition") {
@@ -635,7 +643,7 @@ pub(super) fn parse(
                 let Some((label, _)) = candidate.split_once(']') else {
                     continue;
                 };
-                if label.len() > 999 || label.contains(['[', '\\', '\r', '\n']) {
+                if !is_note_label(label) {
                     continue;
                 }
                 let id = label
@@ -657,6 +665,7 @@ pub(super) fn parse(
                 augmented.push_str(source);
                 augmented.push_str(&note_stubs(missing.iter()));
                 root = parse(&augmented)?;
+                super::paper_block::coalesce(&mut root, source);
                 if let Some(children) = root.children_mut() {
                     children.retain(|node| {
                         node.position()

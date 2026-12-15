@@ -110,7 +110,10 @@ fn write_note_reference(output: &mut String, identifier: &str) {
     output.push_str("<sup");
     attribute(output, "data-footnote-reference", identifier);
     output.push_str(" class=\"footnote-reference\">[");
-    write_escaped(output, identifier);
+    write_escaped(
+        output,
+        super::document_html::visible_note_identifier(identifier),
+    );
     output.push_str("]</sup>");
 }
 
@@ -123,15 +126,20 @@ fn write_note_text(output: &mut String, text: &str, identifiers: &HashSet<String
         if text[..start].ends_with('\\') {
             continue;
         }
-        let end = text[cursor..]
+        let escaped = text[cursor..].starts_with('\\');
+        let label_start = cursor + usize::from(escaped);
+        let end = text[label_start..]
             .char_indices()
-            .take(1000)
+            .take(1000 - usize::from(escaped))
             .find(|&(_, c)| matches!(c, '[' | ']' | '\\' | '\r' | '\n'));
         let Some((length, ']')) = end.filter(|&(length, _)| length > 0) else {
             continue;
         };
-        let label = &text[cursor..cursor + length];
-        cursor += length + 1;
+        let label = &text[cursor..label_start + length];
+        cursor = label_start + length + 1;
+        if escaped && super::document_html::escaped_footnote_identifier(label).is_none() {
+            continue;
+        }
         let mut normalized = String::new();
         let identifier = identifiers.get(label).or_else(|| {
             for part in label.split([' ', '\t']).filter(|part| !part.is_empty()) {
@@ -289,7 +297,10 @@ fn render(node: &NodeRef, output: &mut String, identifiers: Option<&HashSet<Stri
         output.push_str("<section");
         attribute(output, "data-footnote-definition", &identifier);
         output.push_str(" class=\"footnote-definition\"><span class=\"footnote-label\">[");
-        write_escaped(output, &identifier);
+        write_escaped(
+            output,
+            super::document_html::visible_note_identifier(&identifier),
+        );
         output.push_str("]</span><div data-footnote-content=\"true\" class=\"footnote-content\">");
         for child in body.children() {
             render(&child, output, identifiers);
