@@ -18,6 +18,8 @@ pub struct ProjectDocument {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackageContents {
+    pub manifest_source: Option<std::sync::Arc<String>>,
+    pub layout_source: Option<std::sync::Arc<String>>,
     pub document: String,
     pub layout: String,
     pub files: std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>,
@@ -28,6 +30,8 @@ pub struct PackageContents {
 impl Default for PackageContents {
     fn default() -> Self {
         Self {
+            manifest_source: None,
+            layout_source: None,
             document: "document.md".into(),
             layout: "document.layout.toml".into(),
             files: Default::default(),

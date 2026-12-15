@@ -106,9 +106,6 @@ impl PackageWorkspace<'_> {
         if path.ends_with('/') && !bytes.is_empty() {
             return Err("目录条目不能包含文件内容".into());
         }
-        if path == "manifest.toml" {
-            return Err("包清单由宿主管理，不能直接覆盖".into());
-        }
         let entries = crate::storage::package_entries(self.document, &ResourceBundle::default())?;
         let actual = if entries.contains_key(path) || self.resources.get(path).is_some() {
             Some(file_version(&self.read(path)?))
@@ -132,7 +129,13 @@ impl PackageWorkspace<'_> {
         let mut next = self.document.clone();
         let package = next.package_contents()?;
         let mut resources = self.resources.clone();
-        if path == package.document {
+        if path == "manifest.toml" {
+            crate::storage::edit_manifest(
+                &mut next,
+                &mut resources,
+                String::from_utf8(bytes).map_err(|_| "清单必须是 UTF-8")?,
+            )?;
+        } else if path == package.document {
             next.markdown = String::from_utf8(bytes).map_err(|_| "正文必须是 UTF-8 文本")?;
         } else if path == package.layout {
             let mut layout: super::LayoutDocument =
@@ -140,6 +143,9 @@ impl PackageWorkspace<'_> {
                     .map_err(|error| format!("布局无效：{error}"))?;
             layout.validate_and_normalize()?;
             next.layout = layout;
+            next.package_contents_mut()?.layout_source = Some(Arc::new(
+                String::from_utf8(bytes).map_err(|_| "布局必须是 UTF-8")?,
+            ));
         } else {
             resources.remove(path);
             if let Some(mime) =

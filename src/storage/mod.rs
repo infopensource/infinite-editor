@@ -274,20 +274,8 @@ pub fn save_package(
         layout.resources.root = resources_name.clone();
     }
 
-    let manifest = PackageManifest {
-        format: PACKAGE_FORMAT.to_string(),
-        version: PACKAGE_VERSION,
-        entry: PackageEntry {
-            document: document_name.clone(),
-            layout: layout_name.clone(),
-            resources: layout.resources.root.clone(),
-        },
-    };
-
-    let manifest_source =
-        toml::to_string_pretty(&manifest).map_err(|error| format!("序列化包清单失败: {error}"))?;
-    let layout_source =
-        toml::to_string_pretty(&layout).map_err(|error| format!("序列化布局文件失败: {error}"))?;
+    let manifest_source = manifest_text(package, &layout)?;
+    let layout_source = layout_text(package, &layout)?;
     let temporary = temporary_sibling(package_path);
     let file = File::create(&temporary).map_err(|error| format!("创建临时包失败: {error}"))?;
     let mut writer = ZipWriter::new(file);
@@ -395,13 +383,9 @@ fn open_loose(path: &Path) -> Result<LoadedDocument, String> {
     })
 }
 
-fn open_package(path: &Path) -> Result<LoadedDocument, String> {
-    let file = File::open(path).map_err(|error| format!("打开 IPKG 失败: {error}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|error| format!("读取 IPKG 失败: {error}"))?;
-    validate_archive(&mut archive)?;
-    let manifest_source = read_zip_text(&mut archive, "manifest.toml")?;
+fn parse_manifest(manifest_source: &str) -> Result<PackageManifest, String> {
     let manifest: PackageManifest =
-        toml::from_str(&manifest_source).map_err(|error| format!("解析 IPKG 清单失败: {error}"))?;
+        toml::from_str(manifest_source).map_err(|error| format!("解析 IPKG 清单失败: {error}"))?;
     if manifest.format != PACKAGE_FORMAT || manifest.version != PACKAGE_VERSION {
         return Err(format!(
             "不支持的 IPKG 格式或版本：{} v{}",
@@ -410,7 +394,9 @@ fn open_package(path: &Path) -> Result<LoadedDocument, String> {
     }
     validate_package_path(&manifest.entry.document)?;
     validate_package_path(&manifest.entry.layout)?;
-    if manifest.entry.document == manifest.entry.layout
+    if manifest.entry.document.ends_with('/')
+        || manifest.entry.layout.ends_with('/')
+        || manifest.entry.document == manifest.entry.layout
         || manifest.entry.document == "manifest.toml"
         || manifest.entry.layout == "manifest.toml"
     {
@@ -420,6 +406,55 @@ fn open_package(path: &Path) -> Result<LoadedDocument, String> {
         validate_package_path(&manifest.entry.resources)?;
     }
 
+    Ok(manifest)
+}
+
+// Rebind the editor to the files named by the manifest. Former entry files
+// stay in the archive as ordinary files. The caller supplies a working copy.
+pub(crate) fn edit_manifest(
+    document: &mut ProjectDocument,
+    resources: &mut ResourceBundle,
+    source: String,
+) -> Result<(), String> {
+    let entry = parse_manifest(&source)?.entry;
+    let package = document.package_contents()?;
+    if package.document != entry.document || package.layout != entry.layout {
+        let mut entries = package_entries(document, resources)?;
+        let body = entries
+            .remove(&entry.document)
+            .ok_or_else(|| format!("找不到正文入口 {}", entry.document))?;
+        let layout_bytes = entries
+            .remove(&entry.layout)
+            .ok_or_else(|| format!("找不到布局入口 {}", entry.layout))?;
+        let layout_source =
+            std::str::from_utf8(&layout_bytes).map_err(|_| "布局入口必须是 UTF-8")?;
+        let mut layout: LayoutDocument =
+            toml::from_str(layout_source).map_err(|e| format!("布局入口无效：{e}"))?;
+        layout.validate_and_normalize()?;
+        document.markdown = std::str::from_utf8(&body)
+            .map_err(|_| "正文入口必须是 UTF-8")?
+            .into();
+        document.layout = layout;
+        entries.remove("manifest.toml");
+        let package = document.package_contents_mut()?;
+        package.files = entries;
+        resources.remove(&entry.document);
+        resources.remove(&entry.layout);
+        package.document = entry.document;
+        package.layout = entry.layout;
+        package.layout_source = Some(std::sync::Arc::new(layout_source.into()));
+    }
+    document.layout.resources.root = entry.resources;
+    document.package_contents_mut()?.manifest_source = Some(std::sync::Arc::new(source));
+    Ok(())
+}
+
+fn open_package(path: &Path) -> Result<LoadedDocument, String> {
+    let file = File::open(path).map_err(|error| format!("打开 IPKG 失败: {error}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|error| format!("读取 IPKG 失败: {error}"))?;
+    validate_archive(&mut archive)?;
+    let manifest_source = read_zip_text(&mut archive, "manifest.toml")?;
+    let manifest = parse_manifest(&manifest_source)?;
     let markdown = read_zip_text(&mut archive, &manifest.entry.document)?;
     let layout_source = read_zip_text(&mut archive, &manifest.entry.layout)?;
     let mut layout: LayoutDocument =
@@ -428,6 +463,8 @@ fn open_package(path: &Path) -> Result<LoadedDocument, String> {
     warn_if_hash_mismatch(&layout, &markdown, &mut warnings);
     let resources = load_package_resources(&mut archive, &manifest.entry.resources)?;
     let mut package = PackageContents {
+        manifest_source: Some(std::sync::Arc::new(manifest_source)),
+        layout_source: Some(std::sync::Arc::new(layout_source)),
         document: manifest.entry.document.clone(),
         layout: manifest.entry.layout.clone(),
         ..Default::default()
@@ -790,12 +827,86 @@ fn validate_archive<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<(), S
     Ok(())
 }
 
+fn manifest_text(package: &PackageContents, layout: &LayoutDocument) -> Result<String, String> {
+    if let Some(raw) = &package.manifest_source {
+        let mut parsed: toml_edit::Document = raw.parse().map_err(|e| format!("清单无效：{e}"))?;
+        if parsed["entry"]
+            .get("resources")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            != layout.resources.root
+        {
+            parsed["entry"]["resources"] = toml_edit::value(&layout.resources.root);
+            return Ok(parsed.to_string());
+        }
+        return Ok(raw.as_ref().clone());
+    }
+    let manifest = PackageManifest {
+        format: PACKAGE_FORMAT.into(),
+        version: PACKAGE_VERSION,
+        entry: PackageEntry {
+            document: package.document.clone(),
+            layout: package.layout.clone(),
+            resources: layout.resources.root.clone(),
+        },
+    };
+    toml::to_string_pretty(&manifest).map_err(|e| e.to_string())
+}
+
+// Keep comments and additional TOML keys when the paged editor changes a
+// modeled setting (including the generated body hash).
+fn patch_layout_table(
+    text: &mut dyn toml_edit::TableLike,
+    before: &dyn toml_edit::TableLike,
+    after: &dyn toml_edit::TableLike,
+) {
+    for (key, _) in before.iter() {
+        if !after.contains_key(key) {
+            text.remove(key);
+        }
+    }
+    for (key, next) in after.iter() {
+        let old = before.get(key);
+        if old.is_some_and(|old| old.to_string() == next.to_string()) {
+            continue;
+        }
+        if let (Some(target), Some(old), Some(next)) = (
+            text.get_mut(key).and_then(|v| v.as_table_like_mut()),
+            old.and_then(|v| v.as_table_like()),
+            next.as_table_like(),
+        ) {
+            patch_layout_table(target, old, next);
+        } else {
+            text.insert(key, next.clone());
+        }
+    }
+}
+
+fn layout_text(package: &PackageContents, layout: &LayoutDocument) -> Result<String, String> {
+    let Some(raw) = &package.layout_source else {
+        return toml::to_string_pretty(layout).map_err(|e| e.to_string());
+    };
+    let mut parsed: LayoutDocument = toml::from_str(raw).map_err(|e| format!("布局无效：{e}"))?;
+    parsed.validate_and_normalize()?;
+    if &parsed == layout {
+        return Ok(raw.as_ref().clone());
+    }
+    let mut text: toml_edit::Document = raw.parse().map_err(|e| format!("布局无效：{e}"))?;
+    let before = toml_edit::ser::to_document(&parsed).map_err(|e| e.to_string())?;
+    let after = toml_edit::ser::to_document(layout).map_err(|e| e.to_string())?;
+    patch_layout_table(text.as_table_mut(), before.as_table(), after.as_table());
+    Ok(text.to_string())
+}
+
 /// The same generated core files are used by the browser and package tools.
 pub(crate) fn package_entries(
     document: &ProjectDocument,
     resources: &ResourceBundle,
 ) -> Result<std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>, String> {
     let package = document.package_contents()?;
+    if !document.layout.resources.root.is_empty() {
+        validate_package_path(&document.layout.resources.root)?;
+    }
     let mut entries = package.files.clone();
     let source = &package.document;
     let layout_name = &package.layout;
@@ -813,25 +924,12 @@ pub(crate) fn package_entries(
     let mut layout = document.layout.clone();
     layout.document.source = source.clone();
     layout.document.source_hash = markdown_hash(&document.markdown);
-    let manifest = PackageManifest {
-        format: PACKAGE_FORMAT.into(),
-        version: PACKAGE_VERSION,
-        entry: PackageEntry {
-            document: source.clone(),
-            layout: layout_name.clone(),
-            resources: layout.resources.root.clone(),
-        },
-    };
     for (name, data) in resources.entries() {
         entries.insert(name.clone(), std::sync::Arc::new(decode_data_url(data)?));
     }
     entries.insert(
         "manifest.toml".into(),
-        std::sync::Arc::new(
-            toml::to_string_pretty(&manifest)
-                .map_err(|e| e.to_string())?
-                .into_bytes(),
-        ),
+        std::sync::Arc::new(manifest_text(package, &layout)?.into_bytes()),
     );
     entries.insert(
         source.clone(),
@@ -839,11 +937,7 @@ pub(crate) fn package_entries(
     );
     entries.insert(
         layout_name.clone(),
-        std::sync::Arc::new(
-            toml::to_string_pretty(&layout)
-                .map_err(|e| e.to_string())?
-                .into_bytes(),
-        ),
+        std::sync::Arc::new(layout_text(package, &layout)?.into_bytes()),
     );
     let mut total = 0u64;
     if entries.len() > MAX_PACKAGE_FILES {
@@ -897,6 +991,93 @@ mod tests {
         let path = std::env::temp_dir().join(format!("infinite-editor-{suffix}"));
         std::fs::create_dir_all(&path).expect("应创建测试目录");
         path
+    }
+
+    #[test]
+    fn editable_package_sources_survive_save_and_reopen() {
+        use crate::document::package::{file_version, PackageWorkspace};
+        let directory = test_directory();
+        let path = directory.join("sources.ipkg");
+        let mut doc = ProjectDocument::new_package("original".into());
+        let mut resources = ResourceBundle::default();
+        let mut files = PackageWorkspace {
+            document: &mut doc,
+            resources: &mut resources,
+        };
+        files
+            .write("alternate.md", b"second".to_vec(), None)
+            .unwrap();
+        let original = files.read("manifest.toml").unwrap();
+        let manifest = String::from_utf8(original.as_ref().clone()).unwrap();
+        for invalid in [
+            "[",
+            "../outside",
+            "absent.md",
+            "manifest.toml",
+            "document.layout.toml",
+        ] {
+            let before = files.document.clone();
+            let bad = manifest.replace("document.md", invalid);
+            assert!(files
+                .write(
+                    "manifest.toml",
+                    bad.into_bytes(),
+                    Some(&file_version(&original))
+                )
+                .is_err());
+            assert_eq!(*files.document, before);
+        }
+        let manifest = format!(
+            "# package comment\n{}",
+            manifest.replace("document.md", "alternate.md")
+        );
+        files
+            .write(
+                "manifest.toml",
+                manifest.as_bytes().to_vec(),
+                Some(&file_version(&original)),
+            )
+            .unwrap();
+        assert_eq!(files.document.markdown, "second");
+        assert_eq!(files.read("document.md").unwrap().as_slice(), b"original");
+        let layout = files.read("document.layout.toml").unwrap();
+        let text = format!(
+            "# layout comment\n{}",
+            std::str::from_utf8(&layout).unwrap()
+        );
+        files
+            .write(
+                "document.layout.toml",
+                text.into_bytes(),
+                Some(&file_version(&layout)),
+            )
+            .unwrap();
+        files
+            .write(
+                "alternate.md",
+                b"edited".to_vec(),
+                Some(&file_version(b"second")),
+            )
+            .unwrap();
+        doc.layout.margins.left_mm = 15.0;
+        save_package(&path, &doc, Some(&resources), None, None).unwrap();
+        let mut opened = open_document(&path).unwrap();
+        assert_eq!(opened.document.markdown, "edited");
+        assert_eq!(opened.document.layout.margins.left_mm, 15.0);
+        assert!(opened.warnings.is_empty());
+        let files = PackageWorkspace {
+            document: &mut opened.document,
+            resources: &mut opened.resources,
+        };
+        assert_eq!(
+            files.read("manifest.toml").unwrap().as_slice(),
+            manifest.as_bytes()
+        );
+        assert!(files
+            .read("document.layout.toml")
+            .unwrap()
+            .starts_with(b"# layout comment\n"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
