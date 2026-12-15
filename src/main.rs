@@ -76,6 +76,18 @@ fn main() {
 
 #[component]
 fn App() -> Element {
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    use_hook(|| {
+        use dioxus::desktop::wry::WebViewExtUnix;
+        use webkit2gtk::{SettingsExt, WebViewExt};
+
+        // WebKitGTK's scroll animation falls behind rapid wheel input.
+        let view = dioxus::desktop::window().webview.webview();
+        if let Some(settings) = view.settings() {
+            settings.set_enable_smooth_scrolling(false);
+        }
+    });
+
     rsx! {
         dioxus::document::Link { rel: "icon", href: FAVICON }
         dioxus::document::Link { rel: "stylesheet", href: MATH_CSS }

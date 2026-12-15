@@ -3156,6 +3156,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "url",
+ "webkit2gtk",
  "windows-sys 0.61.2",
  "zip 2.4.2",
 ]
