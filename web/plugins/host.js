@@ -124,6 +124,11 @@ export class PluginHost {
     if (state.status !== 'active') fail('请等待插件加载完成');
     if (history && nextId === history.id) return draft;
     if (nextId && !history?.options.some(item => item.id === nextId)) fail('会话不存在');
+    if (typeof history?.beforeSwitch === 'function') {
+      const generation = state.generation;
+      await history.beforeSwitch();
+      if (generation !== state.generation) fail('会话已切换');
+    }
     this.deactivate(id);
     if (history) {
       const sessions = state.conversationSessions ??= new Map();
@@ -241,11 +246,13 @@ export class PluginHost {
         if (action === 'status') state.packageSession = result.available ? result.id : null;
       }
     } else if (method === 'document.open') {
-      fields(args, []); this.registry.require(id, 'document.read');
+      fields(args, ['preferSelection']); this.registry.require(id, 'document.read');
       if (state.sessions.size >= 8) state.sessions.delete(state.sessions.keys().next().value);
-      const snapshot = this.editor.snapshot(), allowed = scopedDocument(snapshot, state.scope), sessionId = token();
-      state.sessions.set(sessionId, { snapshot, allowed, scope: state.scope, access: this.mode(id).access, generation });
-      result = { id: sessionId, length: allowed.text.length, revision: snapshot.editRevision,
+      const snapshot = this.editor.snapshot();
+      const scope = args.preferSelection === true && snapshot.selection.anchor !== snapshot.selection.head ? 'selection' : state.scope;
+      const allowed = scopedDocument(snapshot, scope), sessionId = token();
+      state.sessions.set(sessionId, { snapshot, allowed, scope, access: this.mode(id).access, generation });
+      result = { id: sessionId, scope, length: allowed.text.length, revision: snapshot.editRevision,
         selection: { anchor: Math.max(0, Math.min(allowed.text.length, snapshot.selection.anchor - allowed.from)),
           head: Math.max(0, Math.min(allowed.text.length, snapshot.selection.head - allowed.from)) } };
     } else if (['document.read', 'document.selection', 'document.outline'].includes(method)) {
@@ -270,7 +277,7 @@ export class PluginHost {
       const risks = reviewRisks(session.snapshot.markdown, editedMarkdown(session.snapshot.markdown, edits));
       for (const edit of edits) edit.line = session.snapshot.markdown.slice(0, edit.from).split('\n').length;
       state.proposals.set(proposalId, { session: args.session, summary: args.summary, edits, risks, document: session.snapshot.name || '当前文档' });
-      this.changes.record(session.snapshot, { id: proposalId, owner: id, generation, scope: session.scope, summary: args.summary, document: session.snapshot.name, edits, risks });
+      this.changes.record(session.snapshot, { id: proposalId, owner: id, generation, scope: state.scope, summary: args.summary, document: session.snapshot.name, edits, risks });
       if (state.proposals.size > 8) state.proposals.delete(state.proposals.keys().next().value);
       result = { proposalId, proposed: edits.length, applied: false, awaiting_user_review: true };
       if (state.approval === 'auto' && !risks.length) {

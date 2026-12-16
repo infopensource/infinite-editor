@@ -765,3 +765,47 @@ test('external file auto approval is separate, persisted, and cannot be supplied
     await assert.rejects(h.rpc('files.list', { path: '', approval: 'auto' }), /未知字段/);
   } finally { h.host.dispose(); }
 });
+
+test('Agent document reads and proposals stay inside a backward mouse selection', async () => {
+  const h = await harness();
+  try {
+    await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' });
+    h.document().selection = { anchor: 8, head: 6 };
+    const session = await h.rpc('document.open', { preferSelection: true });
+    assert.equal(session.scope, 'selection');
+    assert.deepEqual(session.selection, { anchor: 2, head: 0 });
+    const read = await h.rpc('document.read', { session: session.id, offset: 0, length: 16000 });
+    assert.equal(read.markdown, '原文');
+    await assert.rejects(h.rpc('document.propose', { session: session.id, summary: '错误范围', edits: [{ before: '结尾', after: '改写' }] }), /原文不存在/);
+    h.document().selection = { anchor: 6, head: 6 };
+    assert.equal((await h.rpc('document.open', { preferSelection: true })).scope, 'document');
+  } finally { h.host.dispose(); }
+});
+
+test('switching chats preserves the visible partial response and a stale panel cannot erase it', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const native = async () => {};
+  native.stream = async function* (_, signal) {
+    yield { choices: [{ delta: { content: '已生成的部分' } }] };
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  };
+  const h = await harness(ai, { native });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const state = h.host.state(h.id);
+    const first = state.viewState.conversationId;
+    const stopped = assert.rejects(h.host.invoke(h.id, 'action', 'send', { values: { prompt: '继续写' } }));
+    for (let i = 0; i < 100 && !JSON.stringify(state.trees.get('assistant')).includes('已生成的部分'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await h.host.switchConversation(h.id, null);
+    await stopped;
+    const archive = JSON.parse(h.storage.getItem('infinite-editor.extension-global.' + h.id)).conversations;
+    assert.equal(archive.threads[first].messages.at(-1).content, '已生成的部分');
+    assert.deepEqual(state.viewState.conversation, []);
+    await h.host.switchConversation(h.id, first);
+    assert.deepEqual(state.viewState.conversation.map(m => m.content), ['继续写', '已生成的部分', '任务已停止。']);
+    h.host.deactivate(h.id);
+    state.viewState.conversation = state.viewState.conversation.slice(0, 1);
+    await h.host.activate(h.id);
+    assert.equal(state.viewState.conversation[1].content, '已生成的部分');
+  } finally { h.host.dispose(); }
+});

@@ -19,7 +19,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     const id = selected;
     if (!id || host.state(id).status !== 'active') return;
     const draft = content.querySelector('textarea')?.value || '';
-    attachmentViewer.close(); content.replaceChildren(); treeReference = null;
+    attachmentViewer.close(); treeReference = null;
     const restored = await host.switchConversation(id, nextId, draft);
     if (selected !== id || view !== 'extension') return;
     draw();

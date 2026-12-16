@@ -4,20 +4,24 @@ let runKey = 0, interrupted = false;
 let sdk, agent, conversation = [], activity = [], busy = false, promptKey = 0, error = '', model = '', phase = '', models = '', streaming = '', thinking = '', queue = [], currentChanges = [];
 const text = (value, tone) => ({ type: 'text', text: value, ...(tone ? { tone } : {}) });
 let history, visibleCount, historyPage = 0, saveError = '';
-function recentState() {
-  const recent = conversation.slice(-16).map(item => ({ ...item, content: item.content.slice(0, 18000) }));
+// Keep the live preview with its own thread when switching interrupts a run.
+function transcript() {
+  return streaming ? [...conversation, { role: 'assistant', content: streaming }] : conversation;
+}
+async function checkpoint() {
+  const messages = transcript();
+  const recent = messages.slice(-16).map(item => ({ ...item, content: item.content.slice(0, 18000) }));
   while (recent.length > 1 && JSON.stringify(recent).length + JSON.stringify(queue).length > 58000) recent.shift();
-  return recent;
+  await sdk.ui.setState({ conversationId: history.id, messageOffset: messages.length - recent.length, conversation: recent, promptKey, interrupted: busy, queue, currentChanges });
 }
 async function remember() {
-  const recent = recentState();
-  await sdk.ui.setState({ conversationId: history.id, messageOffset: conversation.length - recent.length, conversation: recent, promptKey, interrupted: busy, queue, currentChanges });
   try {
-    await history.save(conversation, queue, busy);
+    await history.save(transcript(), queue, busy);
     saveError = '';
   } catch {
     saveError = '本机未能保存本次对话更新，请检查存储空间。';
   }
+  await checkpoint();
 }
 async function render() {
   const editable = sdk.context.access === 'propose';
@@ -29,7 +33,7 @@ async function render() {
   if (visible.length === 1) visible[0].content = budget ? visible[0].content.slice(-budget) : '';
   visibleCount = visible.length;
   const changeNodes = ids => [...new Set(ids || [])].map(id => ({ type: 'changes', id: `change-${id}`, value: id }));
-  const answer = !historyPage && activity.length && visible.at(-1)?.role === 'assistant' ? visible.at(-1) : null;
+  const answer = !busy && !historyPage && activity.length && visible.at(-1)?.role === 'assistant' ? visible.at(-1) : null;
   await sdk.ui.render('assistant', { type: 'conversation', children: [
     { type: 'timeline', children: [
       ...(end > visible.length ? [{ type: 'button', text: '更早的消息', action: 'older' }] : []),
@@ -37,7 +41,9 @@ async function render() {
       ...(saveError ? [{ type: 'notice', tone: 'error', text: saveError }] : []),
       ...(!conversation.length ? [
         { type: 'heading', text: '一起完成这篇文档' },
-        text('提问、梳理思路，或让 Agent 帮你修改。'),
+        text(editable && sdk.context.scope === 'document'
+          ? '可附上学校规范或封面样例，告诉我“按附件设置论文格式并生成封面”。'
+          : '提问、梳理思路，或让 Agent 帮你修改。'),
         { type: 'stack', children: [
           { type: 'button', text: '梳理结构与主要观点', action: 'outline' },
           { type: 'button', text: editable ? '精简表达，保留原意' : '检查逻辑与表述问题', action: 'improve' },
@@ -80,8 +86,18 @@ async function send(value, retry = false, queued = false, context = null) {
   await remember(); await render();
   try {
     const answer = await agent.run(value, async update => {
-      if (update.kind === 'request') { phase = '正在思考…'; streaming = ''; }
-      else if (update.kind === 'text' || update.kind === 'draft') { streaming = update.content.slice(0, 60000); phase = update.kind === 'draft' ? '正在生成文档草稿…' : '正在回复…'; }
+      if (update.kind === 'request') {
+        phase = '正在思考…';
+        if (streaming) {
+          conversation = transcript();
+          streaming = '';
+          await remember();
+        }
+      } else if (update.kind === 'text' || update.kind === 'draft') {
+        streaming = update.content.slice(0, 60000);
+        phase = update.kind === 'draft' ? '正在生成文档草稿…' : '正在回复…';
+        await checkpoint();
+      }
       else if (update.kind === 'reasoning') { thinking = update.content.slice(-8000); }
       else if (update.kind === 'planning') { phase = update.name === 'propose_edits' ? '正在生成修改建议…' : '正在准备使用工具…'; }
       else {
@@ -100,7 +116,9 @@ async function send(value, retry = false, queued = false, context = null) {
     streaming = '';
     await sdk.ui.notify('本轮完成');
   } catch (cause) {
-    if (interrupted) { streaming = ''; await sdk.ui.notify('文档已更新，本轮任务已停止'); }
+    conversation = transcript();
+    streaming = '';
+    if (interrupted) { await sdk.ui.notify('文档已更新，本轮任务已停止'); }
     else error = cause.message || '任务失败，请检查连接后重试。';
   } finally {
     if ((error || interrupted) && currentChanges.length) { const request = [...conversation].reverse().find(item => item.role === 'user'); if (request) request.changes = currentChanges.slice(-4); currentChanges = []; }
@@ -114,7 +132,11 @@ export async function activate(context) {
   history = new Conversations(context.globalState, saved?.conversationId);
   const recent = Array.isArray(saved?.conversation) ? saved.conversation.filter(item => ['user', 'assistant', 'system'].includes(item?.role) && typeof item.content === 'string') : [];
   conversation = history.record?.messages.slice() || [];
-  if (recent.length) {
+  // A cached panel may predate a completed reply in the local archive.
+  const cachedLength = (saved?.messageOffset || 0) + recent.length;
+  const stale = !!saved?.conversationId && (cachedLength < conversation.length
+    || (cachedLength === conversation.length && saved.interrupted && history.record?.interrupted === false));
+  if (recent.length && !stale) {
     // The transient tail carries live attachment and review references. Recover
     // longer message bodies and earlier turns from the durable transcript.
     const offset = saved.messageOffset || 0;
@@ -127,9 +149,9 @@ export async function activate(context) {
   historyPage = 0;
   agent.restore(conversation);
   promptKey = Number.isSafeInteger(saved?.promptKey) ? saved.promptKey : 0;
-  if (saved?.interrupted ?? history.record?.interrupted) conversation.push({ role: 'system', content: '任务已停止。', changes: saved?.currentChanges || [] });
+  if ((stale ? undefined : saved?.interrupted) ?? history.record?.interrupted) conversation.push({ role: 'system', content: '任务已停止。', changes: saved?.currentChanges || [] });
   busy = false; error = ''; activity = []; phase = ''; models = ''; streaming = ''; thinking = ''; runKey = 0; currentChanges = [];
-  const savedQueue = saved?.queue ?? history.record?.queue;
+  const savedQueue = (stale ? undefined : saved?.queue) ?? history.record?.queue;
   queue = Array.isArray(savedQueue) ? savedQueue.map(item => typeof item === 'string' ? { value: item, context: null } : item).filter(item => typeof item?.value === 'string' && item.value.length <= 12000).slice(0, 3) : [];
   model = String((await sdk.settings.get()).model || '');
   sdk.commands.registerCommand('open', render);
@@ -162,6 +184,11 @@ export async function activate(context) {
   return { conversations: {
     id: history.id,
     get options() { return history.options; },
+    // Save the full preview once before switching, without writing the
+    // entire local archive on every streaming delta.
+    async beforeSwitch() {
+      if (streaming) await history.save(transcript(), queue, true);
+    },
   } };
 }
 export function deactivate() { agent?.reset(); }

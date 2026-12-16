@@ -10,6 +10,7 @@ export interface PluginContext {
   readonly scope: 'selection' | 'document';
 }
 export interface DocumentSession {
+  readonly scope: 'selection' | 'document';
   readonly id: string;
   readonly length: number;
   readonly revision: number;
@@ -67,7 +68,7 @@ export interface PluginSDK {
     notify(message: string): Promise<void>;
   };
   readonly document: {
-    open(): Promise<DocumentSession>;
+    open(options?: { preferSelection?: boolean }): Promise<DocumentSession>;
     read(session: string, offset?: number, length?: number): Promise<{ offset: number; total: number; markdown: string }>;
     selection(session: string): Promise<{ markdown: string; truncated: boolean }>;
     outline(session: string): Promise<{ headings: { level: number; title: string; offset: number }[] }>;

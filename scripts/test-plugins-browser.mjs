@@ -276,7 +276,7 @@ try {
   await evaluate(`document.querySelector('.cm-editor .editor-change-marker').click()`);
   await until(`!!document.querySelector('.editor-changes-inspector:not([hidden])')`, 'Source change marker did not open native comparison');
   await evaluate(`window.InfiniteChanges.hide(); [...document.querySelectorAll('.status-right button')].find(button=>button.textContent==='所见即所得').click()`);
-  await until(`!!document.querySelector('.ProseMirror .editor-change-add') && document.querySelector('.ProseMirror').textContent==='ALPHABETA'`, 'Rich changes did not survive switching back');
+  await until(`!window.InfiniteMarkdownEditor.getScheduler().transition && !!document.querySelector('.ProseMirror .editor-change-add') && document.querySelector('.ProseMirror').textContent==='ALPHABETA'`, 'Rich changes did not survive switching back');
   checks.push('editor core: rich/source markers, native diff, conversation anchors and mode switches share one change record');
   if (!await evaluate(`Object.entries(localStorage).every(([key, value]) => !value.includes('browser-test-secret') && (key === 'infinite-editor.extension-global.infinite.ai' || !value.includes('精简两段')))`)) throw new Error('Credentials or transcript found outside the conversation archive');
   checks.push('credentials and conversations stay out of package/settings storage');
@@ -385,16 +385,29 @@ try {
   await until(`window.contextRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Readonly request did not finish');
   if (!await evaluate(`!window.contextRequests[0].body.tools.some(tool=>tool.function.name==='propose_edits') && window.InfiniteMarkdownEditor.getValue()===${JSON.stringify('ALPHA\n\nBETA')} && document.querySelector('.plugin-approval-menu summary').textContent.includes('自动批准')`)) throw new Error('Automatic approval bypassed Chat readonly mode');
   checks.push('composer + attaches real text/image files only on send; automatic approval continues, retains diff/undo, and Chat stays readonly');
-  await evaluate(`window.InfiniteWysiwygEditor.search('infinite-prosemirror-host','ALPHA',0); window.selectionRequests=[]; window.InfinitePluginNative=async request=>{window.selectionRequests.push(request);return {choices:[{message:{content:'已读取选区。'}}]};}`);
+  const drag = await evaluate(`(() => {
+    const paragraph = [...document.querySelectorAll('.ProseMirror p')].find(p => p.textContent === 'ALPHA');
+    paragraph.scrollIntoView({block:'center'});
+    const range = document.createRange();
+    const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+    range.selectNodeContents(walker.nextNode());
+    const box = range.getBoundingClientRect();
+    return { left: box.left + 1, right: box.right - 1, y: (box.top + box.bottom) / 2 };
+  })()`);
+  for (const [type, x] of [['mousePressed', drag.left], ['mouseMoved', (drag.left + drag.right) / 2], ['mouseMoved', drag.right], ['mouseReleased', drag.right]]) {
+    await send('Input.dispatchMouseEvent', { type, x, y: drag.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }, sessionId);
+  }
+  await until(`document.getSelection().toString() === 'ALPHA'`, 'Mouse selection failed');
+  await evaluate(`document.querySelector('[data-field="prompt"]').focus(); window.selectionRequests=[]; window.InfinitePluginNative=async request=>{window.selectionRequests.push(request);return {choices:[{message:{content:'已读取选区。'}}]};}`);
   await set('[data-field="prompt"]', '解释我选中的内容'); await click('发送');
   await until(`window.selectionRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Rich selection request did not finish');
-  if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('"markdown":"ALPHA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('ALPHA'))`)) throw new Error('Rich selection was lost on composer focus');
+  if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('范围：selection') && window.selectionRequests[0].body.messages[0].content.includes('"markdown":"ALPHA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('ALPHA'))`)) throw new Error('Rich selection was lost on composer focus');
   await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent.startsWith('Markdown')).click()`);
-  await until(`!!document.querySelector('.cm-content') && !document.querySelector('[data-slot="dialog-content"]')`, 'Cannot open source for selection test');
+  await until(`!window.InfiniteMarkdownEditor.getScheduler().transition && !!document.querySelector('.cm-content') && !document.querySelector('[data-slot="dialog-content"]')`, 'Cannot open source for selection test');
   await evaluate(`window.InfiniteMarkdownEditor.search('BETA',0); window.selectionRequests=[];`);
   await set('[data-field="prompt"]', '解释这个新选区'); await click('发送');
   await until(`window.selectionRequests.length===1 && !document.querySelector('.plugin-stop:not([hidden])')`, 'Source selection request did not finish');
-  if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('"markdown":"BETA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('BETA'))`)) throw new Error('Source selection was lost on composer focus');
+  if (!await evaluate(`window.selectionRequests[0].body.messages[0].content.includes('范围：selection') && window.selectionRequests[0].body.messages[0].content.includes('"markdown":"BETA"') && window.selectionRequests[0].body.messages.at(-1).content.some(part=>part.text?.includes('当前选区')&&part.text?.endsWith('BETA'))`)) throw new Error('Source selection was lost on composer focus');
   checks.push('rich and source selections survive composer focus and reach the first model request plus visible sent context');
 
   await set('[data-field="prompt"]', '留在第一段的草稿');

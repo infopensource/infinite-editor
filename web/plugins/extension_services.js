@@ -9,7 +9,7 @@ export function extensionServices(call, register, listen) {
       notify: message => call('ui.notify', { message }),
     },
     document: {
-      open: () => call('document.open'),
+      open: (options = {}) => call('document.open', options),
       read: (session, offset = 0, length = 16000) => call('document.read', { session, offset, length }),
       selection: session => call('document.selection', { session }), outline: session => call('document.outline', { session }),
       propose: (session, summary, edits) => call('document.propose', { session, summary, edits }),

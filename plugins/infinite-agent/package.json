@@ -1,6 +1,6 @@
 {
   "name": "@infinite-editor/plugin-infinite-agent",
-  "version": "1.12.0",
+  "version": "1.13.1",
   "private": true,
   "description": "通过公开 SDK 提供 Chat、Agent 和模型工具循环的独立插件。",
   "type": "module",
