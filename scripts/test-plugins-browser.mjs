@@ -226,10 +226,16 @@ try {
       signal.addEventListener('abort', () => { window.pluginCancelled=true; reject(new Error('已停止请求')); }, {once:true});
     });
   })()`);
+  const sendPosition = await evaluate(`document.querySelector('[data-action="send"]').getBoundingClientRect().toJSON()`);
   await set('[data-field="prompt"]', '停止回归'); await click('发送');
   await until(`window.pluginWaiting && document.querySelector('.plugin-node-timeline').textContent.includes('停止回归') && !!document.querySelector('.plugin-node-activity[data-status="running"]')`, 'User turn or progress missing while request is pending');
   await set('[data-field="prompt"]', '下一条草稿');
-  await click('停止任务');
+  const stopPosition = await evaluate(`document.querySelector('.plugin-stop').getBoundingClientRect().toJSON()`);
+  if (!stopPosition.width || Math.abs(stopPosition.x - sendPosition.x) > 1 || Math.abs(stopPosition.y - sendPosition.y) > 1
+    || await evaluate(`document.querySelector('[data-action="send"]').getClientRects().length`)) throw new Error('Stop did not replace Send in place');
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, x: stopPosition.x + stopPosition.width / 2, y: stopPosition.y + stopPosition.height / 2 }, sessionId);
+  }
   await until(`window.pluginCancelled && document.querySelector('.plugin-node-timeline').textContent.includes('任务已停止。') && !document.querySelector('.plugin-panel-content').inert`, 'Stop did not abort and restore a usable conversation');
   if (!await evaluate(`document.querySelector('[data-field="prompt"]').value === '下一条草稿'`)) throw new Error('Stop discarded the next draft');
   await evaluate(`window.pluginLateReply({choices:[{message:{content:'迟到的响应'}}]})`);
@@ -299,7 +305,7 @@ try {
   if (!await evaluate(`!document.querySelector('.plugin-node-details').open`)) throw new Error('Execution must start collapsed');
   await evaluate(`(() => { window.liveInput=document.querySelector('[data-field="prompt"]'); window.liveStop=document.querySelector('.plugin-stop'); window.liveExecution=document.querySelector('.plugin-node-details'); window.liveExecution.querySelector('summary').click(); })()`);
   await set('[data-field="prompt"]', '排队的后续消息');
-  await evaluate(`document.querySelector('[data-action="send"]').click()`);
+  await evaluate(`window.liveInput.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}))`);
   await until(`document.querySelector('.plugin-node-timeline').textContent.includes('待发送 · 1') && !document.querySelector('[data-field="prompt"]').value`, 'Composer cannot queue a message while streaming');
   if (!await evaluate(`window.liveInput===document.querySelector('[data-field="prompt"]') && window.liveStop===document.querySelector('.plugin-stop') && window.liveExecution===document.querySelector('.plugin-node-details') && window.liveExecution.open`)) throw new Error('Queue update replaced live controls or disclosure');
   const disclosure = await evaluate(`(() => { const summary=window.liveExecution.querySelector('summary'); summary.scrollIntoView({block:'center'}); const box=summary.getBoundingClientRect(); return {x:box.x+15,y:box.y+box.height/2}; })()`);
@@ -318,6 +324,12 @@ try {
   await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))`);
   await until(`document.querySelector('.plugin-node-timeline').textContent.includes('完整的故事。') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Stream did not finish cleanly');
   checks.push('streaming: live controls, queued follow-up, real mouse click across chunks, Chinese composition, collapsed thinking summaries');
+  await evaluate(`window.pluginTickStream=null; window.pluginStreamAborted=false`);
+  await set('[data-field="prompt"]', '中止流式回复'); await click('发送');
+  await until(`window.pluginTickStream && [...document.querySelectorAll('.plugin-node-message')].at(-1)?.textContent.includes('流式小说草稿：') && document.querySelector('[data-action="send"]').hidden`, 'Stop was unavailable mid-stream');
+  await click('停止任务');
+  await until(`window.pluginStreamAborted && document.querySelector('.plugin-stop').hidden && !document.querySelector('[data-action="send"]').hidden && [...document.querySelectorAll('.plugin-node-message')].at(-2)?.textContent.includes('流式小说草稿：')`, 'Stopping a partial response did not preserve text and restore Send');
+  checks.push('Stop replaces Send during generation and restores it after cancelling a partial response');
   await evaluate(`(() => {
     window.resourceCalls=0;
     window.InfinitePluginNative=async request=>{

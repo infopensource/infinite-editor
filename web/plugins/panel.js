@@ -255,8 +255,11 @@ export function createPluginPanel({ target, root, host, registry, connections, c
           if (existing) { existing.textContent = modelText.textContent; existing.title = modelChip.title; } else modelText.after(modelChip);
           modelText.hidden = true;
         }
-        if (stopButton.parentNode !== row) row.append(stopButton);
-        const send = row.querySelector('[data-action]'); if (send) send.hidden = false;
+        const send = row.querySelector('.plugin-submit[data-action]');
+        if (send) {
+          send.hidden = state.pending > 0;
+          if (send.nextSibling !== stopButton) send.after(stopButton);
+        } else if (stopButton.parentNode !== row) row.append(stopButton);
       }
     }
     else if (accessBar && accessBar.parentNode !== controls) controls.prepend(accessBar);
