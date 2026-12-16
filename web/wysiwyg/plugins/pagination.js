@@ -817,10 +817,11 @@ export function paginationPlugin(options = {}) {
             lastSignature = signature;
             const commitStart = performance.now();
             setFinalPageTail(view, layout.tailHeight);
-            if (setPaginationBoundaries(view, layout.boundaries, layout.notes)) {
-              reconcileNotePageGaps(view, layout.notePageStride);
-            }
+            setPaginationBoundaries(view, layout.boundaries, layout.notes);
+            // Replacing bracketed labels with superscripts can remove a line.
+            // Align footers after that reflow, even when spacers were reused.
             formatFootnotes(view.dom, defaultNoteKind(view.dom));
+            reconcileNotePageGaps(view, layout.notePageStride);
             reportPageStatus();
             metrics.maxCommitMs = Math.max(metrics.maxCommitMs, performance.now() - commitStart);
             metrics.committed++;

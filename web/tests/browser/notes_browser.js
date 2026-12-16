@@ -1,3 +1,4 @@
+import { defaultPageFurniture } from "../../page_furniture.js";
 import { MinimalWysiwygEditor } from '../../wysiwyg/editor.js';
 import { paginationKey } from '../../wysiwyg/plugins/pagination.js';
 import { DOMSerializer } from 'prosemirror-model';
@@ -264,6 +265,41 @@ function checkNotes(scale = 1) {
   assert(labels(editor.view.dom) === '1,2,3,4,5', 'New reference at paragraph end lost numbering');
   assert(definition('f5').querySelector('.footnote-label').textContent === '5' && definition('f5').querySelector('em'), 'New note lost numbering or emphasis');
   definition('f5').scrollIntoView({ block: 'center' });
+  const furniture = defaultPageFurniture();
+  furniture.footer.enabled = true;
+  furniture.footer.center = [{ kind: "page" }];
+  surface.dataset.pageFurniture = JSON.stringify(furniture);
+  const citations = [
+    'John Stuart Mill, On Liberty (1859) ch 1, para 9.',
+    'Joel Feinberg, Harm to Others (OUP 1984) 33–36; AP Simester and Andreas von Hirsch, Crimes, Harms, and Wrongs: On the Principles of Criminalisation (Hart Publishing 2011) 36–38.',
+    'Joel Feinberg, Harmless Wrongdoing (OUP 1988) xxvii–xxix; Stuart P Green, Lying, Cheating, and Stealing: A Moral Theory of White-Collar Crime (OUP 2006) 39–40, 44; Simester and von Hirsch (n 2) 21–23, 38.',
+    'Simester and von Hirsch (n 2) 41 fn 18.',
+  ];
+  const pageBreak = '\n\n<!-- infinite-editor:page-break -->\n\n';
+  surface.className = 'infinite-pm-surface paged paper-theme paper-theme-humanities';
+  surface.style.setProperty('--document-font-family', '"Times New Roman", serif');
+  // Force an extra line while the references still carry source brackets.
+  const narrow = document.createElement("style");
+  narrow.textContent = ".ProseMirror > p:has([data-footnote-reference]) { width: 196px; text-indent: 0; }";
+  document.head.append(narrow);
+  for (const scale of [.8, 1, .67]) {
+    surface.style.transform = 'scale(' + scale + ')';
+    await mount('Cover' + pageBreak + 'First.[^f1] Second.[^f2] Third.[^f3] Fourth.[^f4]\n\n' + nearBottom + '\n\n'
+      + citations.map((note, i) => '[^f' + (i + 1) + ']: ' + note).join('\n\n'));
+    const planned = checkNotes(scale);
+    const last = definition('f4');
+    last.scrollIntoView({block:'center'});
+    await pause(100);
+    const range = document.createRange();
+    range.selectNodeContents(last.querySelector('.footnote-content'));
+    const line = range.getBoundingClientRect();
+    const edge = page.querySelectorAll('.infinite-pm-page-chrome')[1]?.getBoundingClientRect().top;
+    assert(planned.notes.length === 4 && planned.notes.every(note => note.page === 2), 'Expected four notes on page two');
+    assert(line.bottom <= edge, 'Last line under footer at ' + scale + ': ' + JSON.stringify({line,edge}));
+    const footer = page.querySelector('.infinite-page-footer[data-page-number="2"]');
+    assert(footer?.textContent === "2" && footer.getBoundingClientRect().top >= line.bottom, "Page number overlaps the last footnote");
+  }
+  narrow.remove();
   window.__paginationResult = { ok: true, scenario: 'notes', pages: state.positions.length + 1, exportPages: exported.pages };
 } catch (error) {
   window.__paginationResult = { ok: false, error: String(error), stack: error.stack };
