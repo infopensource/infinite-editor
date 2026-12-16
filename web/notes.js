@@ -23,6 +23,37 @@ export function noteLabel(identifier) {
   return "[" + label + "]";
 }
 
+// Markdown identifiers are durable links. Only numeric footnotes participate
+// in the display sequence. Named and escaped labels are supplied by the author.
+export function footnoteNumbers(references, definitions, kind) {
+  const numbers = new Map();
+  for (const id of references) {
+    if (!numbers.has(id) && definitions.has(id) && /^f?\d+$/iu.test(id) && noteKind(id, kind) === "footnote") {
+      numbers.set(id, String(numbers.size + 1));
+    }
+  }
+  return numbers;
+}
+
+export function formatFootnotes(root, kind) {
+  const definitions = new Map();
+  for (const node of root.querySelectorAll("[data-footnote-definition]")) {
+    definitions.set(node.dataset.footnoteDefinition, node);
+  }
+  const refs = [...root.querySelectorAll("[data-footnote-reference]")];
+  const numbers = footnoteNumbers(refs.filter(ref => !ref.closest("[data-footnote-definition]"))
+    .map(ref => ref.dataset.footnoteReference), definitions, kind);
+  const format = (node, id) => {
+    if (!node) return;
+    const number = numbers.get(id);
+    const label = number ?? noteLabel(id);
+    if (node.textContent !== label) node.textContent = label;
+    node.toggleAttribute("data-note-number", !!number);
+  };
+  for (const ref of refs) format(ref, ref.dataset.footnoteReference);
+  for (const [id, node] of definitions) format(node.querySelector(".footnote-label"), id);
+}
+
 export function defaultNoteKind(element) {
   return element.ownerDocument.defaultView.getComputedStyle(element).getPropertyValue("--document-note-default").trim() === "footnote"
     ? "footnote" : "endnote";
@@ -32,7 +63,27 @@ export function defaultNoteKind(element) {
 // on subsequent pages. Each referenced note starts on its first reference's
 // page. A repeated reference reuses that definition rather than duplicating it.
 // Units are measured lines/atomic blocks, never character-count estimates.
-export const FOOTNOTE_GAP = 8;
+export const FOOTNOTE_GAP = 12;
+
+// Superscripts can have a zero-height box above the line. Use the actual
+// glyph and fall back to the nearest line so a note never drops out of flow.
+export function referenceLine(blocks, ref, origin) {
+  const range = ref.ownerDocument.createRange();
+  range.selectNodeContents(ref);
+  const rect = range.getBoundingClientRect();
+  const center = (rect.top + rect.bottom) / 2 - origin;
+  let closest, distance = Infinity;
+  for (const block of blocks) {
+    if (block.forcePageBreakAfter) continue;
+    const gap = Math.max(block.top - center, center - block.bottom, 0);
+    if (gap < distance) {
+      closest = block;
+      distance = gap;
+      if (!gap) break;
+    }
+  }
+  return closest;
+}
 
 export function planNotePages(blocks, notes, contentHeight, { gap = 0, allowance = 0 } = {}) {
   const pages = [];

@@ -39,8 +39,8 @@ function checkNotes(scale = 1) {
   const source = '引用脚注[^f1]和普通注释[^plain]。\n\n[^plain]: 保持原位。\n\n后续正文。\n\n[^f1]: 页底注释 **格式**。';
   await mount(source);
   checkNotes();
-  assert(editor.view.dom.querySelector('[data-footnote-reference="f1"]').textContent === '[1]', 'Type marker leaked into reference label');
-  assert(definition('f1').querySelector('.footnote-label').textContent === '[1]', 'Type marker leaked into note label');
+  assert(editor.view.dom.querySelector('[data-footnote-reference="f1"]').textContent === '1', 'Type marker leaked into reference label');
+  assert(definition('f1').querySelector('.footnote-label').textContent === '1', 'Type marker leaked into note label');
   assert(editor.getMarkdown().includes('[^f1]'), 'Formatting the label rewrote the Markdown identifier');
   assert(getComputedStyle(definition('plain')).position !== 'absolute', 'Default endnote moved');
   assert(definition('plain').nextElementSibling.textContent.includes('后续正文'), 'Endnote order changed');
@@ -216,6 +216,39 @@ function checkNotes(scale = 1) {
   assert(window.InfiniteDocumentRenderer.paginate(root, false).ok, 'Escaped note did not paginate for export');
   assert(root.querySelector('[data-document-pages] .document-footnotes .footnote-label')?.textContent === '[f1]', 'Export lost the escaped footnote label');
   root.remove();
+  const reordered = 'First.[^f1] Inserted.[^f3] Last.[^f2] Again.[^f1]\n\n[^f1]: Mill, *On Liberty* (1859) **ch 1**, ***para 9***.\n\n[^f2]: Hart.\n\n[^f3]: Feinberg.';
+  await mount(reordered);
+  const labels = dom => [...dom.querySelectorAll('[data-footnote-reference]')].map(node => node.textContent).join(',');
+  assert(labels(editor.view.dom) === '1,2,3,1', 'Footnotes followed insertion IDs instead of first use');
+  assert(editor.getMarkdown() === reordered, 'Renumbering changed source identifiers');
+  assert(definition('f3').querySelector('.footnote-label').textContent === '2', 'Inserted note lost its label');
+  assert(definition('f3').getBoundingClientRect().top < definition('f2').getBoundingClientRect().top, 'Footnotes out of visual order');
+  assert(getComputedStyle(definition('f3')).borderTopWidth === '0px', 'Per-note rule remains');
+  assert(editor.view.dom.querySelectorAll('[data-note-first]').length === 1, 'Expected one separator');
+  root.querySelector('.document-pagination-source').replaceChildren(DOMSerializer.fromSchema(wysiwygSchema).serializeFragment(editor.state.doc.content));
+  document.body.appendChild(root);
+  const rawHTML = root.querySelector('.document-pagination-source').innerHTML;
+  assert(window.InfiniteDocumentRenderer.paginate(root, false).ok, 'Reordered export failed');
+  const pages = root.querySelector('[data-document-pages]');
+  assert(labels(pages) === '1,2,3,1', 'Exported references diverged');
+  const preview = document.createElement('div');
+  document.body.appendChild(preview);
+  window.InfiniteDocumentRenderer.updatePreview(preview, rawHTML, {});
+  assert(labels(preview) === '1,2,3,1', 'Preview numbers diverged');
+  for (const dom of [editor.view.dom, preview, pages]) {
+    const note = dom.querySelector('[data-footnote-definition="f1"] .footnote-content');
+    assert(note.querySelector('em')?.textContent === 'On Liberty' && note.querySelector('strong')?.textContent === 'ch 1'
+      && note.querySelector('strong em, em strong')?.textContent === 'para 9', 'Citation lost mixed formatting');
+  }
+  preview.remove();
+  assert([...pages.querySelectorAll('.footnote-label')].map(n => n.textContent).join(',') === '1,2,3', 'Exported notes out of order');
+  root.remove();
+  const first = editor.view.dom.querySelector('[data-footnote-reference]');
+  const start = editor.view.posAtDOM(first.parentNode, [...first.parentNode.childNodes].indexOf(first));
+  editor.view.dispatch(editor.state.tr.delete(start, start + 1));
+  await settled();
+  assert(labels(editor.view.dom) === '1,2,3', 'Removing the first reference failed to renumber the remaining notes');
+  assert(definition('f1').querySelector('.footnote-label').textContent === '3', 'Reused note did not move to its new position');
   window.__paginationResult = { ok: true, scenario: 'notes', pages: state.positions.length + 1, exportPages: exported.pages };
 } catch (error) {
   window.__paginationResult = { ok: false, error: String(error), stack: error.stack };

@@ -1,4 +1,4 @@
-import { defaultNoteKind, FOOTNOTE_GAP, noteKind, noteLabel, planNotePages } from '../notes.js';
+import { defaultNoteKind, FOOTNOTE_GAP, noteKind, planNotePages, referenceLine } from '../notes.js';
 import { tableRowGroups } from '../table_layout.js';
 
 const before = node => ({ node: node.parentNode, offset: [...node.parentNode.childNodes].indexOf(node) });
@@ -176,9 +176,7 @@ export function paginateNotes(nodes, pages, createPage, root) {
     const origin = body.getBoundingClientRect().top;
     for (const ref of body.querySelectorAll('[data-footnote-reference]')) {
       if (ref.closest('[data-footnote-definition]')) continue;
-      const bounds = ref.getBoundingClientRect();
-      const center = (bounds.top + bounds.bottom) / 2 - origin;
-      const block = blocks.find(block => center >= block.top - 1 && center <= block.bottom + 1);
+      const block = referenceLine(blocks, ref, origin);
       if (block) (block.notes ??= []).push(ref.dataset.footnoteReference);
     }
     for (const note of notes.values()) {
@@ -220,10 +218,7 @@ export function paginateNotes(nodes, pages, createPage, root) {
           for (const { note, from, to } of page.segments) {
             const copy = cloneRange(note.dom, note.units[from].start, note.units[to]?.start ?? end(note.dom));
             if (from) {
-              const label = document.createElement('span');
-              label.className = 'footnote-label';
-              label.textContent = noteLabel(note.id);
-              copy.prepend(label);
+              copy.prepend(note.dom.querySelector('.footnote-label').cloneNode(true));
               copy.dataset.noteContinuation = 'true';
             }
             area.appendChild(copy);

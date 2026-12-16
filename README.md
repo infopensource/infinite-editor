@@ -234,7 +234,9 @@ paragraphs in the WYSIWYG view.
 Unmarked notes such as `[^1]` or `[^source]` default to **endnotes**, retaining
 their existing editable position in the document. Endnotes are never moved to
 the end automatically. Identifiers of the form `[^f1]`, `[^f2]`, etc. explicitly
-select **footnotes** and display as [1], [2], etc. Write `[^\f1]` in both the
+select **footnotes**. Numeric footnotes display as superscripts in first-reference
+order. Repeated references share a number, and renumbering leaves the Markdown
+identifiers intact. Write `[^\f1]` in both the
 reference and definition to show [f1]. Identifiers of the form
 `[^e1]`, `[^e2]`, etc. explicitly select **endnotes**.
 Other identifiers use **布局 → 默认注释类型**, which offers **跟随全局**, **脚注**,

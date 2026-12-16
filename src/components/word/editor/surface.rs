@@ -215,7 +215,9 @@ pub fn EditorSurface(
     let paper_size =
         resolved_paper_size(paper_mode, custom_width_mm, custom_height_mm, orientation);
 
-    use_effect(use_reactive!(|(editor_mode, markdown_preview_open)| {
+    // The preview reads the inherited note kind from CSS even when the Markdown is unchanged.
+    let _kind = default_note_kind;
+    use_effect(use_reactive!(|(editor_mode, markdown_preview_open, _kind)| {
         if editor_mode == EditorMode::MarkdownSource && markdown_preview_open {
             if let Some((_, revision, edit)) = preview_html.read().as_ref() {
                 if *revision == document_revision() && *edit == editor_revision() {
@@ -265,6 +267,7 @@ pub fn EditorSurface(
                 oninput: move |evt| on_selection_status_change.call(evt.value()),
             }
             main { class: "editor-surface markdown-mode",
+                style: format!("--document-note-default:{};", default_note_kind.as_str()),
                 MarkdownWorkspace { preview: markdown_preview_open, split_ratio,
                     section { class: "markdown-editor-pane",
                         div { class: "markdown-editor-stack",

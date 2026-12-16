@@ -6,7 +6,7 @@ import { mathRenderingSettled } from "../math_render_queue.js";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { DocumentScheduler } from "../../document_scheduler.js";
 import { Decoration, DecorationSet } from "prosemirror-view";
-import { defaultNoteKind, FOOTNOTE_GAP, noteKind, planNotePages } from "../../notes.js";
+import { defaultNoteKind, formatFootnotes, FOOTNOTE_GAP, noteKind, planNotePages, referenceLine } from "../../notes.js";
 import { tableRowGroups } from "../../table_layout.js";
 
 export const paginationKey = new PluginKey("infinite-pagination");
@@ -93,6 +93,7 @@ function decorationSet(documentNode, boundaries, notes = []) {
   for (const note of notes) {
     decorations.push(Decoration.node(note.position, note.endPosition, {
       "data-note-kind": "footnote",
+      ...(note.first ? { "data-note-first": "true" } : {}),
       style: `position:absolute;left:0;top:${note.top}px;width:100%;margin:0;`,
     }));
     // A continued note's block boxes span the blank space between pages.
@@ -272,6 +273,7 @@ function resolveLinePosition(view, offset, search, top) {
 }
 
 async function measuredLayout(liveView, measurementCache, signal, workspace, metrics) {
+  const defaultKind = defaultNoteKind(liveView.dom);
   const surface = liveView.dom.closest(".infinite-pm-surface");
   const page = liveView.dom.closest(".infinite-pm-page");
   if (!surface?.classList.contains("paged") || !page) {
@@ -291,7 +293,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     if (surface.classList.contains("paper-theme-newspaper") && getComputedStyle(view.dom).columnCount === "2") {
       return await columnLayout(view, contentHeight, paddingTop + paddingBottom + PAGE_GAP_PX, checkpoint);
     }
-    const defaultKind = defaultNoteKind(liveView.dom);
+    formatFootnotes(view.dom, defaultKind);
     const definitions = new Map();
     const referenced = new Set();
     view.state.doc.descendants((node, position) => {
@@ -406,7 +408,8 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
       if (node.isTextblock && node.content.size > 0) {
         const textStyle = getComputedStyle(dom);
         const key = [bounds.width, textStyle.font, textStyle.lineHeight,
-          textStyle.letterSpacing, textStyle.whiteSpace, textStyle.wordBreak].join("|");
+          textStyle.letterSpacing, textStyle.whiteSpace, textStyle.wordBreak,
+          ...Array.from(dom.querySelectorAll("[data-footnote-reference]"), ref => ref.textContent)].join("|");
         const cached = measurementCache.get(node);
         let lines;
         if (cached?.key === key) {
@@ -459,9 +462,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
       if (element.closest("[data-footnote-definition]")) continue;
       const id = element.dataset.footnoteReference;
       if (!definitions.has(id)) continue;
-      const bounds = element.getBoundingClientRect();
-      const center = (bounds.top + bounds.bottom) / 2 - viewTop;
-      const block = blocks.find(block => center >= block.top - 1 && center <= block.bottom + 1);
+      const block = referenceLine(blocks, element, viewTop);
       if (block) (block.notes ??= []).push(id);
     }
     for (const note of definitions.values()) {
@@ -481,7 +482,8 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
       });
       if (!note.units.length) note.units = [{ position: note.position + 1, height: bottom - top }];
     }
-    const pages = planNotePages(blocks, definitions, contentHeight, { gap: FOOTNOTE_GAP });
+    // Leave room for glyph descenders and rounding at continuation gaps.
+    const pages = planNotePages(blocks, definitions, contentHeight - 3, { gap: FOOTNOTE_GAP });
     const boundaries = [];
     const notes = new Map();
     for (let index = 0; index < pages.length; index++) {
@@ -490,7 +492,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
         const note = segment.note;
         const y = index * (contentHeight + chrome) + segment.top;
         const placement = notes.get(note.id);
-        if (!placement) notes.set(note.id, { position: note.position, endPosition: note.endPosition, top: y, page: index + 1, gaps: [], end: y + segment.height });
+        if (!placement) notes.set(note.id, { first: segment === page.segments[0], position: note.position, endPosition: note.endPosition, top: y, page: index + 1, gaps: [], end: y + segment.height });
         else {
           const unit = note.units[segment.from];
           placement.gaps.push({ position: unit.resolvePosition ? unit.resolvePosition() : unit.position, height: Math.max(0, y - placement.end), page: index + 1 });
@@ -818,6 +820,7 @@ export function paginationPlugin(options = {}) {
             if (setPaginationBoundaries(view, layout.boundaries, layout.notes)) {
               reconcileNotePageGaps(view, layout.notePageStride);
             }
+            formatFootnotes(view.dom, defaultNoteKind(view.dom));
             reportPageStatus();
             metrics.maxCommitMs = Math.max(metrics.maxCommitMs, performance.now() - commitStart);
             metrics.committed++;

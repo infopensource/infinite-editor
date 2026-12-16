@@ -1,3 +1,4 @@
+import { defaultNoteKind, formatFootnotes } from "../notes.js";
 import { normalizeBlockWhitespace } from "./whitespace.js";
 import { paginate } from "./pagination.js";
 import { normalizeResourcePath } from "../resource_path.js";
@@ -36,6 +37,7 @@ function sameResources(left = {}, right = {}) {
       || (version.viewEpoch !== undefined && version.viewEpoch !== scheduler.viewEpoch)
       || scheduler.scope?.mode !== 'source'
     )) return { ok: true, changed: false, stale: true };
+    const kind = defaultNoteKind(root);
     const previous = previewStates.get(root);
     const stale = previous?.version && version && (
       version.documentRevision < previous.version.documentRevision
@@ -45,8 +47,8 @@ function sameResources(left = {}, right = {}) {
       )
     );
     if (stale) return { ok: true, changed: false, stale: true };
-    if (previous?.html === html && sameResources(previous.resources, resources)) {
-      previewStates.set(root, { html, resources, version });
+    if (previous?.html === html && previous.kind === kind && sameResources(previous.resources, resources)) {
+      previewStates.set(root, { html, resources, version, kind });
       return { ok: true, changed: false };
     }
 
@@ -57,6 +59,7 @@ function sameResources(left = {}, right = {}) {
     staging.append(template.content);
     staging.className = "markdown-rendered-html";
     normalizeBlockWhitespace(staging);
+    formatFootnotes(staging, kind);
     const math = window.InfiniteMathRenderer?.render(staging);
     const scroller = root.closest(".markdown-preview-pane");
     const scrollTop = scroller?.scrollTop ?? 0;
@@ -70,7 +73,7 @@ function sameResources(left = {}, right = {}) {
       scroller.scrollTop = scrollTop;
       scroller.scrollLeft = scrollLeft;
     }
-    previewStates.set(root, { html, resources, version });
+    previewStates.set(root, { html, resources, version, kind });
     return { ok: true, changed: true, renderedMath: math?.rendered ?? 0 };
   }
 

@@ -193,6 +193,46 @@
 }
 .markdown-rendered-html .footnote-content { min-width: 0; }
 .markdown-rendered-html .footnote-content > :last-child { margin-bottom: 0; }
+/* Keep the inline marker out of the line-height calculation. */
+:is(.infinite-pm-host, .markdown-rendered-html) .footnote-reference[data-note-number] {
+    color: inherit;
+    font-size: .72em;
+    font-weight: normal;
+    line-height: 0;
+    vertical-align: super;
+}
+:is(.infinite-pm-host, .markdown-rendered-html) .footnote-definition:has(> .footnote-label[data-note-number]) {
+    grid-template-columns: minmax(1.35em, max-content) minmax(0, 1fr);
+    gap: .45em;
+    padding-top: .24em;
+    border: 0;
+    font-size: .88em;
+    line-height: 1.3;
+    text-indent: 0;
+}
+:is(.infinite-pm-host, .markdown-rendered-html) .footnote-label[data-note-number] {
+    color: inherit;
+    font-size: 1em;
+    font-weight: normal;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+:is(.infinite-pm-host, .markdown-rendered-html) .footnote-definition:has(> .footnote-label[data-note-number]) > .footnote-content > p {
+    margin: 0;
+    text-indent: 0;
+    line-height: inherit;
+}
+.document-footnotes > .footnote-definition:first-child { position: relative; }
+.infinite-pm-host .footnote-definition[data-note-first]::before,
+.document-page-with-notes .document-footnotes > .footnote-definition:first-child::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 0;
+    width: min(35mm, 35%);
+    border-top: .5pt solid currentColor;
+}
+
 .document-page-body { display: flow-root; min-width: 0; }
 .document-page-content.document-page-with-notes {
     display: grid;

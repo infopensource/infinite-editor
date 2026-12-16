@@ -1,4 +1,5 @@
 import { normalizeBlockWhitespace } from "./whitespace.js";
+import { defaultNoteKind, formatFootnotes } from "../notes.js";
 import { paginateNotes } from "./notes.js";
 import { tablePageBreakAttribute, tableRowGroups } from "../table_layout.js";
 import { pageMetrics, pageGeometry, readPageFurniture, renderPageFurniture } from "../page_furniture.js";
@@ -160,6 +161,7 @@ export function paginate(root, seamless) {
   if (!source || !pages) return { ok: false, error: "缺少分页源节点或页面容器" };
 
   window.InfiniteMathRenderer?.render(source);
+  formatFootnotes(source, defaultNoteKind(root));
   const nodes = sourceNodes(source).flatMap(node => seamless ? [node] : splitAtManualTableBreaks(node));
   pages.replaceChildren();
   pages.className = seamless ? "document-flow seamless" : "document-flow paged";

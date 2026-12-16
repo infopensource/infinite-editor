@@ -260,6 +260,12 @@ class AuthorsNodeView {
 
 export function createNodeViews(resourceProvider = () => ({})) {
   return {
+    footnote_definition(node, view) {
+      const { dom, contentDOM } = DOMSerializer.renderSpec(view.dom.ownerDocument, node.type.spec.toDOM(node));
+      // Renumbering the non-editable label is presentation, not a text edit.
+      const label = dom.querySelector(".footnote-label");
+      return { dom, contentDOM, ignoreMutation: mutation => label.contains(mutation.target) };
+    },
     authors: (node, view, getPos) => view.editable ? new AuthorsNodeView(node, view, getPos) : null,
     abstract: (node, view, getPos) => view.editable ? new AbstractNodeView(node, view, getPos) : null,
     table: node => new TableNodeView(node),

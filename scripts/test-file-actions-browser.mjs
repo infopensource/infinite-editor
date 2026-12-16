@@ -290,11 +290,14 @@ try {
     await until(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(markdown)}`, 'Source update did not apply');
     await evaluate(`[...document.querySelectorAll('.status-right button')].find(button => button.textContent === '所见即所得').click()`);
     await until(`!!document.querySelector('[data-footnote-definition="1"][data-note-kind="footnote"]') && document.querySelector('.infinite-pm-page')?.dataset.paginationState === 'idle'`, 'Inherited note was not laid out as a footnote');
+    const noteLabels = `[...document.querySelectorAll('#infinite-prosemirror-host .ProseMirror:not([aria-hidden=true]) [data-footnote-reference]')].map(n => n.textContent).join(',')`;
+    await until(`${noteLabels} === '1,[e1],2'`, 'Inherited and explicit footnotes did not share a sequence');
     if (await evaluate(`!!document.querySelector('[data-footnote-definition="e1"][data-note-kind="footnote"]')`)) throw new Error('Global default overrode explicit endnote identifier');
     await globalDefault('endnote');
     await layout();
     await until(`document.querySelector('.infinite-pm-page')?.dataset.paginationState === 'idle' && !document.querySelector('[data-footnote-definition="1"][data-note-kind="footnote"]')`, 'Global endnote default did not restore original placement');
     if (!await evaluate(`!!document.querySelector('[data-footnote-definition="f1"][data-note-kind="footnote"]')`)) throw new Error('Global default overrode explicit footnote identifier');
+    await until(`${noteLabels} === '[1],[e1],1'`, 'Changing note defaults did not renumber the remaining footnotes');
     if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify(markdown)}`)) throw new Error('Changing note defaults rewrote Markdown');
     if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
     console.log(JSON.stringify({ ok: true, checks: ['global preference persistence', 'clean document stays clean', 'document overrides', 'reset inheritance', 'reload', 'effective footnote layout', 'explicit identifiers', 'Markdown preserved'] }));
