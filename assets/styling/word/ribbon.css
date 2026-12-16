@@ -46,6 +46,8 @@
 .ribbon-group:last-child { border-right: 0; }
 
 .group-main {
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
     display: grid;
     grid-template-columns: max-content max-content;
     gap: 8px;

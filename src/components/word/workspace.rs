@@ -719,7 +719,6 @@ pub fn WordWorkspace() -> Element {
             PageFurnitureDialogTemplate {}
             if let Some(kind) = insert_kind() {
                 InsertDialog { kind, document, resources, revision: document_revision,
-                    default_note_kind: current_layout.notes.resolve(global_note_kind()),
                     on_close: move |_| {
                         insert_kind.set(None);
                         let _ = document::eval("requestAnimationFrame(() => document.querySelector('.editor-surface .ProseMirror, .editor-surface .cm-content')?.focus());");
@@ -832,9 +831,9 @@ pub fn WordWorkspace() -> Element {
                     },
                     on_toggle_ruler: move |_| show_ruler.set(!show_ruler()),
                     on_reset_zoom: move |_| { fit_width.set(false); zoom.set(100); },
-                    on_editor_command: move |command| {
-                        if command == "citation" {
-                            insert_kind.set(Some(InsertKind::Citation));
+                    on_editor_command: move |command: String| {
+                        if let Some(kind) = NoteKind::parse(&command) {
+                            insert_kind.set(Some(InsertKind::Note(kind)));
                         } else if command == "code_block" {
                             insert_kind.set(Some(InsertKind::CodeBlock));
                         } else if command == "image" {

@@ -130,13 +130,13 @@ pub fn RibbonPanel(
                     TableInsertGroup { on_action: on_editor_command }
                     CommandGroup {
                         title: "论文与引注",
-                        primary: ("引注", "citation"),
+                        primary: vec![("脚注", "footnote"), ("尾注", "endnote")],
                         actions: vec![("作者", "authors"), ("摘要", "abstract")],
                         on_action: on_editor_command,
                     }
                     CommandGroup {
                         title: "内容块",
-                        primary: ("代码块", "code_block"),
+                        primary: vec![("代码块", "code_block")],
                         actions: vec![("分隔线", "horizontal_rule"), ("硬换行", "hard_break")],
                         on_action: on_editor_command,
                     }
@@ -461,7 +461,7 @@ fn ClipboardGroup(on_action: EventHandler<String>) -> Element {
 
 #[component]
 fn CommandGroup(
-    primary: Option<(&'static str, &'static str)>,
+    #[props(default)] primary: Vec<(&'static str, &'static str)>,
     #[props(default)] rich: bool,
     title: String,
     actions: Vec<(&'static str, &'static str)>,
@@ -471,11 +471,15 @@ fn CommandGroup(
     rsx! {
         div { class: "ribbon-group", role: "group", aria_label: title.clone(),
             div { class: "group-main",
-                if let Some((label, command)) = primary {
+                for (label, command) in primary {
                     RibbonPrimaryCommand {
                         label, icon: command_icon(command),
                         aria_label: label, aria_haspopup: "dialog",
-                        title: if command == "citation" { "插入引注或复用已有脚注、尾注" } else { "插入或编辑代码块" },
+                        title: match command {
+                            "footnote" => "插入或复用脚注",
+                            "endnote" => "插入或复用尾注",
+                            _ => "插入或编辑代码块",
+                        },
                         onclick: move |_| on_action.call(command.into()),
                     }
                 }
@@ -580,7 +584,8 @@ fn command_icon(command: &str) -> Element {
                 "inline_code" => "m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
                 "task_list" => "M20 12v8H4V4h12M8 11l4 4L21 5",
                 "quote" => "M4 7h6v6l-4 5m-2-5h6M14 7h6v6l-4 5m-2-5h6",
-                "citation" => "M3 9h7M6.5 9v11M3 20h7M15 3h-2v10h2M20 3h2v10h-2M16 6l1.5-1v6",
+                "endnote" => "M3 4h18M3 8h18M3 12h18M3 17h5M3 21h5M12 17h9M12 21h9",
+                "footnote" => "M3 9h7M6.5 9v11M3 20h7M15 3h-2v10h2M20 3h2v10h-2M16 6l1.5-1v6",
                 "code_block" => "M9 4H6v5l-3 3 3 3v5h3M15 4h3v5l3 3-3 3v5h-3",
                 "horizontal_rule" => "M3 12h18",
                 "hard_break" => "M20 5v10H4m5-5-5 5 5 5",

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 pub(crate) enum InsertKind {
     Image,
     Formula,
-    Citation,
+    Note(crate::document::NoteKind),
     CodeBlock,
 }
 
@@ -64,15 +64,14 @@ pub(crate) fn InsertDialog(
     document: Signal<ProjectDocument>,
     resources: Signal<ResourceBundle>,
     revision: Signal<u64>,
-    default_note_kind: crate::document::NoteKind,
     on_close: EventHandler<()>,
 ) -> Element {
     match kind {
         InsertKind::Image | InsertKind::Formula => rsx! {
             MediaDialog { kind, document, resources, revision, on_close }
         },
-        InsertKind::Citation | InsertKind::CodeBlock => rsx! {
-            super::text_insert::TextInsertDialog { kind, revision, default_note_kind, on_close }
+        InsertKind::Note(_) | InsertKind::CodeBlock => rsx! {
+            super::text_insert::TextInsertDialog { kind, revision, on_close }
         },
     }
 }

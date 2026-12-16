@@ -28,26 +28,45 @@ export async function testTextInsert({ send, evaluate, until, output }) {
   await send("Input.insertText", { text: "正文" });
   await until("document.querySelector('.ProseMirror').textContent.includes('正文')", "typing failed");
   await evaluate("[...document.querySelectorAll('.tabs-row button')].find(b=>b.textContent==='插入').click()");
-  await until("!!document.querySelector('.ribbon-primary-command[aria-label=引注]')", "Missing insert tab");
-  assert.ok(await evaluate(`["引注", "代码块"].every(label => {
+  await until("!!document.querySelector('.ribbon-primary-command[aria-label=脚注]')", "Missing insert tab");
+  assert.ok(await evaluate(`["脚注", "尾注", "代码块"].every(label => {
     const el = document.querySelector('.ribbon-primary-command[aria-label="' + label + '"]');
     return el?.innerText.includes(label) && el.getBoundingClientRect().right <= innerWidth;
   })`));
+  assert.ok(await evaluate(`["作者", "摘要"].every(label => {
+    const el = document.querySelector('.ribbon-group[aria-label="论文与引注"] button[aria-label="' + label + '"]');
+    return el.getBoundingClientRect().bottom <= el.closest(".group-main").getBoundingClientRect().bottom + 1;
+  })`), "Note buttons pushed other commands outside the ribbon");
   await screenshot("insert");
-  await open("引注");
-  await until(`document.activeElement === document.querySelector('${dialog} textarea')`, "Note input lacks focus");
+  await open("脚注");
+  await until(`document.activeElement.matches("#note-input .note-editor")`, "Note input lacks focus");
   await click(dialog + " .primary");
   await until(`!!document.querySelector('${dialog} [role=alert]')`, "Empty note accepted");
-  await input("select", "f", "change");
-  await input("textarea", "书名，第 12 页");
+  assert.ok(await evaluate(`document.querySelector("${dialog}").innerText.includes("插入脚注") && !document.querySelector("${dialog} select")`));
+  await evaluate(`(() => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/html", "<p>Mill, <i>On Liberty</i>, ch 1.</p>");
+    const editor = document.querySelector("#note-input .note-editor");
+    editor.focus();
+    editor.dispatchEvent(new ClipboardEvent("paste", {clipboardData, bubbles:true, cancelable:true}));
+  })()`);
+  await until(`document.querySelector('#note-input em')?.textContent === 'On Liberty'`, "Rich paste lost italics");
+  await evaluate(`(() => {
+    const text = document.querySelector('#note-input p').lastChild;
+    document.getSelection().setBaseAndExtent(text,2,text,6);
+  })()`);
+  await click('#note-input [data-mark="strong"]');
+  await until(`document.querySelector('#note-input strong')?.textContent === 'ch 1' && document.querySelector('.note-editor').textContent === 'Mill, On Liberty, ch 1.'`, "Selection was not formatted inline");
+  await until(`!document.querySelector("${dialog} [role=alert]")`, "Stale empty note warning");
   await screenshot("note");
   await apply();
-  await until(`${md} === '正文[^f1]\\n\\n[^f1]: 书名，第 12 页'`, "Footnote missing");
+  await until(`${md} === '正文[^f1]\\n\\n[^f1]: Mill, *On Liberty*, **ch 1**.'`, "Footnote missing");
+  await until(`document.querySelector('.footnote-content em')?.textContent === 'On Liberty' && document.querySelector('.footnote-content strong')?.textContent === 'ch 1'`, "Mixed styles were not rendered");
   await evaluate("window.InfiniteWysiwygEditor.command('infinite-prosemirror-host', 'undo')");
   await until(`${md} === '正文'`, "Undo should also remove the definition");
   await evaluate("window.InfiniteWysiwygEditor.command('infinite-prosemirror-host', 'redo')");
   await until(`${md}.includes('[^f1]:')`, "Redo failed");
-  await open("引注");
+  await open("脚注");
   await input("select", "f1", "change");
   await apply();
   await until(`${md}.startsWith('正文[^f1][^f1]') && ${md}.split('[^f1]:').length === 2`, "Reuse failed");
@@ -56,25 +75,33 @@ export async function testTextInsert({ send, evaluate, until, output }) {
   await input("input", "rust");
   await input("textarea", "fn main() {\n    // ```\n}");
   await apply();
-  await until(`${md}.includes('\`\`\`\`rust') && !!document.querySelector('.ProseMirror pre[data-code-info=rust]')`, "Unsafe code fence");
+  await until(`${md}.includes('\`\`\`\`rust') && !!document.querySelector('#infinite-prosemirror-host .ProseMirror[contenteditable=true] pre[data-code-info=rust]')`, "Unsafe code fence");
   await open("代码块");
   assert.equal(await evaluate(`document.querySelector('${dialog} textarea').value`), "fn main() {\n    // ```\n}");
   await screenshot("code");
   await input("textarea", "let x = 1;");
   await apply();
-  await until(`${md}.includes('let x = 1;') && document.querySelectorAll('.ProseMirror pre').length === 1`, "Code edit failed");
+  await until(`${md}.includes('let x = 1;') && document.querySelectorAll('#infinite-prosemirror-host .ProseMirror[contenteditable=true] pre').length === 1`, "Code edit failed");
   await evaluate("[...document.querySelectorAll('.status-view')].find(b=>b.textContent.startsWith('Markdown')).click()");
   await until("!!document.querySelector('.cm-editor') && !document.querySelector('.ProseMirror')", "Source view missing");
   await evaluate("window.InfiniteMarkdownEditor.setSelection('markdown-editor-host', 0, 2)");
-  await open("引注");
+  await open("尾注");
   const original = await evaluate(md);
-  await input("textarea", "第二条");
+  await until(`document.activeElement.matches("#note-input .note-editor")`, "Source note input lacks focus");
+  assert.ok(await evaluate(`document.querySelector("${dialog}").innerText.includes("插入尾注") && !document.querySelector("${dialog} select")`));
+  await send("Input.insertText", { text: "第二条" });
   await apply();
-  await until(`${md}.startsWith("正文[^2]") && ${md}.endsWith("[^2]: 第二条")`, "Selection or numbering lost");
+  await until(`${md}.startsWith("正文[^e2]") && ${md}.endsWith("[^e2]: 第二条")`, "Selection or numbering lost");
   await evaluate("window.InfiniteMarkdownEditor.undo()");
   await until(`${md} === ${JSON.stringify(original)}`, "Source undo did not remove both note edits");
   await evaluate("window.InfiniteMarkdownEditor.redo()");
-  await until(`${md}.endsWith("[^2]: 第二条")`, "Source redo failed");
+  await until(`${md}.endsWith("[^e2]: 第二条")`, "Source redo failed");
+  for (const [label, id] of [["脚注", "f1"], ["尾注", "e2"]]) {
+    await open(label);
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll("${dialog} option"), o => o.value)`), ["", id]);
+    await click(dialog + " .dialog-footer .dialog-btn:not(.primary)");
+    await until(`!document.querySelector('${dialog}')`, "Cancel failed");
+  }
   await evaluate(`window.InfiniteMarkdownEditor.setSelection('markdown-editor-host', ${md}.indexOf('let x'))`);
   await open("代码块");
   assert.equal(await evaluate(`document.querySelector('${dialog} input').value`), "rust");
