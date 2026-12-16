@@ -1,4 +1,5 @@
 import '../../editor.js';
+import { TextSelection } from 'prosemirror-state';
 import { WysiwygBridgeSession } from '../../wysiwyg/bridge/session.js';
 import { remarkReferenceBackend } from '../../wysiwyg/markdown/backend.js';
 import { readScrollProgress } from '../../scroll_progress.js';
@@ -55,6 +56,24 @@ async function settled() {
     await document.fonts.ready;
     mountRich();
     let rich = await settled();
+    const { view } = session.editor;
+    let position;
+    view.state.doc.descendants((node, pos) => {
+      if (node.text === '第 60 节') position = pos + 1;
+    });
+    check(position, 'Missing middle heading');
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, position)));
+    view.focus();
+    rich.scrollTop += view.coordsAtPos(position).top - rich.clientHeight / 2;
+    view.dispatch(view.state.tr.insertText('测'));
+    session.flushChange();
+    await settled();
+    const beforeUndo = rich.scrollTop;
+    view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', keyCode: 90, ctrlKey: true, bubbles: true }));
+    await settled();
+    check(!view.state.doc.textContent.includes('第测 60 节'), 'Ctrl+Z did not restore the heading');
+    check(Math.abs(rich.scrollTop - beforeUndo) < 3, `Ctrl+Z moved viewport from ${beforeUndo} to ${rich.scrollTop}`);
+    view.dispatch(view.state.tr.setSelection(TextSelection.atStart(view.state.doc)));
     const results = [];
     for (const [richRatio, sourceRatio, zoom] of [[0.45, 0.73, 0.5], [1, 0, 1], [0.2, 1, 1.5], [0.6, 0.3, 2]]) {
       richZoom = zoom;

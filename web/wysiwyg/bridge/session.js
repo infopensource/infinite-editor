@@ -250,16 +250,34 @@ export class WysiwygBridgeSession {
     return this.host.closest(".editor-surface") ?? this.host;
   }
 
-  revealHistorySelection() {
+  revealHistorySelection(scrollTop) {
+    const container = this.scrollContainer();
+    const { doc, selection } = this.editor.state;
+    this.editor.focus();
+    // Restoring the document temporarily removes pagination gaps. Keep the
+    // viewport stable until they return, unless the user has moved on.
+    container.scrollTop = scrollTop;
+    const initial = container.scrollTop;
+    const page = this.host.closest(".infinite-pm-page");
     const reveal = () => {
-      if (this.destroyed || !this.host.isConnected) return;
-      this.editor.focus();
-      this.editor.view.dispatch(this.editor.state.tr.scrollIntoView());
+      if (this.destroyed || !this.host.isConnected || container.scrollTop !== initial
+        || this.editor.state.doc !== doc || !selection.eq(this.editor.state.selection)
+        || !this.editor.view.hasFocus()) return;
+      const layout = page?.dataset.paginationState;
+      if (layout && layout !== "idle" && layout !== "error") {
+        requestAnimationFrame(reveal);
+        return;
+      }
+      container.scrollTop = scrollTop;
+      const bounds = container.getBoundingClientRect();
+      if (!bounds.height) return;
+      const caret = this.editor.view.coordsAtPos(selection.head);
+      if (caret.bottom < bounds.top || caret.top > bounds.bottom) {
+        const scale = container.offsetHeight ? bounds.height / container.offsetHeight : 1;
+        container.scrollTop += (caret.top + caret.bottom - bounds.top - bounds.bottom) / (2 * scale);
+      }
     };
-    reveal();
-    // Pagination decorations are measured on animation frames. Reveal again
-    // after they settle so a page gap cannot move the restored caret offscreen.
-    requestAnimationFrame(() => requestAnimationFrame(reveal));
+    requestAnimationFrame(reveal);
   }
 
   flushChange(origin = "wysiwyg-snapshot", userEvent = "input.type", isolate = false) {
@@ -388,6 +406,7 @@ export class WysiwygBridgeSession {
       // selection, or a selection the user has moved since the command.
       return { ok: true, applied: true, preservedHistory: true };
     }
+    const scrollTop = this.scrollContainer().scrollTop;
     const applied = this.editor.setMarkdown(update.markdown);
     if (applied && update.selection) {
       const mapper = this.editor.refreshPositionMapper(update.markdown, update.ast);
@@ -403,7 +422,7 @@ export class WysiwygBridgeSession {
           .setMeta("addToHistory", false),
       );
     }
-    if (applied && update.selection) this.revealHistorySelection();
+    if (applied && update.selection) this.revealHistorySelection(scrollTop);
     return { ok: applied, applied };
   }
 
@@ -462,8 +481,9 @@ export class WysiwygBridgeSession {
       // Metadata-only history must preserve the live selection and pagination.
       this.editRevision = snapshot.editRevision;
     } else if (changed && snapshot?.richSnapshot) {
+      const scrollTop = this.scrollContainer().scrollTop;
       this.editor.restoreSnapshot(snapshot.richSnapshot);
-      this.revealHistorySelection();
+      this.revealHistorySelection(scrollTop);
     } else if (changed && snapshot) {
       // Source-originated history has no rich snapshot. Project immediately so
       // rapid undo/edit sequences do not wait for an asynchronous Rust echo.

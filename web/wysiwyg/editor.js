@@ -198,13 +198,21 @@ export class MinimalWysiwygEditor {
 
   restoreSnapshot(snapshot) {
     const doc = snapshot.doc;
-    const selection = Selection.fromJSON(doc, snapshot.selection);
-    this.view.updateState(EditorState.create({
-      schema: wysiwygSchema,
-      doc,
-      selection,
-      plugins: editorPlugins(this.options),
-    }));
+    // Map existing page gaps through the changed blocks. Recreating editor
+    // state would remove every gap until the next pagination pass.
+    const previous = this.state.doc;
+    let first = 0, from = 0, suffix = 0, tail = 0;
+    const common = Math.min(previous.childCount, doc.childCount);
+    while (first < common && previous.child(first) === doc.child(first)) {
+      from += doc.child(first++).nodeSize;
+    }
+    while (first + suffix < common && previous.child(previous.childCount - 1 - suffix) === doc.child(doc.childCount - 1 - suffix)) {
+      suffix++;
+      tail += doc.child(doc.childCount - suffix).nodeSize;
+    }
+    const tr = this.state.tr.replaceWith(from, previous.content.size - tail, doc.content.cut(from, doc.content.size - tail));
+    tr.setSelection(Selection.fromJSON(tr.doc, snapshot.selection)).setMeta("addToHistory", false);
+    this.view.updateState(this.state.apply(tr));
   }
 
   focus() {

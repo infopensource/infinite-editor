@@ -446,3 +446,37 @@ test('joining the last extra table paragraph commits pipe Markdown in the same r
     assert.equal(documentSession.getValue(), expected);
   } finally { session.destroy(); }
 });
+
+test("undo preserves the viewport through pagination and centers only an offscreen caret", async () => {
+  const host = document.getElementById("wysiwyg");
+  const container = host.closest(".editor-surface");
+  const session = new WysiwygBridgeSession({
+    host, bridge: document.getElementById("bridge"), markdown: "正文",
+    ast: remarkReferenceBackend.parse("正文"), documentRevision: 9999, documentSession,
+  });
+  const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    container.getBoundingClientRect = () => new dom.window.DOMRect(0, 100, 600, 500);
+    session.editor.view.coordsAtPos = () => ({ top: 250, bottom: 270 });
+    session.editor.view.dispatch(session.editor.state.tr.insertText("新"));
+    session.flushChange();
+    const restore = session.editor.restoreSnapshot.bind(session.editor);
+    session.editor.restoreSnapshot = snapshot => { restore(snapshot); container.scrollTop = 0; };
+    container.scrollTop = 720;
+    assert.equal(session.command("undo").changed, true);
+    assert.equal(container.scrollTop, 720);
+    await settle();
+    assert.equal(container.scrollTop, 720);
+    session.editor.view.coordsAtPos = () => ({ top: 750, bottom: 770 });
+    assert.equal(session.command("redo").changed, true);
+    await settle();
+    assert.equal(container.scrollTop, 1130);
+    session.command("undo");
+    container.scrollTop = 320;
+    await settle();
+    assert.equal(container.scrollTop, 320);
+  } finally {
+    delete container.getBoundingClientRect;
+    session.destroy();
+  }
+});
