@@ -1,12 +1,14 @@
 import { TextSelection } from "prosemirror-state";
-import { noteLabel, noteReferencePattern } from "../notes.js";
-import { parseTree } from "./markdown/backend.js";
+import { footnoteNumbers, noteKind, noteLabel, noteReferencePattern } from "../notes.js";
+import { documentFromInfiniteAst } from "./markdown/parser.js";
+import { parseTree, remarkReferenceBackend } from "./markdown/backend.js";
 import { markdownFromDocument } from "./markdown/serializer.js";
 import { wysiwygSchema as schema } from "./schema.js";
 
 const nodes = schema.nodes;
 
-function noteChoices(markdown, notes) {
+function noteChoices(markdown, notes, references, kind) {
+  const numbers = footnoteNumbers(references, notes, kind);
   // Reserve unresolved references too. A new definition must not bind unrelated text.
   const used = new Set();
   for (const [, id] of markdown.matchAll(noteReferencePattern)) {
@@ -17,13 +19,13 @@ function noteChoices(markdown, notes) {
   while (used.has(next)) next++;
   return {
     next,
-    notes: Array.from(notes, ([id, text]) => ({
-      id, label: noteLabel(id), summary: text.replace(/\s+/gu, " ").trim().slice(0, 80),
+    notes: Array.from(new Set([...numbers.keys(), ...notes.keys()]), id => ({
+      id, kind: noteKind(id, kind), label: numbers.get(id) ?? noteLabel(id), summary: notes.get(id).replace(/\s+/gu, " ").trim().slice(0, 80),
     })),
   };
 }
 
-export function richInsertContext(state, code, markdown) {
+export function richInsertContext(state, code, markdown, kind) {
   const { from, to, $from, $to } = state.selection;
   const target = { from, to, code };
   if (code) {
@@ -41,18 +43,25 @@ export function richInsertContext(state, code, markdown) {
     return { error: "请将光标放在正文中插入引注。" };
   }
   const notes = new Map();
+  const references = [];
   state.doc.descendants(node => {
-    if (node.type === nodes.footnote_definition) notes.set(node.attrs.identifier, node.textContent);
+    if (node.type === nodes.footnote_reference) references.push(node.attrs.identifier);
+    if (node.type === nodes.footnote_definition) {
+      notes.set(node.attrs.identifier, node.textContent);
+      return false;
+    }
   });
-  return { target, ...noteChoices(markdown, notes) };
+  return { target, ...noteChoices(markdown, notes, references, kind) };
 }
 
-export function sourceInsertContext(markdown, { from, to }, code) {
+export function sourceInsertContext(markdown, { from, to }, code, kind) {
   const target = { from, to, code };
   const notes = new Map();
+  const references = [];
   let block;
   let inCode = false;
-  function visit(node, parent) {
+  function visit(node, parent, inNote = false) {
+    if (!inNote && node.type === "footnoteReference") references.push(node.identifier);
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (node.type === "footnoteDefinition") {
@@ -63,12 +72,12 @@ export function sourceInsertContext(markdown, { from, to }, code) {
       if (parent.type === "root") block = node;
     }
     if (node.type === "inlineCode" && start < to && to < end) inCode = true;
-    for (const child of node.children ?? []) visit(child, node);
+    for (const child of node.children ?? []) visit(child, node, inNote || node.type === "footnoteDefinition");
   }
   visit(parseTree(markdown));
   if (!code) {
     if (inCode) return { error: "请将光标移到代码以外的正文中插入引注。" };
-    return { target, ...noteChoices(markdown, notes) };
+    return { target, ...noteChoices(markdown, notes, references, kind) };
   }
   if (block) {
     target.start = markdown.lastIndexOf("\n", block.position.start.offset - 1) + 1;
@@ -88,8 +97,22 @@ function paragraph(text) {
   return nodes.paragraph.create(null, content);
 }
 
-function definition({ id, text }) {
-  return nodes.footnote_definition.create({ identifier: id }, paragraph(text));
+function definition({ id, text, inline }) {
+  if (inline) {
+    const paragraph = nodes.paragraph.createChecked(null, inline.map(node => schema.nodeFromJSON(node)));
+    return nodes.footnote_definition.create({ identifier: id }, paragraph);
+  }
+  // Parse inline formatting without turning a leading "1." or "#" into a
+  // list or heading. Preserve explicit line breaks from the dialog.
+  const content = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    if (index) content.push(nodes.hard_break.create());
+    if (!line) continue;
+    const ast = remarkReferenceBackend.parse("x " + line);
+    const inline = documentFromInfiniteAst(ast, schema).firstChild.content.cut(2);
+    inline.forEach(node => content.push(node));
+  }
+  return nodes.footnote_definition.create({ identifier: id }, nodes.paragraph.create(null, content));
 }
 
 function codeBlock({ language, text, unwrap }) {
@@ -104,7 +127,7 @@ export function richInsertTransaction(state, target, payload) {
   if (!target.code) {
     if (!$to.parent.canReplaceWith($to.index(), $to.index(), nodes.footnote_reference)) return null;
     tr.insert(to, nodes.footnote_reference.create({ identifier: payload.id }));
-    if (payload.text) tr.insert(tr.doc.content.size, definition(payload));
+    if (payload.inline || payload.text) tr.insert(tr.doc.content.size, definition(payload));
     return tr.setSelection(TextSelection.create(tr.doc, to + 1));
   }
   const block = codeBlock(payload);
@@ -129,7 +152,7 @@ export function sourceInsertSpec(markdown, target, payload) {
   if (!target.code) {
     const marker = "[^" + payload.id + "]";
     const changes = [{ from: target.to, insert: marker }];
-    if (payload.text) {
+    if (payload.inline || payload.text) {
       const suffix = "\n\n" + serialize(definition(payload));
       if (target.to === markdown.length) changes[0].insert += suffix;
       else changes.push({ from: markdown.length, insert: suffix });

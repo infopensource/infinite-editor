@@ -3,6 +3,7 @@ import { paginationKey } from '../../wysiwyg/plugins/pagination.js';
 import { DOMSerializer } from 'prosemirror-model';
 import { TextSelection } from 'prosemirror-state';
 import { wysiwygSchema } from '../../wysiwyg/schema.js';
+import { richInsertTransaction } from '../../wysiwyg/text_insert.js';
 import '../../document_renderer/index.js';
 
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -249,6 +250,20 @@ function checkNotes(scale = 1) {
   await settled();
   assert(labels(editor.view.dom) === '1,2,3', 'Removing the first reference failed to renumber the remaining notes');
   assert(definition('f1').querySelector('.footnote-label').textContent === '3', 'Reused note did not move to its new position');
+  await mount('First.[^f1] Second.[^f2] Third.[^f3] Fourth.[^f4] (p. 104)\n\n[^f1]: Mill.\n\n[^f2]: Feinberg.\n\n[^f3]: Hart.\n\n[^f4]: Simester and von Hirsch (n 2) 41 fn 18.');
+  const end = editor.state.doc.firstChild.content.size + 1;
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, end)));
+  editor.view.dispatch(richInsertTransaction(editor.state, { from: end, to: end }, {
+    id: 'f5', inline: [
+      { type: 'text', marks: [{ type: 'em' }], text: 'Reference re Section 293 of the Criminal Code of Canada' },
+      { type: 'text', text: ' 2011 BCSC 1588 [1181], [1192]–[1194]; Simester and von Hirsch (n 3) 206–208.' },
+    ],
+  }));
+  await settled();
+  assert(checkNotes().notes.length === 5, 'New footnote remained in the text flow');
+  assert(labels(editor.view.dom) === '1,2,3,4,5', 'New reference at paragraph end lost numbering');
+  assert(definition('f5').querySelector('.footnote-label').textContent === '5' && definition('f5').querySelector('em'), 'New note lost numbering or emphasis');
+  definition('f5').scrollIntoView({ block: 'center' });
   window.__paginationResult = { ok: true, scenario: 'notes', pages: state.positions.length + 1, exportPages: exported.pages };
 } catch (error) {
   window.__paginationResult = { ok: false, error: String(error), stack: error.stack };

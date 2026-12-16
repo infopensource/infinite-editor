@@ -1,3 +1,5 @@
+import { installNoteInput, mountNoteEditor } from "./note_input.js";
+import { defaultNoteKind } from "../notes.js";
 import { normalizeResourcePath } from "../resource_path.js";
 import { findTextMatches, searchIndex } from "../text_search.js";
 import { richInsertContext, richInsertTransaction, sourceInsertContext, sourceInsertSpec } from "./text_insert.js";
@@ -19,6 +21,8 @@ export function installWysiwygBridge(target = window) {
   target.InfiniteWysiwygEditor = Object.freeze({
     version: WYSIWYG_BRIDGE_VERSION,
     createPipeTableConverter,
+    installNoteInput,
+    mountNoteEditor,
     mount(config) {
       const host = document.getElementById(config.host_id);
       const bridge = document.getElementById(config.bridge_id);
@@ -133,14 +137,17 @@ export function installWysiwygBridge(target = window) {
     insertImage(hostId, src) {
       return this.insertMedia(hostId, { src, alt: "粘贴的图片" });
     },
-    sourceInsertContext,
+    sourceInsertContext(markdown, selection, code) {
+      const host = document.getElementById("markdown-editor-host");
+      return sourceInsertContext(markdown, selection, code, host && defaultNoteKind(host));
+    },
     sourceInsertSpec,
     textInsertContext(hostId, code) {
       const session = sessions.get(hostId);
       const editor = session?.editor;
       if (!editor || editor.compositionActive || editor.view.composing) return null;
       session.flushChange("wysiwyg-before-command");
-      return richInsertContext(editor.state, code, code ? "" : target.InfiniteMarkdownEditor.getValue());
+      return richInsertContext(editor.state, code, code ? "" : target.InfiniteMarkdownEditor.getValue(), defaultNoteKind(editor.view.dom));
     },
     applyTextInsert(hostId, location, payload) {
       const session = sessions.get(hostId);

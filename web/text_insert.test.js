@@ -20,7 +20,7 @@ test("notes preserve the selection and share definitions across modes", () => {
   assert.equal(md, "甲乙[^f1]丙\n\n[^f1]: 文献  \n    第 2 页");
   const reuse = sourceInsertContext(md, { from: 0, to: 1 }, false);
   assert.equal(reuse.next, 2);
-  assert.deepEqual(reuse.notes, [{ id: "f1", label: "[1]", summary: "文献 第 2 页" }]);
+  assert.deepEqual(reuse.notes, [{ id: "f1", kind: "footnote", label: "1", summary: "文献 第 2 页" }]);
   assert.deepEqual(sourceInsertSpec(md, reuse.target, { id: "f1" }).changes, [{ from: 1, insert: "[^f1]" }]);
 });
 
@@ -60,4 +60,42 @@ test("editing a source fence preserves indentation, blank lines, and nested back
   const result = md.slice(0, changes.from) + changes.insert + md.slice(changes.to);
   assert.equal(result, "前\n\n````rust\n  ```\n\n````\n\n后");
   assert.equal(result.slice(selection.anchor), "\n````\n\n后");
+});
+
+test("note picker labels follow first citation order and keep stable link targets", () => {
+  const md = "甲[^f1]乙[^f3]丙[^f2]丁[^f1]\n\n[^f1]: A\n\n[^f2]: B\n\n[^f3]: C";
+  for (const context of [sourceInsertContext(md, { from: 0, to: 0 }, false), richInsertContext(select(md, 1), false, md)]) {
+    assert.deepEqual(Object.fromEntries(context.notes.map(note => [note.id, note.label])), { f1: "1", f2: "3", f3: "2" });
+    assert.deepEqual(context.notes.map(note => note.id), ["f1", "f3", "f2"]);
+    assert.equal(context.next, 4);
+  }
+});
+
+test("manual citations preserve mixed emphasis and line breaks through both insert paths", () => {
+  const payload = { id: "f1", text: "1. Mill, *On Liberty* (1859) **ch 1**, ***para 9***.\n见 ~~旧版~~ 第 2 页。" };
+  const state = select("正文", 3);
+  const tr = richInsertTransaction(state, richInsertContext(state, false, "正文").target, payload);
+  const md = markdownFromDocument(tr.doc);
+  const { changes } = sourceInsertSpec("正文", { to: 2 }, payload);
+  assert.equal("正文" + changes[0].insert, md);
+  const reopened = createEditorState(md, { backend }).doc;
+  assert.ok(reopened.eq(tr.doc));
+  const marks = {};
+  reopened.lastChild.descendants(node => {
+    if (node.isText) marks[node.text] = node.marks.map(mark => mark.type.name);
+  });
+  assert.deepEqual(marks["On Liberty"], ["em"]);
+  assert.deepEqual(marks["ch 1"], ["strong"]);
+  assert.deepEqual(marks["para 9"], ["em", "strong"]);
+  assert.deepEqual(marks["旧版"], ["strike"]);
+  assert.deepEqual(marks[" (1859) "], []);
+});
+
+test("reuse resolves legacy notes by document default and keeps explicit types in both views", () => {
+  const md = "正文[^1][^f2][^e3]\n\n[^1]: 普通\n\n[^f2]: 脚注\n\n[^e3]: 尾注";
+  for (const kind of ["footnote", "endnote"]) {
+    for (const context of [sourceInsertContext(md, { from: 0, to: 0 }, false, kind), richInsertContext(select(md, 1), false, md, kind)]) {
+      assert.deepEqual(Object.fromEntries(context.notes.map(n => [n.id, n.kind])), { 1: kind, f2: "footnote", e3: "endnote" });
+    }
+  }
 });

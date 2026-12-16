@@ -177,3 +177,15 @@ body.theme-dark { color-scheme: dark; }
     tab-size: 4;
 }
 .code-dialog .unwrap-code { margin-right: auto; }
+
+#note-input:not([hidden]), .ref-note-editor { display: flex; flex-direction: column; }
+.note-format { order: -1; display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.note-format::before { content: "引注内容"; margin-right: auto; font-size: 13px; }
+.note-format button { min-width: 28px; padding: 3px 7px; font: 15px Georgia, serif; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; }
+.note-format button:hover, .note-format button[aria-pressed=true] { background: var(--ie-accent-background, #e0eaff); color: var(--ie-accent, #214ca8); }
+.note-format [data-mark="strong"] { font-weight: bold; }
+.note-format [data-mark="em"] { font-style: italic; }
+.note-format [data-mark="strike"] { text-decoration: line-through; }
+.note-editor.ProseMirror { box-sizing: border-box; min-height: 7em; max-height: 30vh; overflow: auto; padding: 8px 10px; border: 1px solid var(--ie-panel-border, #cbd5e1); border-radius: 6px; font: 15px/1.55 Georgia, serif; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.note-editor.ProseMirror:focus { outline: 2px solid var(--ie-accent, #2563eb); outline-offset: -1px; }
+.note-editor.ProseMirror p { margin: 0; }
