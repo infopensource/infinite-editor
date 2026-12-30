@@ -256,6 +256,16 @@ fn validate_request(message: &serde_json::Value) -> Result<(url::Url, &str), Str
     Ok((url, key))
 }
 
+// Proxy errors may echo credentials or document text. Return only local messages.
+#[cfg(feature = "desktop")]
+fn client_restriction(body: &[u8]) -> Option<&'static str> {
+    let error: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let message = error.pointer("/error/message")?.as_str()?;
+    (message.contains("请使用标准 Claude Code 客户端")
+        || message.contains("Please use the standard Claude Code client"))
+    .then_some("当前服务要求使用标准 Claude Code 客户端（HTTP 400）。请切换到支持第三方编辑器的 API 服务，或联系服务商。")
+}
+
 #[cfg(feature = "desktop")]
 async fn native_request(
     message: &serde_json::Value,
@@ -289,6 +299,24 @@ async fn native_request(
             "AI 服务连接中断，请重试"
         }
     })?;
+    if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        // Bound both time and memory before inspecting a gateway rejection.
+        let read_error = async {
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.ok()? {
+                if body.len() + chunk.len() > 8192 {
+                    return None;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            client_restriction(&body)
+        };
+        if let Ok(Some(reason)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), read_error).await
+        {
+            return Err(reason.into());
+        }
+    }
     if !response.status().is_success() {
         return Err(format!(
             "API 请求失败（HTTP {}）",
@@ -331,6 +359,21 @@ async fn native_request(
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
+    #[test]
+    fn gateway_rejection_does_not_echo_private_data() {
+        for message in [
+            "请使用标准 Claude Code 客户端请求。private-key",
+            "Please use the standard Claude Code client for requests. private-key",
+        ] {
+            let body = serde_json::json!({"error": {"message": message}}).to_string();
+            let reason = client_restriction(body.as_bytes()).unwrap();
+            assert!(reason.contains("Claude Code"));
+            assert!(!reason.contains("private-key"));
+        }
+        assert!(client_restriction(br#"{"error":{"message":"invalid model"}}"#).is_none());
+        assert!(client_restriction(b"invalid json").is_none());
+    }
+
     #[test]
     fn native_bridge_rejects_insecure_urls_and_invalid_methods() {
         for url in [

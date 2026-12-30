@@ -3150,6 +3150,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "toml",
  "toml_edit 0.20.2",

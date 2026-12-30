@@ -27,6 +27,95 @@ fn executable(command: &str) -> Result<PathBuf, String> {
     Ok(app.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
+// The credential-bearing SDK process is a fixed application backend. Other
+// process.connect callers continue to use the unmodified generic launch path.
+fn claude_endpoint(value: &str) -> Result<url::Url, String> {
+    let mut base = url::Url::parse(value).map_err(|_| "Claude API 地址无效")?;
+    if base.scheme() != "https"
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err("Claude API 地址必须为不含凭据的 HTTPS 地址".into());
+    }
+    let path = base.path().trim_end_matches('/');
+    if let Some(parent) = path.strip_suffix("/v1") {
+        let parent = parent.to_owned();
+        base.set_path(&parent);
+    }
+    Ok(base)
+}
+
+fn claude_command(
+    config: &Value,
+    directory: &std::path::Path,
+) -> Result<tokio::process::Command, String> {
+    let base = claude_endpoint(config["base"].as_str().unwrap_or(""))?;
+    let key = config["key"]
+        .as_str()
+        .filter(|key| !key.trim().is_empty() && key.len() <= 1024 && !key.contains(['\r', '\n']))
+        .ok_or("请填写有效的 Claude 连接密钥")?;
+    let app = std::env::current_exe().map_err(|_| "无法定位 Claude 后台")?;
+    let installed = app
+        .with_file_name("infinite-agent-claude")
+        .join("backend.mjs");
+    let development =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/infinite-agent/claude/backend.mjs");
+    let script = if installed.is_file() {
+        installed
+    } else if cfg!(debug_assertions) && development.is_file() {
+        development
+    } else {
+        return Err("Claude Agent 后台未安装，请安装 infinite-agent-claude 运行目录".into());
+    };
+    if !script.parent().is_some_and(|p| {
+        p.join("node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs")
+            .is_file()
+    }) {
+        return Err("Claude Agent SDK 未安装，请安装 Claude 后台依赖".into());
+    }
+    let mut command = tokio::process::Command::new("node");
+    command.arg(script).current_dir(directory).env_clear();
+    // Retain OS/runtime and certificate configuration without inheriting any
+    // unrelated API keys, Claude hooks or Node preload settings.
+    for name in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NO_PROXY",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("ANTHROPIC_BASE_URL", base.as_str().trim_end_matches('/'))
+        .env("ANTHROPIC_AUTH_TOKEN", key)
+        .env("HOME", directory)
+        .env("USERPROFILE", directory)
+        .env("APPDATA", directory)
+        .env("CLAUDE_CONFIG_DIR", directory)
+        .env(
+            "CLAUDE_AGENT_SDK_CLIENT_APP",
+            concat!("infinite-editor/", env!("CARGO_PKG_VERSION")),
+        )
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("DISABLE_TELEMETRY", "1")
+        .env("DISABLE_ERROR_REPORTING", "1")
+        .env("DISABLE_AUTOUPDATER", "1");
+    Ok(command)
+}
+
 pub(crate) async fn run(
     message: &Value,
     input: tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -55,8 +144,22 @@ async fn exchange(
         .iter()
         .map(|arg| arg.as_str().ok_or("后台程序参数必须为字符串"))
         .collect::<Result<_, _>>()?;
-    let mut child = tokio::process::Command::new(executable(command)?)
-        .args(args)
+    let directory = if command == "app:infinite-agent-claude" && message["claude"].is_object() {
+        if !args.is_empty() {
+            return Err("Claude 后台参数无效".into());
+        }
+        Some(tempfile::tempdir().map_err(|_| "无法创建 Claude 临时工作目录")?)
+    } else {
+        None
+    };
+    let mut launch = if let Some(directory) = &directory {
+        claude_command(&message["claude"], directory.path())?
+    } else {
+        let mut launch = tokio::process::Command::new(executable(command)?);
+        launch.args(args);
+        launch
+    };
+    let mut child = launch
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -98,6 +201,28 @@ async fn exchange(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_endpoint_preserves_the_configured_service_and_rejects_credentials() {
+        assert_eq!(
+            claude_endpoint("https://example.com/v1").unwrap().as_str(),
+            "https://example.com/"
+        );
+        assert_eq!(
+            claude_endpoint("https://example.com/gateway/v1/")
+                .unwrap()
+                .as_str(),
+            "https://example.com/gateway"
+        );
+        for invalid in [
+            "http://example.com/v1",
+            "https://user:secret@example.com/v1",
+            "https://example.com/v1?key=secret",
+            "https://example.com/v1#fragment",
+        ] {
+            assert!(claude_endpoint(invalid).is_err());
+        }
+    }
 
     #[test]
     fn native_backend_exchanges_json_lines_and_reports_start_failure() {

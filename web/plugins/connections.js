@@ -1,6 +1,7 @@
 import { fields, validateBase, fail } from './manifest.js';
 import { requestJSON, requestEvents } from './transport.js';
 import { decodeEventStream, redactEvents } from './stream.js';
+import { runClaudeProcess } from './claude_agent.js';
 export class ConnectionBroker {
   #keys = new Map();
   #configs = new Map();
@@ -80,6 +81,17 @@ export class ConnectionBroker {
     // An upstream service may reflect an Authorization value into its response.
     // The credential itself must still not cross the guest boundary.
     return key ? JSON.parse(JSON.stringify(response).split(key).join('[redacted]')) : response;
+  }
+  async claude(manifest, connectionId, body, callbacks) {
+    const connection = this.declarations(manifest).find(c => c.id === connectionId);
+    if (manifest.id !== 'infinite.ai' || !connection?.routes.some(r => r.path === '/chat/completions' && r.method === 'POST')) fail('插件无权使用 Claude Agent 连接');
+    const config = this.getConfig(manifest);
+    const model = config.settings.model;
+    if (typeof model !== 'string' || body.model !== model.trim() || !/^(?:[\w.-]+\/)?claude-[\w.-]+$/i.test(body.model)) fail('请选择 Claude 模型');
+    const key = this.#keys.get(`${manifest.id}:${connectionId}`) || '';
+    if (!key) fail('请填写有效的连接密钥');
+    if (JSON.stringify(body).length > 600000) fail('请求过大，请缩小处理范围');
+    return runClaudeProcess(this.native?.(), { base: validateBase(config.bases[connectionId]), key }, body, callbacks);
   }
   async *stream(manifest, args, signal) {
     fields(args, ['connection', 'path', 'body', 'session']);

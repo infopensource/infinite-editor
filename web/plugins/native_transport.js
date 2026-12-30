@@ -13,7 +13,7 @@ const request = (kind, data, signal, milliseconds = 65000) => new Promise((resol
 const native = (data, signal) => request('request', data, signal);
 native.files = (data, signal) => request('files', data, signal, 300000);
 native.package = (data, signal) => request('package', data, signal, 300000);
-native.spawn = (command, args, onMessage, onExit) => {
+const spawnBackend = (data, onMessage, onExit) => {
     const id = ++sequence; let closed = false, readyResolve, readyReject;
     const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     pending.set(id, response => {
@@ -21,12 +21,14 @@ native.spawn = (command, args, onMessage, onExit) => {
         else if (response.event && Object.hasOwn(response.event, 'message')) onMessage(response.event.message);
         else { closed = true; pending.delete(id); const error = new Error(response.error || '插件后台程序已退出'); readyReject(error); onExit(error); }
     });
-    dioxus.send({ kind: 'process', id, command, args });
+    dioxus.send({ kind: 'process', id, ...data });
     return { ready,
         postMessage(value) { if (closed) throw new Error('插件后台程序已关闭'); dioxus.send({ kind: 'process-input', id: ++sequence, process: id, value }); },
         dispose() { if (closed) return; closed = true; pending.delete(id); dioxus.send({ kind: 'cancel', id }); const error = new Error('插件后台程序已停止'); readyReject(error); onExit(error); },
     };
 };
+native.spawn = (command, args, onMessage, onExit) => spawnBackend({ command, args }, onMessage, onExit);
+native.spawnClaude = (config, onMessage, onExit) => spawnBackend({ command: 'app:infinite-agent-claude', args: [], claude: config }, onMessage, onExit);
 native.credentials = Object.freeze({
     get: (plugin, connection) => request('credential', { action: 'get', plugin, connection }, null, 30000),
     set: (plugin, connection, key) => request('credential', { action: 'set', plugin, connection, key }, null, 30000),
