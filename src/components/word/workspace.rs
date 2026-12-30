@@ -457,6 +457,7 @@ pub fn WordWorkspace() -> Element {
                                 .is_some_and(|l| super::files::tabs::same_file(l.path(), path))
                             {
                                 if tabs.peek().members.selected.is_none() {
+                                    super::files::recent::update(|list| list.record(path));
                                     active_tab.set(RibbonTab::Home);
                                     return Ok(());
                                 }
@@ -525,6 +526,12 @@ pub fn WordWorkspace() -> Element {
                     tabs.write().open(live, draft, reuse);
                     reset_surface();
                     warning_alert.set(warning);
+                }
+                #[cfg(feature = "desktop")]
+                if let TabAction::File(crate::import::StartupDocument::Open(_)) = &action {
+                    if let Some(location) = current_location.peek().as_ref() {
+                        super::files::recent::update(|list| list.record(location.path()));
+                    }
                 }
                 match &action {
                     TabAction::Member(key) | TabAction::HideBody(key) => {
@@ -623,6 +630,25 @@ pub fn WordWorkspace() -> Element {
             Err(error) => status_hint.set(error),
         }
     };
+    #[cfg(feature = "desktop")]
+    {
+        let history = use_signal(crate::settings::recent::History::load);
+        let error = use_signal(|| None);
+        let busy = use_memo(busy);
+        let open = use_callback(move |path| {
+            if busy() {
+                return;
+            }
+            open_dialog_visible.set(false);
+            navigate.call(TabAction::File(crate::import::StartupDocument::Open(path)));
+        });
+        use_context_provider(move || super::files::recent::RecentFiles {
+            history,
+            open,
+            busy,
+            error,
+        });
+    }
     let view = EditorView::current(editor_mode(), markdown_preview_open());
 
     let on_view = move |next: EditorView| {

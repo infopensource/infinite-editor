@@ -18,7 +18,7 @@ pub(crate) fn OpenDocumentDialog(
             on_open_change: move |open: bool| { if !open { on_close.call(()); } },
             class: "editor-progress-backdrop",
             DialogContent {
-                class: "dialog-card",
+                class: "dialog-card open-document-dialog",
                 header { class: "dialog-header",
                     DialogTitle { class: "open-document-title", "打开文档" }
                     p { role: "status", if open_pending { "正在读取文档，请稍候…" } else { "Markdown 打开为独立文档，.ipkg 打开包内正文和资源。每份文档使用一个标签页。" } }
@@ -40,6 +40,7 @@ pub(crate) fn OpenDocumentDialog(
                             if browse_pending { "浏览中" } else { "浏览" }
                         }
                     }
+                    super::super::files::recent::RecentDocuments {}
                 }
                 footer { class: "dialog-footer",
                     button {

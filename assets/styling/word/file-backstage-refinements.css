@@ -419,3 +419,58 @@
         text-align: left;
     }
 }
+
+/* Shared by File > Info and the desktop Open dialog. */
+.recent-documents {
+    min-width: 0;
+    max-width: 920px;
+    margin-top: 24px;
+    color: var(--ie-chrome-text, #20242a);
+}
+.recent-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--ie-panel-border, #dfe3e8);
+}
+.recent-heading h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.recent-documents button {
+    min-width: 0;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ie-muted-text, #526174);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.recent-documents button:disabled { cursor: default; opacity: .6; }
+.recent-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    border-radius: 4px;
+}
+.recent-row:hover, .recent-row:focus-within { background: var(--ie-chrome-hover, #eef2f7); }
+.recent-documents button[aria-pressed="true"],
+.recent-documents button:not(:disabled):hover {
+    color: var(--ie-accent-text, #195e9c);
+    background: var(--ie-accent-background, #e2effd);
+}
+.recent-documents .recent-open { text-align: left; color: inherit; padding: 9px 8px; }
+.recent-open strong, .recent-open span {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.recent-open strong { font-size: 14px; font-weight: 500; }
+.recent-open span, .recent-empty { margin-top: 3px; font-size: 12px; color: var(--ie-muted-text, #526174); }
+.recent-empty { margin-top: 12px; }
+.dialog-card.open-document-dialog { max-height: 92dvh; overflow: auto; }
+.open-document-dialog .dialog-body { grid-template-columns: minmax(0, 1fr); }
+.open-document-dialog .recent-documents { margin-top: 6px; }
+.open-document-dialog .recent-heading h2 { font-size: 13px; }
+.open-document-dialog .recent-list { max-height: min(280px, 35dvh); overflow: auto; }

@@ -109,6 +109,7 @@ pub(crate) fn rename_document(
                         saved_document.write().layout.resources.root = root;
                     }
                 }
+                super::recent::update(|list| list.rename(current.path(), next.path()));
                 location.set(Some(next));
                 status.set(format!("已重命名为 {name}"));
             }
@@ -250,6 +251,7 @@ async fn save_document_as_dialog(
             markdown_path: path,
         }
     };
+    super::recent::update(|list| list.record(location.path()));
     Ok(Some((location, document)))
 }
 

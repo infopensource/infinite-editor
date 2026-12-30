@@ -222,6 +222,7 @@ pub fn FileBackstage(
                                 "另存为…"
                             }
                         }
+                        super::recent::RecentDocuments {}
                     },
                     BackstageSection::SaveAs => rsx! {
                         header { class: "file-page-header",

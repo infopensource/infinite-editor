@@ -1,4 +1,5 @@
 //! Device preferences, independent of document layout and build configuration.
+pub(crate) mod recent;
 use crate::document::NoteKind;
 use crate::theme::{ThemeMode, ThemePreset, ThemeSettings};
 use std::path::{Path, PathBuf};

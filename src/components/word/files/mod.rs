@@ -9,3 +9,4 @@ pub(super) mod package;
 pub(super) mod package_browser;
 pub(super) mod tabs;
 pub(super) mod member_tabs;
+pub(super) mod recent;
