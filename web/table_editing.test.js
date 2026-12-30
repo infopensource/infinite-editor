@@ -6,6 +6,7 @@ import { history, undo, redo } from 'prosemirror-history';
 import { parseMarkdown, serializeMarkdown } from './wysiwyg/markdown.js';
 import { tableCommand, moveTable, tableTab } from './wysiwyg/tables/commands.js';
 import { readTable, TableSelection, rectangle } from './wysiwyg/tables/state.js';
+import { columnLabel } from './wysiwyg/tables/model.js';
 import { setTextAlignment } from './wysiwyg/commands/alignment.js';
 import { selectedVisibleText } from './selection_text.js';
 import { MarkdownProjection } from './wysiwyg/markdown/projection.js';
@@ -320,4 +321,33 @@ test('long grid rows do not widen the other rows or lose literal border characte
   assert.match(source, /"fold":true/);
   assert.ok(source.split('\n').slice(1).every(line => line.length <= 135));
   assert.ok(parseMarkdown(source).eq(doc));
+});
+
+test('folded grid cells with sentinel endings, pipes, and notes round trip cleanly', () => {
+  const padding = '中文测试长文本 '.repeat(8);
+  const endings = [
+    padding + '↪',
+    padding + '↵',
+    padding + '↪↪',
+    padding + '↪↵',
+    padding + ' ',
+    padding + '\t',
+    padding + '␛p',
+  ];
+  const rows = endings.map((value, index) =>
+    `<tr><td><p>${value}</p></td><td><p>Cell ${index} [^gn]</p></td></tr>`
+  ).join('');
+  const html = `<table><tr><td colspan="2"><p>a | b +---+ ␛j ␛e</p><section data-footnote-definition="gn"><p>Note inside grid cell</p></section></td></tr>${rows}</table>`;
+  const doc = parseMarkdown(html);
+  const source = serializeMarkdown(doc);
+  assert.match(source, /"fold":true/);
+  const reparsed = parseMarkdown(source);
+  assert.deepEqual(reparsed.toJSON(), doc.toJSON());
+});
+
+test('columnLabel generates spreadsheet-style labels beyond 26 columns', () => {
+  assert.deepEqual(
+    [0, 25, 26, 27, 51, 52, 701, 702, -1].map(columnLabel),
+    ['A', 'Z', 'AA', 'AB', 'AZ', 'BA', 'ZZ', 'AAA', '']
+  );
 });

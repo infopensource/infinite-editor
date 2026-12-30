@@ -1,7 +1,7 @@
 import { noteLabel, noteReferencePattern } from "../../notes.js";
 import { parseFragment } from 'parse5';
 import { tablePageBreakAttribute } from '../../table_layout.js';
-import { columnWidthsMm, sizeMm, sizePt, tableColumnStyles, validWidths, tableDOMAttrs } from './format.js';
+import { columnWidthsMm, sizeMm, sizePt, validWidths } from './format.js';
 import { readGridTable } from './grid.js';
 import { collectGridNoteIds } from '../markdown/backend.js';
 
@@ -374,28 +374,6 @@ export function readPipeCompatibleHtmlTable(source, schema, getNoteDefinitions) 
   return node;
 }
 
-const escapeHtml = value => String(value).replace(/[&<>"\n\r]/g, char => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\n': '&#10;', '\r': '&#13;',
-})[char]);
-const openTag = (tag, attrs = {}) => `<${tag}${Object.entries(attrs).map(([key, value]) =>
-  value === null || value === undefined ? '' : ` ${key}="${escapeHtml(value)}"`).join('')}>`;
-
-function serializeSpec(spec, content) {
-  if (spec === 0) return content;
-  if (typeof spec === 'string') return escapeHtml(spec);
-  const [tag, ...parts] = spec;
-  const attrs = parts[0] && typeof parts[0] === 'object' && !Array.isArray(parts[0]) ? parts.shift() : {};
-  return openTag(tag, attrs) + (voidTags.has(tag) ? '' : parts.map(child => serializeSpec(child, content)).join('') + `</${tag}>`);
-}
-
-function serializeNode(node) {
-  let content = '';
-  node.forEach(child => { content += serializeNode(child); });
-  if (node.type.name === 'table') return serializeHtmlTable(node).replaceAll('\n', '');
-  const body = node.isText ? escapeHtml(node.text) : serializeSpec(node.type.spec.toDOM(node), content);
-  return node.marks.reduceRight((html, mark) => serializeSpec(mark.type.spec.toDOM(mark), html), body);
-}
-
 const compatibleTables = new WeakMap();
 const compatibleHeaderRows = new WeakMap();
 const compatibleBodyRows = new WeakMap();
@@ -432,36 +410,6 @@ export function canUsePipeTable(table) {
   }
   compatibleTables.set(table, compatible);
   return compatible;
-}
-
-export function serializeHtmlTable(node) {
-  const lines = [openTag('table', { ...tableDOMAttrs(node), 'data-table-note-syntax': 'explicit' })];
-  const columns = tableColumnStyles(node);
-  if (columns.length) lines.push('<colgroup>' + columns.map(width => openTag('col', { style: `width:${width}` })).join('') + '</colgroup>');
-  let headerRows = 0;
-  if (node.attrs.header) {
-    for (let index = 0; index < node.childCount; index++) {
-      const row = node.child(index);
-      if (row.attrs.pageBreakBefore || !Array.from({ length: row.childCount }, (_, c) => row.child(c)).every(cell => cell.type.name === 'table_header')) break;
-      headerRows++;
-    }
-    for (let r = 0; r < headerRows; r++) node.child(r).forEach(cell => {
-      if (r + cell.attrs.rowspan > headerRows) headerRows = 0;
-    });
-  }
-  node.forEach((row, _offset, r) => {
-    if (r === 0 && headerRows) lines.push('<thead>');
-    if (r === headerRows) {
-      if (r) lines.push('</thead>');
-      lines.push('<tbody>');
-    }
-    let cells = '';
-    row.forEach(cell => { if (!cell.attrs.covered) cells += serializeNode(cell); });
-    const [, attributes] = row.type.spec.toDOM(row);
-    lines.push(`${openTag('tr', attributes)}${cells}</tr>`);
-  });
-  lines.push(headerRows === node.childCount ? '</thead>' : '</tbody>', '</table>');
-  return lines.join('\n');
 }
 
 export function tableTextRanges(source, definitions) {

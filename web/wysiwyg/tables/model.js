@@ -1,15 +1,17 @@
 // Logical table operations. Rich inline content is retained on each cell by the adapter.
 let nextId = 1;
 const id = () => `cell-${Date.now().toString(36)}-${nextId++}`;
-export const clone = value => structuredClone(value);
 export const cell = (r, c, text = '', extra = {}) => ({ id: id(), r, c, rs: 1, cs: 1, text, align: null, valign: 'top', fill: '', bold: false, ...extra });
 
-export function createTable(rows = 3, cols = 3, header = false) {
-  return {
-    id: `table-${id()}`, rows, cols, header, banded: false, borders: 'all',
-    widths: Array(cols).fill(100 / cols),
-    cells: Array.from({ length: rows * cols }, (_, i) => cell(Math.floor(i / cols), i % cols)),
-  };
+export function columnLabel(index) {
+  let n = Math.floor(index);
+  if (!Number.isFinite(n) || n < 0) return '';
+  let label = '';
+  do {
+    label = String.fromCharCode(65 + (n % 26)) + label;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return label;
 }
 
 export function grid(table) {

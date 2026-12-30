@@ -1,4 +1,5 @@
 import { canEditTable, selectedTableAxes, tablePageBreakRow } from './commands.js';
+import { columnLabel } from './model.js';
 
 const remove = [
   ['delete-rows', '删除所选行'],
@@ -52,7 +53,7 @@ export function openTableLayoutDialog(document, context, { apply, onClose }) {
   const dimensions = [
     { key: 'rowHeightMm', label: '行高', scope: '第 ' + rowIds.map(row => row + 1).join('、') + ' 行', unit: 'mm', max: 1000,
       values: rowIds.map(row => model.rowHeightsMm[row]), reset: '自动' },
-    { key: 'columnWidthMm', label: '列宽', scope: colIds.map(column => String.fromCharCode(65 + column)).join('、') + ' 列', unit: 'mm', max: 1000,
+    { key: 'columnWidthMm', label: '列宽', scope: colIds.map(column => columnLabel(column)).join('、') + ' 列', unit: 'mm', max: 1000,
       values: colIds.map(column => model.widthsMm[column] ?? null), reset: '自适应' },
     { key: 'borderWidthPt', label: '边框线宽', scope: '整张表格', unit: 'pt', max: 20,
       values: [model.borderWidthPt], reset: '默认' },

@@ -3,7 +3,7 @@ import { DOMSerializer, Fragment, Slice } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import { readTable, selectedTable, tableAt, TableSelection, rectangle, setCellSelection, normalizeTable, cellCaret, limitCellTextSelection } from './state.js';
 import { applyTableDimensions, canEditTable, parseTableRibbonCommand, tableRibbonContext, tableCommand, tableTab, moveTable, tablePageBreakRow } from './commands.js';
-import { resizeColumns } from './model.js';
+import { columnLabel, resizeColumns } from './model.js';
 import { readHtmlTable } from './html.js';
 import { openTableLayoutDialog, populateTableMenu } from './menu.js';
 
@@ -196,7 +196,7 @@ class TableTools {
     let x = bounds.left;
     model.widths.forEach((width, c) => {
       const pixels = bounds.width * width / 100;
-      add(`选择第 ${c + 1} 列`, String.fromCharCode(65 + c), x, bounds.top - 23, pixels, 20, { tableCol: String(c) }, 'infinite-table-col');
+      add(`选择第 ${c + 1} 列`, columnLabel(c), x, bounds.top - 23, pixels, 20, { tableCol: String(c) }, 'infinite-table-col');
       add(`在第 ${c + 1} 列前插入一列`, '+', x - 8, bounds.top - 42, 17, 17, { tableAddCol: String(c) }, 'infinite-table-plus');
       if (c < model.cols - 1) add(`调整第 ${c + 1} 列宽度`, '', x + pixels - 4, Math.max(bounds.top, surface.top), 8, Math.min(bounds.bottom, surface.bottom) - Math.max(bounds.top, surface.top), { resize: String(c) }, 'infinite-table-resize');
       x += pixels;
