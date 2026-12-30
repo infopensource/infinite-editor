@@ -225,6 +225,30 @@ try {
       console.log('Native focus checks', { clicks, paginationJobs: after.metrics.started });
     }
     if (scenario === 'list-editing' && report.ok) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      for (const [key, windowsVirtualKeyCode, expected] of [['Backspace', 8, '一新字四五六'], ['Delete', 46, '一二三新字六']]) {
+        await send('Runtime.evaluate', { expression: 'window.prepareNativeDeletion()' }, sessionId);
+        const press = (type, autoRepeat = false) => send('Input.dispatchKeyEvent',
+          { type, key, code: key, windowsVirtualKeyCode, autoRepeat }, sessionId);
+        await press('keyDown');
+        // A key repeat queued during a long layout must not be replayed.
+        await send('Input.dispatchKeyEvent', {
+          type: 'keyDown', key, code: key, windowsVirtualKeyCode, autoRepeat: true, timestamp: Date.now() / 1000 - 0.2,
+        }, sessionId);
+        await press('keyDown', true);
+        await press('keyUp');
+        await press('keyDown', true);
+        await send('Input.insertText', { text: '新字' }, sessionId);
+        await press('keyDown', true);
+        await press('keyUp');
+        const actual = await send('Runtime.evaluate', {
+          expression: '({ text: window.listEditingBrowserEditor.state.doc.textContent, leaked: window.leakedEdits })',
+          returnByValue: true,
+        }, sessionId);
+        if (actual.result.value.text !== expected || actual.result.value.leaked.length) {
+          throw new Error(`Native ${key} repeat regression: ${JSON.stringify(actual.result.value)}`);
+        }
+      }
       await send('Runtime.evaluate', { expression: 'window.prepareNativeListEditing()' }, sessionId);
       for (const [key, modifiers, expected] of [
         ['Tab', 0, '* 父\n  * 子'],

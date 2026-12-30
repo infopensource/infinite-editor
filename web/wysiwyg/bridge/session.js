@@ -10,7 +10,7 @@ import { MinimalWysiwygEditor, wysiwygSchema } from "../editor.js";
 import { remarkReferenceBackend } from "../markdown/backend.js";
 import { assertInfiniteAst } from "../markdown/infinite_ast.js";
 import { resolveResource } from "../../resource_path.js";
-import { TextSelection } from "prosemirror-state";
+import { Selection, TextSelection } from "prosemirror-state";
 import { selectedVisibleText } from "../../selection_text.js";
 import { readScrollProgress, restoreScrollProgress, isScrollBoundary, anchorScrollTop } from "../../scroll_progress.js";
 
@@ -137,6 +137,7 @@ export class WysiwygBridgeSession {
         this.editor.view.dispatch(this.editor.state.tr.setSelection(selection));
       }
     }
+    this.restoreStoredSelection(snapshot);
     this.cancelScrollRestore = restoreScrollProgress(
       this.scrollContainer(), snapshot?.scrollProgress,
       () => {
@@ -271,10 +272,15 @@ export class WysiwygBridgeSession {
       container.scrollTop = scrollTop;
       const bounds = container.getBoundingClientRect();
       if (!bounds.height) return;
+      const ruler = container.querySelector(":scope > .page-ruler-sticky");
+      const visibleTop = Math.max(bounds.top, ruler ? ruler.getBoundingClientRect().bottom : bounds.top);
+      const visibleBottom = bounds.bottom;
+      if (visibleBottom <= visibleTop) return;
       const caret = this.editor.view.coordsAtPos(selection.head);
-      if (caret.bottom < bounds.top || caret.top > bounds.bottom) {
-        const scale = container.offsetHeight ? bounds.height / container.offsetHeight : 1;
-        container.scrollTop += (caret.top + caret.bottom - bounds.top - bounds.bottom) / (2 * scale);
+      if (caret.bottom < visibleTop || caret.top > visibleBottom) {
+        const unscaledHeight = parseFloat(getComputedStyle(container).height) || container.offsetHeight;
+        const scale = unscaledHeight ? bounds.height / unscaledHeight : 1;
+        container.scrollTop += (caret.top + caret.bottom - visibleTop - visibleBottom) / (2 * scale);
       }
     };
     requestAnimationFrame(reveal);
@@ -382,7 +388,8 @@ export class WysiwygBridgeSession {
       return { ok: true, applied: false, deferred: true };
     }
 
-    const alreadyDisplayed = this.documentRevision === update.documentRevision
+    const sameDocument = this.documentRevision === update.documentRevision;
+    const alreadyDisplayed = sameDocument
       && (this.editor.getMarkdown() === update.markdown
         // A restored rich snapshot can preserve the original source spelling
         // (e.g. '-' instead of '*'). Its document is already on screen; do not
@@ -407,22 +414,32 @@ export class WysiwygBridgeSession {
       return { ok: true, applied: true, preservedHistory: true };
     }
     const scrollTop = this.scrollContainer().scrollTop;
-    const applied = this.editor.setMarkdown(update.markdown);
-    if (applied && update.selection) {
-      const mapper = this.editor.refreshPositionMapper(update.markdown, update.ast);
-      const anchor = mapper.sourceToProseMirror(update.selection.anchor);
-      const head = mapper.sourceToProseMirror(update.selection.head);
-      const selection = TextSelection.between(
-        this.editor.state.doc.resolve(anchor),
-        this.editor.state.doc.resolve(head),
-      );
-      this.editor.view.dispatch(
-        this.editor.state.tr
-          .setSelection(selection)
-          .setMeta("addToHistory", false),
-      );
+    const richSelection = update.richSnapshot?.doc ? null : update.richSnapshot?.selection ?? null;
+    let applied;
+    if (sameDocument) {
+      applied = this.editor.updateMarkdown(update.markdown, {
+        selection: update.selection ?? null,
+        richSelection,
+      });
+    } else {
+      applied = this.editor.setMarkdown(update.markdown);
+      if (applied && update.selection) {
+        const mapper = this.editor.refreshPositionMapper(update.markdown, update.ast);
+        const anchor = mapper.sourceToProseMirror(update.selection.anchor);
+        const head = mapper.sourceToProseMirror(update.selection.head);
+        const selection = TextSelection.between(
+          this.editor.state.doc.resolve(anchor),
+          this.editor.state.doc.resolve(head),
+        );
+        this.editor.view.dispatch(
+          this.editor.state.tr
+            .setSelection(selection)
+            .setMeta("addToHistory", false),
+        );
+      }
+      if (applied) this.restoreStoredSelection(update);
     }
-    if (applied && update.selection) this.revealHistorySelection(scrollTop);
+    if (applied && (update.selection || richSelection)) this.revealHistorySelection(scrollTop);
     return { ok: applied, applied };
   }
 
@@ -469,6 +486,19 @@ export class WysiwygBridgeSession {
     return { ok: true, changed, revision: this.editRevision };
   }
 
+  restoreStoredSelection(snapshot) {
+    // Persistent records use Markdown as the canonical document and keep the
+    // exact ProseMirror selection for blank list items and table selections.
+    const rich = snapshot?.richSnapshot;
+    if (!rich?.selection || rich.doc) return;
+    try {
+      const state = this.editor.state;
+      const selection = Selection.fromJSON(state.doc, rich.selection);
+      if (!selection.eq(state.selection)) this.editor.view.dispatch(
+        state.tr.setSelection(selection).setMeta("addToHistory", false));
+    } catch { /* A schema change leaves the mapped source selection in place. */ }
+  }
+
   historyCommand(name) {
     if (this.editor.compositionActive || this.editor.view.composing) {
       return { ok: true, changed: false, deferred: true };
@@ -480,7 +510,7 @@ export class WysiwygBridgeSession {
     if (changed && snapshot?.markdown === previousMarkdown) {
       // Metadata-only history must preserve the live selection and pagination.
       this.editRevision = snapshot.editRevision;
-    } else if (changed && snapshot?.richSnapshot) {
+    } else if (changed && snapshot?.richSnapshot?.doc) {
       const scrollTop = this.scrollContainer().scrollTop;
       this.editor.restoreSnapshot(snapshot.richSnapshot);
       this.revealHistorySelection(scrollTop);

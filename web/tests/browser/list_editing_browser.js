@@ -96,6 +96,15 @@ try {
   cases.push("blank body Backspace exits before deleting the blank");
 
   // The runner also exercises actual browser key input using CDP.
+  window.prepareNativeDeletion = () => {
+    editor.setMarkdown("一二三四五六");
+    select(position("一二三四五六", 3));
+    if (window.leakedEdits) return;
+    window.leakedEdits = [];
+    for (const type of ["keydown", "input"]) {
+      editor.host.addEventListener(type, event => window.leakedEdits.push(event.type));
+    }
+  };
   window.prepareNativeListEditing = () => {
     editor.setMarkdown("正文\n\n- 父\n- 子");
     select(position("子"));

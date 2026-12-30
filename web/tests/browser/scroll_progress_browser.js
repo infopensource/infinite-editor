@@ -121,7 +121,133 @@ async function settled() {
     session.destroy();
     api.initialize('新文档', 2, 'bridge');
     check(api.getSnapshot().scrollProgress === null, 'New document inherited scroll progress');
-    document.getElementById('result').textContent = JSON.stringify({ ok: true, results });
+
+    // Multi-page footnote Ctrl+Z must preserve page gaps and floating notes frame-by-frame.
+    const noteParagraphs = [];
+    for (let i = 1; i <= 40; i++) {
+      noteParagraphs.push(`Paragraph ${i}: ` + 'Even though plural marriage has strong moral grounds for punishment in theory, positive law takes a different path. '.repeat(3) + `[^f${i}] Tail text for paragraph ${i}.`);
+    }
+    for (let i = 1; i <= 40; i++) {
+      noteParagraphs.push(`[^f${i}]: Footnote citation number ${i} with legal reference details.`);
+    }
+    const noteMarkdown = noteParagraphs.join('\n\n');
+    document.body.innerHTML = `<main class="editor-surface" style="position:fixed;inset:0;overflow:auto;--editor-zoom:1">${richMarkup}</main>
+      <textarea id="bridge" hidden></textarea><pre id="result" hidden></pre>`;
+    session = new WysiwygBridgeSession({
+      host: document.getElementById('host'), bridge: document.getElementById('bridge'),
+      ast: remarkReferenceBackend.parse(noteMarkdown), markdown: noteMarkdown,
+      documentRevision: 3, documentSession: api, changeDebounceMs: 1000,
+    });
+    const noteContainer = document.querySelector('.editor-surface');
+    const notePage = document.querySelector('.infinite-pm-page');
+    await settled();
+
+    async function assertNoUndoJump(label, setupFn, { maxGapDrop = 0, maxCaretDrift = 5, maxScrollDrift = 5 } = {}) {
+      await setupFn();
+      await settled();
+      const { view: noteView } = session.editor;
+      const beforeScroll = noteContainer.scrollTop;
+      const beforeGaps = noteView.dom.querySelectorAll('.infinite-pm-page-gap').length;
+      const beforeCaret = noteView.coordsAtPos(noteView.state.selection.head).top;
+      check(beforeGaps >= 2, `${label}: expected multi-page footnote gaps, got ${beforeGaps}`);
+      let tracing = true;
+      let minGaps = beforeGaps;
+      let maxCaretDiff = 0;
+      let maxScrollDiff = 0;
+      const sample = () => {
+        const gaps = noteView.dom.querySelectorAll('.infinite-pm-page-gap').length;
+        const head = Math.min(noteView.state.selection.head, noteView.state.doc.content.size);
+        const caretTop = noteView.coordsAtPos(head).top;
+        minGaps = Math.min(minGaps, gaps);
+        maxCaretDiff = Math.max(maxCaretDiff, Math.abs(caretTop - beforeCaret));
+        maxScrollDiff = Math.max(maxScrollDiff, Math.abs(noteContainer.scrollTop - beforeScroll));
+      };
+      const tick = () => {
+        if (!tracing) return;
+        sample();
+        requestAnimationFrame(tick);
+      };
+      session.command('undo');
+      sample();
+      requestAnimationFrame(tick);
+      await settled();
+      tracing = false;
+      sample();
+      check(beforeGaps - minGaps <= maxGapDrop, `${label}: page gaps dropped from ${beforeGaps} to ${minGaps}`);
+      check(maxCaretDiff <= maxCaretDrift, `${label}: caret jumped by ${maxCaretDiff}px`);
+      check(maxScrollDiff <= maxScrollDrift, `${label}: scrollTop jumped by ${maxScrollDiff}px`);
+      return { label, beforeGaps, minGaps, maxCaretDiff, maxScrollDiff, state: notePage.dataset.paginationState };
+    }
+
+    const undoChecks = [];
+    undoChecks.push(await assertNoUndoJump('split-paragraph-after-gap', async () => {
+      const { view: noteView } = session.editor;
+      const gaps = [...noteView.dom.querySelectorAll('p .infinite-pm-page-gap')];
+      const gap = gaps[Math.min(4, gaps.length - 1)];
+      check(gap, 'Missing paragraph with inline page gap');
+      const p = gap.closest('p');
+      const pos = noteView.posAtDOM(p.lastChild, Math.max(0, (p.lastChild.textContent?.length ?? 1) - 5));
+      noteView.dispatch(noteView.state.tr.setSelection(TextSelection.create(noteView.state.doc, pos)));
+      noteView.focus();
+      noteContainer.scrollTop += noteView.coordsAtPos(pos).top - 250;
+      await frame();
+      noteView.dispatch(noteView.state.tr.insertText('AFTERGAP '));
+      session.flushChange();
+    }));
+
+    undoChecks.push(await assertNoUndoJump('floating-footnote-edit', async () => {
+      const { view: noteView } = session.editor;
+      const note = noteView.dom.querySelector('[data-footnote-definition="f10"] p');
+      check(note, 'Missing floating footnote f10');
+      const pos = noteView.posAtDOM(note.firstChild, 5);
+      noteView.dispatch(noteView.state.tr.setSelection(TextSelection.create(noteView.state.doc, pos)));
+      noteView.focus();
+      noteContainer.scrollTop += noteView.coordsAtPos(pos).top - 250;
+      await frame();
+      noteView.dispatch(noteView.state.tr.insertText('NOTEEDIT '));
+      session.flushChange();
+    }));
+
+    undoChecks.push(await assertNoUndoJump('footnote-ref-renumber', async () => {
+      const { view: noteView } = session.editor;
+      let refPos = null;
+      let count = 0;
+      noteView.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'footnote_reference' && ++count === 12) refPos = pos;
+      });
+      check(refPos !== null, 'Missing 12th footnote reference');
+      noteView.dispatch(noteView.state.tr.setSelection(TextSelection.create(noteView.state.doc, refPos)));
+      noteView.focus();
+      noteContainer.scrollTop += noteView.coordsAtPos(refPos).top - 250;
+      await frame();
+      noteView.dispatch(noteView.state.tr.delete(refPos, refPos + 1));
+      session.flushChange();
+    }, { maxGapDrop: 1 }));
+
+    undoChecks.push(await assertNoUndoJump('without-richSnapshot-doc', async () => {
+      const p19Offset = noteMarkdown.indexOf('Paragraph 19:');
+      check(p19Offset >= 0, 'Missing Paragraph 19 in fixture');
+      api.initialize(noteMarkdown, 4, 'bridge', 0);
+      api.setDocumentSelection(p19Offset, p19Offset, null);
+      session.setDocument({
+        ast: remarkReferenceBackend.parse(noteMarkdown),
+        markdown: noteMarkdown,
+        documentRevision: 4,
+        editRevision: 0,
+      });
+      await settled();
+      const editedMarkdown = noteMarkdown.replace('Paragraph 19:', 'Paragraph 19 EDITED:');
+      api.replaceAll(editedMarkdown, 'source', 'input.type', true, { anchor: p19Offset, head: p19Offset }, null);
+      const nextSnap = api.getSnapshot();
+      session.setDocument({ ...nextSnap, ast: remarkReferenceBackend.parse(nextSnap.markdown) });
+      await settled();
+      const { view: noteView } = session.editor;
+      noteContainer.scrollTop += noteView.coordsAtPos(noteView.state.selection.head).top - 250;
+      await frame();
+    }));
+
+    session.destroy();
+    document.getElementById('result').textContent = JSON.stringify({ ok: true, results, undoChecks });
   } catch (error) {
     document.getElementById('result').textContent = JSON.stringify({ ok: false, error: error.stack });
   }

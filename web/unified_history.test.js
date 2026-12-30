@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import { joinBackward } from "prosemirror-commands";
 import { TextSelection } from "prosemirror-state";
 import { listCommands } from "./wysiwyg/commands/lists.js";
+import { paginationKey, setPaginationBoundaries } from "./wysiwyg/plugins/pagination.js";
 
 const dom = new JSDOM(
   '<!doctype html><main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>',
@@ -477,6 +478,48 @@ test("undo preserves the viewport through pagination and centers only an offscre
     assert.equal(container.scrollTop, 320);
   } finally {
     delete container.getBoundingClientRect;
+    session.destroy();
+  }
+});
+
+test("same-document setDocument without richSnapshot.doc preserves pagination and restores stored selection", async () => {
+  document.body.innerHTML = '<main class="editor-surface"><div id="wysiwyg"></div></main><textarea id="bridge"></textarea>';
+  const initial = "第一段文字。\n\n第二段文字。";
+  const session = new WysiwygBridgeSession({
+    host: document.getElementById("wysiwyg"), bridge: document.getElementById("bridge"),
+    markdown: initial, ast: remarkReferenceBackend.parse(initial),
+    documentRevision: 10000, documentSession, changeDebounceMs: 1000,
+  });
+  const container = document.querySelector(".editor-surface");
+  const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    const secondStart = session.editor.state.doc.firstChild.nodeSize;
+    assert.equal(setPaginationBoundaries(session.editor.view, [{ position: secondStart, height: 180, kind: "automatic" }], []), true);
+    const stateBefore = paginationKey.getState(session.editor.state);
+    assert.equal(stateBefore.positions.length, 1);
+
+    const updated = "第一段文字改。\n\n第二段文字。";
+    const storedSelection = { type: "text", anchor: 4, head: 6 };
+    container.scrollTop = 320;
+    const result = session.setDocument({
+      ast: remarkReferenceBackend.parse(updated),
+      markdown: updated,
+      documentRevision: 10000,
+      editRevision: 1,
+      selection: { anchor: 0, head: 0 },
+      richSnapshot: { selection: storedSelection },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.applied, true);
+    assert.equal(session.editor.getMarkdown(), updated);
+    assert.deepEqual(session.editor.state.selection.toJSON(), storedSelection);
+    const stateAfter = paginationKey.getState(session.editor.state);
+    assert.equal(stateAfter.positions.length, 1);
+    assert.equal(stateAfter.decorations.find(0, session.editor.state.doc.content.size, spec => spec.kind === "page-gap").length, 1);
+    assert.equal(container.scrollTop, 320);
+    await settle();
+    assert.equal(container.scrollTop, 320);
+  } finally {
     session.destroy();
   }
 });
