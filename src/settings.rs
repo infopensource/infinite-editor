@@ -178,9 +178,7 @@ fn write(path: &Path, table: &toml::Table) -> Result<(), String> {
     let source = toml::to_string_pretty(&table).map_err(|error| error.to_string())?;
     let parent = path.parent().ok_or("配置文件缺少父目录")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let temporary = path.with_extension("toml.tmp");
-    std::fs::write(&temporary, source).map_err(|error| error.to_string())?;
-    std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+    crate::storage::atomic_write(path, source.as_bytes())
 }
 
 #[cfg(test)]

@@ -8,8 +8,11 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const PACKAGE_FORMAT: &str = "infinite-editor-package";
 const PACKAGE_VERSION: u32 = 1;
@@ -241,8 +244,6 @@ pub fn save_package(
         document
     };
     let package = document.package_contents()?;
-    let empty = ResourceBundle::default();
-    package_entries(document, resources.unwrap_or(&empty))?;
     let document_name = package.document.clone();
     let layout_name = package.layout.clone();
     let resources_name = loose_source
@@ -261,8 +262,6 @@ pub fn save_package(
             )
         });
 
-    validate_package_path(&document_name)?;
-    validate_package_path(&layout_name)?;
     validate_package_path(&resources_name)?;
 
     let mut layout = document.layout.clone();
@@ -274,76 +273,57 @@ pub fn save_package(
         layout.resources.root = resources_name.clone();
     }
 
-    let manifest_source = manifest_text(package, &layout)?;
-    let layout_source = layout_text(package, &layout)?;
+    let empty = ResourceBundle::default();
+    let entries = package_entries_with_layout(
+        package,
+        &document.markdown,
+        &layout,
+        resources.unwrap_or(&empty),
+    )?;
     let temporary = temporary_sibling(package_path);
-    let file = File::create(&temporary).map_err(|error| format!("创建临时包失败: {error}"))?;
-    let mut writer = ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o644);
+    let result = (|| {
+        let file = File::create(&temporary).map_err(|error| format!("创建临时包失败: {error}"))?;
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .unix_permissions(0o644);
 
-    write_zip_entry(
-        &mut writer,
-        "manifest.toml",
-        manifest_source.as_bytes(),
-        options,
-    )?;
-    write_zip_entry(
-        &mut writer,
-        &document_name,
-        document.markdown.as_bytes(),
-        options,
-    )?;
-    write_zip_entry(&mut writer, &layout_name, layout_source.as_bytes(), options)?;
-
-    for (name, bytes) in &package.files {
-        validate_package_path(name)?;
-        if name == "manifest.toml"
-            || name == &document_name
-            || name == &layout_name
-            || resources.is_some_and(|r| r.get(name).is_some())
-        {
-            continue;
+        for core in ["manifest.toml", document_name.as_str(), layout_name.as_str()] {
+            write_zip_entry(&mut writer, core, &entries[core], options)?;
         }
-        if name.ends_with('/') {
-            writer
-                .add_directory(name, options)
-                .map_err(|error| error.to_string())?;
-        } else {
-            write_zip_entry(&mut writer, name, bytes, options)?;
+        for (name, bytes) in &entries {
+            if name == "manifest.toml" || name == &document_name || name == &layout_name {
+                continue;
+            }
+            if name.ends_with('/') {
+                writer
+                    .add_directory(name, options)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                write_zip_entry(&mut writer, name, bytes, options)?;
+            }
         }
-    }
-    if let Some(resources) = resources {
-        add_resource_bundle_to_zip(&mut writer, resources, &layout.resources.root, options)?;
-    } else if let Some(assets_path) = loose_assets.filter(|path| path.is_dir()) {
-        add_directory_to_zip(&mut writer, &assets_path, &resources_name, options)?;
-    } else if let Some(source) =
-        package_source.filter(|path| path.exists() && package.files.is_empty())
-    {
-        copy_package_resources(&mut writer, source, &layout.resources.root, options)?;
-    }
+        if resources.is_none() {
+            if let Some(assets_path) = loose_assets.filter(|path| path.is_dir()) {
+                add_directory_to_zip(&mut writer, &assets_path, &resources_name, options)?;
+            } else if let Some(source) =
+                package_source.filter(|path| path.exists() && package.files.is_empty())
+            {
+                copy_package_resources(&mut writer, source, &layout.resources.root, options)?;
+            }
+        }
 
-    let file = writer
-        .finish()
-        .map_err(|error| format!("完成 IPKG 写入失败: {error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("同步 IPKG 到磁盘失败: {error}"))?;
-    replace_file(&temporary, package_path)
-}
-
-fn add_resource_bundle_to_zip<W: Write + Seek>(
-    writer: &mut ZipWriter<W>,
-    resources: &ResourceBundle,
-    resources_root: &str,
-    options: SimpleFileOptions,
-) -> Result<(), String> {
-    let _ = resources_root;
-    for (path, data_url) in resources.entries() {
-        validate_package_path(path)?;
-        write_zip_entry(writer, path, &decode_data_url(data_url)?, options)?;
+        let file = writer
+            .finish()
+            .map_err(|error| format!("完成 IPKG 写入失败: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("同步 IPKG 到磁盘失败: {error}"))?;
+        replace_file(&temporary, package_path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    Ok(())
+    result
 }
 
 fn open_loose(path: &Path) -> Result<LoadedDocument, String> {
@@ -658,14 +638,20 @@ fn warn_if_hash_mismatch(layout: &LayoutDocument, markdown: &str, warnings: &mut
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = temporary_sibling(path);
-    let mut file =
-        File::create(&temporary).map_err(|error| format!("创建临时文件失败: {error}"))?;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| format!("写入临时文件失败: {error}"))?;
-    replace_file(&temporary, path)
+    let result = (|| {
+        let mut file =
+            File::create(&temporary).map_err(|error| format!("创建临时文件失败: {error}"))?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|error| format!("写入临时文件失败: {error}"))?;
+        replace_file(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
@@ -673,7 +659,8 @@ pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("document");
-    path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+    let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()))
 }
 
 #[cfg(not(windows))]
@@ -882,7 +869,10 @@ fn patch_layout_table(
     }
 }
 
-fn layout_text(package: &PackageContents, layout: &LayoutDocument) -> Result<String, String> {
+pub(crate) fn layout_text(
+    package: &PackageContents,
+    layout: &LayoutDocument,
+) -> Result<String, String> {
     let Some(raw) = &package.layout_source else {
         return toml::to_string_pretty(layout).map_err(|e| e.to_string());
     };
@@ -898,14 +888,14 @@ fn layout_text(package: &PackageContents, layout: &LayoutDocument) -> Result<Str
     Ok(text.to_string())
 }
 
-/// The same generated core files are used by the browser and package tools.
-pub(crate) fn package_entries(
-    document: &ProjectDocument,
+fn package_entries_with_layout(
+    package: &PackageContents,
+    markdown: &str,
+    layout: &LayoutDocument,
     resources: &ResourceBundle,
 ) -> Result<std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>, String> {
-    let package = document.package_contents()?;
-    if !document.layout.resources.root.is_empty() {
-        validate_package_path(&document.layout.resources.root)?;
+    if !layout.resources.root.is_empty() {
+        validate_package_path(&layout.resources.root)?;
     }
     let mut entries = package.files.clone();
     let source = &package.document;
@@ -921,23 +911,20 @@ pub(crate) fn package_entries(
     {
         return Err("文档包的入口路径不能重复".into());
     }
-    let mut layout = document.layout.clone();
-    layout.document.source = source.clone();
-    layout.document.source_hash = markdown_hash(&document.markdown);
     for (name, data) in resources.entries() {
         entries.insert(name.clone(), std::sync::Arc::new(decode_data_url(data)?));
     }
     entries.insert(
         "manifest.toml".into(),
-        std::sync::Arc::new(manifest_text(package, &layout)?.into_bytes()),
+        std::sync::Arc::new(manifest_text(package, layout)?.into_bytes()),
     );
     entries.insert(
         source.clone(),
-        std::sync::Arc::new(document.markdown.as_bytes().to_vec()),
+        std::sync::Arc::new(markdown.as_bytes().to_vec()),
     );
     entries.insert(
         layout_name.clone(),
-        std::sync::Arc::new(layout_text(package, &layout)?.into_bytes()),
+        std::sync::Arc::new(layout_text(package, layout)?.into_bytes()),
     );
     let mut total = 0u64;
     if entries.len() > MAX_PACKAGE_FILES {
@@ -951,6 +938,18 @@ pub(crate) fn package_entries(
         }
     }
     Ok(entries)
+}
+
+/// The same generated core files are used by the browser and package tools.
+pub(crate) fn package_entries(
+    document: &ProjectDocument,
+    resources: &ResourceBundle,
+) -> Result<std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>, String> {
+    let package = document.package_contents()?;
+    let mut layout = document.layout.clone();
+    layout.document.source = package.document.clone();
+    layout.document.source_hash = markdown_hash(&document.markdown);
+    package_entries_with_layout(package, &document.markdown, &layout, resources)
 }
 
 pub(crate) fn validate_package_path(path: &str) -> Result<(), String> {
@@ -1434,6 +1433,121 @@ mod tests {
         assert!(std::fs::read_to_string(&idris)
             .unwrap()
             .starts_with("package sample"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn save_rename_collision_and_large_resource_package_integrity() {
+        let directory = test_directory();
+        let pkg_path = directory.join("large.ipkg");
+
+        let mut markdown = String::with_capacity(110 * 1024);
+        markdown.push_str("# 大型文档压力测试\n\n");
+        let section = concat!(
+            "## 章节\n\n",
+            "正文段落包含公式 $E = mc^2$ 与脚注引用 [^n1]。\n\n",
+            "+-------+-------+\n| 左列  | 右列  |\n+-------+-------+\n\n"
+        );
+        while markdown.len() < 100 * 1024 {
+            markdown.push_str(section);
+        }
+        markdown.push_str("[^n1]: 共享脚注内容。\n");
+
+        let mut document = ProjectDocument::new_package(markdown.clone());
+        document.layout.paper.mode = crate::document::PaperMode::A5;
+        document.layout.margins.left_mm = 22.0;
+
+        let mut resources = ResourceBundle::default();
+        let mut expected_bytes = Vec::new();
+        for index in 0..20usize {
+            let key = format!("document.assets/img-{index:02}.png");
+            let bytes: Vec<u8> = (0..(100 * 1024))
+                .map(|offset| ((offset + index * 37) % 251) as u8)
+                .collect();
+            let encoded = encode_data_url("image/png", &bytes);
+            resources.insert(key.clone(), encoded);
+            expected_bytes.push((key, bytes));
+        }
+
+        // Save and reopen large .ipkg with 20 × 100 KiB binary resources.
+        save_package(&pkg_path, &document, Some(&resources), None, None).unwrap();
+        let loaded = open_document(&pkg_path).unwrap();
+        assert_eq!(loaded.document.markdown, markdown);
+        assert_eq!(loaded.document.layout.paper, document.layout.paper);
+        assert_eq!(
+            loaded.document.layout.margins.left_mm,
+            document.layout.margins.left_mm
+        );
+        for (key, bytes) in &expected_bytes {
+            let actual = decode_data_url(loaded.resources.get(key).expect("missing resource"))
+                .expect("valid data url");
+            assert_eq!(&actual, bytes, "resource mismatch for {key}");
+        }
+
+        // Rename .ipkg and verify old path is gone and resources remain byte-identical.
+        let renamed_pkg = rename_document(&loaded.location, "large-renamed.ipkg").unwrap();
+        assert!(!pkg_path.exists());
+        let reopened = open_document(renamed_pkg.path()).unwrap();
+        assert_eq!(reopened.document.markdown, markdown);
+        for (key, bytes) in &expected_bytes {
+            let actual = decode_data_url(reopened.resources.get(key).expect("missing resource"))
+                .expect("valid data url");
+            assert_eq!(&actual, bytes, "resource mismatch after rename for {key}");
+        }
+
+        // Rename onto an existing file must fail without overwriting either file.
+        let conflict_path = directory.join("conflict.ipkg");
+        std::fs::write(&conflict_path, b"do-not-overwrite").unwrap();
+        assert!(rename_document(&renamed_pkg, "conflict.ipkg").is_err());
+        assert_eq!(
+            std::fs::read(&conflict_path).unwrap(),
+            b"do-not-overwrite"
+        );
+        assert!(renamed_pkg.path().exists());
+
+        // Loose Markdown save, reopen, rename, reopen integrity check.
+        let loose_path = directory.join("document.md");
+        save_loose_with_resources(&loose_path, &reopened.document, &reopened.resources).unwrap();
+        let loose_loaded = open_document(&loose_path).unwrap();
+        assert_eq!(loose_loaded.document.markdown, markdown);
+        assert_eq!(loose_loaded.document.layout.paper, document.layout.paper);
+        let loose_renamed = rename_document(&loose_loaded.location, "document-renamed.md").unwrap();
+        assert!(!loose_path.exists());
+        let loose_reopened = open_document(loose_renamed.path()).unwrap();
+        assert_eq!(loose_reopened.document.markdown, markdown);
+        assert_eq!(loose_reopened.document.layout.paper, document.layout.paper);
+        assert_eq!(
+            loose_reopened.document.layout.resources.root,
+            "document.assets"
+        );
+        for (key, bytes) in &expected_bytes {
+            let actual =
+                decode_data_url(loose_reopened.resources.get(key).expect("missing loose resource"))
+                    .expect("valid data url");
+            assert_eq!(&actual, bytes, "loose resource mismatch for {key}");
+        }
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn temporary_sibling_is_unique_and_atomic_write_cleans_up_on_failure() {
+        let directory = test_directory();
+        let target = directory.join("occupied-dir");
+        std::fs::create_dir(&target).unwrap();
+
+        let first = temporary_sibling(&target);
+        let second = temporary_sibling(&target);
+        assert_ne!(first, second);
+
+        assert!(atomic_write(&target, b"should fail").is_err());
+        let lingering: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"))
+            .collect();
+        assert!(lingering.is_empty(), "leftover tmp files: {lingering:?}");
+
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
