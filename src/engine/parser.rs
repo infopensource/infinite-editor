@@ -5,7 +5,9 @@ use super::table_alignment::render_cell_alignment;
 use super::table_format::render_table_format;
 use super::word_count::WordCounter;
 use super::InfiniteAstDocument;
-use super::{document_html, grid_table, html_table};
+#[cfg(test)]
+use super::document_html;
+use super::{grid_table, html_table};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditorMode {
@@ -35,6 +37,7 @@ impl ParserGateway {
         Self
     }
 
+    #[cfg(test)]
     pub fn render_html(&self, source: &str) -> Result<String, ParseError> {
         if let Some(html) =
             document_html::render_grid_markdown(source).map_err(|message| ParseError { message })?
@@ -93,6 +96,86 @@ impl ParserGateway {
         counter.push_str(text);
         counter.finish()
     }
+}
+
+// Find the closing `>` of an HTML tag starting at `rest[0] == '<'`, ignoring `>` inside quotes.
+fn find_tag_end(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    if bytes.first() != Some(&b'<') {
+        return None;
+    }
+    let mut quote: Option<u8> = None;
+    for (index, &byte) in bytes.iter().enumerate().skip(1) {
+        match quote {
+            Some(q) if byte == q => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(index),
+            None => {}
+        }
+    }
+    None
+}
+
+fn tag_name_matches(inner: &str, tag: &str) -> bool {
+    inner.strip_prefix(tag).is_some_and(|after| {
+        after.is_empty() || after.starts_with(|c: char| c.is_ascii_whitespace() || c == '/')
+    })
+}
+
+fn find_enclosing_opening_tag(haystack: &str, tag: &str) -> Option<(usize, usize)> {
+    let mut cursor = haystack.len();
+    let mut depth = 0usize;
+    while let Some(lt) = haystack[..cursor].rfind('<') {
+        if let Some(gt_rel) = find_tag_end(&haystack[lt..]) {
+            let tag_end = lt + gt_rel + 1;
+            let inner = &haystack[lt + 1..lt + gt_rel];
+            if let Some(closing) = inner.strip_prefix('/') {
+                if closing.trim() == tag {
+                    depth += 1;
+                }
+            } else if tag_name_matches(inner, tag) && !inner.trim_end().ends_with('/') {
+                if depth == 0 {
+                    return Some((lt, tag_end));
+                }
+                depth -= 1;
+            }
+        }
+        cursor = lt;
+    }
+    None
+}
+
+fn inject_inline_style(output: &mut String, tag_start: usize, tag_end: usize, style: &str) -> usize {
+    if style.is_empty() {
+        return 0;
+    }
+    let opening = &output[tag_start..tag_end];
+    let mut attr_search = 0;
+    while let Some(rel) = opening[attr_search..].find("style=\"") {
+        let pos = attr_search + rel;
+        let preceded_by_ws = pos > 0 && opening.as_bytes()[pos - 1].is_ascii_whitespace();
+        let value_start = pos + "style=\"".len();
+        if preceded_by_ws {
+            if let Some(close_rel) = opening[value_start..].find('"') {
+                let value_end = tag_start + value_start + close_rel;
+                let existing = &output[tag_start + value_start..value_end];
+                let insertion = if !existing.is_empty() && !existing.ends_with(';') {
+                    format!(";{style}")
+                } else {
+                    style.to_string()
+                };
+                let delta = insertion.len();
+                output.insert_str(value_end, &insertion);
+                return delta;
+            }
+        }
+        attr_search = value_start;
+    }
+    let insertion = format!(" style=\"{style}\"");
+    let delta = insertion.len();
+    output.insert_str(tag_end - 1, &insertion);
+    delta
 }
 
 // Only recognize our exact trailing paragraph metadata. Arbitrary HTML remains escaped.
@@ -155,12 +238,13 @@ fn render_paragraph_metadata(html: &str) -> String {
             });
         if end > start {
             if let Some(tag) = tag {
-                if let Some(open) = output[..start].rfind(&format!("<{tag}>")) {
+                if let Some((open_start, open_end)) =
+                    find_enclosing_opening_tag(&output[..start], tag)
+                {
                     // Continuations preserve the ancestry and numbering of a
                     // split list without displaying a second empty heading.
-                    let heading_start = open + tag.len() + 2;
                     continuation &= matches!(tag, "p" | "li")
-                        && ["\u{a0}", "&nbsp;"].contains(&&output[heading_start..start]);
+                        && ["\u{a0}", "&nbsp;"].contains(&&output[open_end..start]);
                     if continuation {
                         item_style.push_str("list-style:none;");
                         if tag == "p" {
@@ -169,20 +253,21 @@ fn render_paragraph_metadata(html: &str) -> String {
                     }
                     output.replace_range(start..end, "");
                     if continuation && tag == "li" {
-                        output.replace_range(heading_start..start, "");
+                        output.replace_range(open_end..start, "");
                     }
                     if tag == "li" {
                         style.push_str(&item_style);
                     }
-                    let styled_tag = format!("<{tag} style=\"{style}\">");
-                    output.replace_range(open..open + tag.len() + 2, &styled_tag);
+                    inject_inline_style(&mut output, open_start, open_end, &style);
+                    let mut li_delta = 0;
                     if tag != "li" && !item_style.is_empty() {
-                        if let Some(li) = output[..open].rfind("<li>") {
-                            output
-                                .replace_range(li..li + 4, &format!("<li style=\"{item_style}\">"));
+                        if let Some((li_start, li_end)) =
+                            find_enclosing_opening_tag(&output[..open_start], "li")
+                        {
+                            li_delta = inject_inline_style(&mut output, li_start, li_end, &item_style);
                         }
                     }
-                    search_from = open;
+                    search_from = open_start + li_delta;
                     continue;
                 }
             }
@@ -195,25 +280,40 @@ fn render_paragraph_metadata(html: &str) -> String {
 fn render_explicit_line_breaks(html: &str) -> String {
     let mut output = String::with_capacity(html.len());
     let mut rest = html;
-    let mut font_depth = 0;
-    while let Some(code_start) = rest.find("<code") {
-        let (ordinary, code_and_rest) = rest.split_at(code_start);
-        output.push_str(&render_font_spans(
-            &replace_escaped_br(ordinary),
-            &mut font_depth,
-        ));
-        let Some(code_end) = code_and_rest.find("</code>") else {
-            output.push_str(code_and_rest);
-            return output;
+    let mut code_depth = 0usize;
+    let mut font_depth = 0usize;
+    while let Some(lt) = rest.find('<') {
+        let (text, tag_and_rest) = rest.split_at(lt);
+        if code_depth == 0 {
+            output.push_str(&render_font_spans(&replace_escaped_br(text), &mut font_depth));
+        } else {
+            output.push_str(text);
+        }
+        let Some(gt_rel) = find_tag_end(tag_and_rest) else {
+            output.push_str(tag_and_rest);
+            rest = "";
+            break;
         };
-        let end = code_end + "</code>".len();
-        output.push_str(&code_and_rest[..end]);
-        rest = &code_and_rest[end..];
+        let tag_end = gt_rel + 1;
+        let tag = &tag_and_rest[..tag_end];
+        output.push_str(tag);
+        let inner = &tag[1..gt_rel];
+        if let Some(closing) = inner.strip_prefix('/') {
+            if closing.trim() == "code" {
+                code_depth = code_depth.saturating_sub(1);
+            }
+        } else if tag_name_matches(inner, "code") && !inner.trim_end().ends_with('/') {
+            code_depth += 1;
+        }
+        rest = &tag_and_rest[tag_end..];
     }
-    output.push_str(&render_font_spans(
-        &replace_escaped_br(rest),
-        &mut font_depth,
-    ));
+    if !rest.is_empty() {
+        if code_depth == 0 {
+            output.push_str(&render_font_spans(&replace_escaped_br(rest), &mut font_depth));
+        } else {
+            output.push_str(rest);
+        }
+    }
     // markdown-rs formats a hard break as `<br>\n`. With `white-space:
     // break-spaces`, that source-formatting newline would paint a second blank
     // line after the actual BR. Soft line breaks remain untouched.
@@ -238,8 +338,13 @@ fn render_font_spans(value: &str, depth: &mut usize) -> String {
     while let Some(start) = rest.find("&lt;") {
         output.push_str(&rest[..start]);
         rest = &rest[start..];
-        let Some(end) = rest.find("&gt;") else { break };
-        let end = end + "&gt;".len();
+        let Some(end_rel) = rest.find("&gt;") else { break };
+        if let Some(next_lt) = rest[4..end_rel].find("&lt;") {
+            output.push_str(&rest[..4 + next_lt]);
+            rest = &rest[4 + next_lt..];
+            continue;
+        }
+        let end = end_rel + "&gt;".len();
         let token = rest[..end].replace("&quot;", "\"");
         let style = token
             .strip_prefix("&lt;span style=\"")
@@ -449,6 +554,75 @@ mod tests {
             assert!(!html.contains("<span style="), "{html}");
             assert!(html.contains("&lt;span"), "{html}");
         }
+    }
+
+    #[test]
+    fn font_spans_survive_preceding_less_than_and_leave_html_attributes_escaped() {
+        let parser = ParserGateway::markdown_rs();
+        let html = parser
+            .render_html(r#"a < b <span style="font-size:18pt">大字</span>"#)
+            .unwrap();
+        assert_eq!(
+            html,
+            r#"<p>a &lt; b <span style="font-size:18pt">大字</span></p>"#
+        );
+
+        let br_img = parser.render_html("![a<br>b](img.png)").unwrap();
+        assert!(br_img.contains(r#"alt="a&lt;br&gt;b""#), "{br_img}");
+        assert!(!br_img.contains("alt=\"a<br>b\""), "{br_img}");
+
+        let span_img = parser
+            .render_html(r#"![<span style="font-size:18pt">x</span>](img.png)"#)
+            .unwrap();
+        assert!(span_img.contains(r#"alt="&lt;span style=&quot;font-size:18pt&quot;&gt;x&lt;/span&gt;""#), "{span_img}");
+        assert!(!span_img.contains(r#"<span style="font-size:18pt">"#), "{span_img}");
+    }
+
+    #[test]
+    fn paragraph_metadata_targets_exact_enclosing_tag_with_nested_lists_and_existing_attrs() {
+        let parser = ParserGateway::markdown_rs();
+        // A nested sublist precedes the metadata-bearing loose paragraph inside the second <li>.
+        let nested = "- 前项\n\n- 外项\n\n  - 子项\n\n  续段<!-- infinite-editor:align=center --><!-- infinite-editor:list-indent=1 -->";
+        let html = parser.render_html(nested).unwrap();
+        assert!(html.contains("<li>\n<p>前项</p>\n</li>"), "{html}");
+        assert!(html.contains("<li>子项</li>"), "{html}");
+        assert!(
+            html.contains(r#"<li style="margin-inline-start:2em;">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<p style="text-align:center;text-align-last:auto;">续段</p>"#),
+            "{html}"
+        );
+        assert!(!html.contains("infinite-editor:"), "{html}");
+
+        // Multiple styled paragraphs in one <li> merge styles onto the enclosing <li> without leaking to siblings.
+        let merged = "- 兄弟\n\n- 第一段<!-- infinite-editor:align=right --><!-- infinite-editor:list-indent=1 -->\n\n  第二段<!-- infinite-editor:align=center --><!-- infinite-editor:list-indent=2 -->";
+        let merged_html = parser.render_html(merged).unwrap();
+        assert!(
+            merged_html.contains("<li>\n<p>兄弟</p>\n</li>"),
+            "{merged_html}"
+        );
+        assert!(
+            merged_html.contains(r#"<li style="margin-inline-start:2em;margin-inline-start:4em;">"#),
+            "{merged_html}"
+        );
+        assert!(
+            merged_html.contains(r#"<p style="text-align:right;text-align-last:auto;">第一段</p>"#),
+            "{merged_html}"
+        );
+        assert!(
+            merged_html.contains(r#"<p style="text-align:center;text-align-last:auto;">第二段</p>"#),
+            "{merged_html}"
+        );
+        // Existing attributes on an enclosing tag (e.g., task list <li class="task-list-item">) stay intact.
+        let injected = render_paragraph_metadata(
+            r#"<li>兄弟</li><li class="task">任务&lt;!-- infinite-editor:list-indent=1 --&gt;</li>"#,
+        );
+        assert_eq!(
+            injected,
+            r#"<li>兄弟</li><li class="task" style="margin-inline-start:2em;">任务</li>"#
+        );
     }
 
     #[test]

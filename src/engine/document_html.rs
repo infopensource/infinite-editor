@@ -93,6 +93,7 @@ pub(crate) fn render_html_with_page_breaks(source: &str) -> Result<String, Strin
     Ok(output)
 }
 
+#[cfg(test)]
 pub(super) fn render_grid_markdown(source: &str) -> Result<Option<String>, String> {
     if !grid_table::might_contain_grid(source) && !super::paper_block::might_contain(source) {
         return Ok(None);
@@ -166,9 +167,14 @@ fn render_document(
             let Some(position) = node.position() else {
                 continue;
             };
-            let start = position.start.offset;
-            let end = position.end.offset.min(source.len());
-            let from = *utf16 + source[*offset - base..start].encode_utf16().count();
+            let start = position.start.offset.min(source.len());
+            let end = position.end.offset.min(source.len()).max(start);
+            let prev = (*offset).saturating_sub(base).min(source.len());
+            let from = if start >= prev {
+                *utf16 + source[prev..start].encode_utf16().count()
+            } else {
+                source[..start].encode_utf16().count()
+            };
             let to = from + source[start..end].encode_utf16().count();
             *offset = end + base;
             *utf16 = to;
@@ -410,7 +416,7 @@ fn render_block(
         }
         block.push_str(&source[cursor..from]);
         let token = format!("{prefix}{index}TOKEN");
-        let (marker, html) = match replacement {
+        let (marker, html, is_block) = match replacement {
             Replacement::Reference(identifier) => {
                 write!(block, "[^{token}]").unwrap();
                 let id = escape_html(identifier);
@@ -420,6 +426,7 @@ fn render_block(
                     format!(
                         r#"<sup data-footnote-reference="{id}" class="footnote-reference">[{label}]</sup>"#
                     ),
+                    false,
                 )
             }
             Replacement::Grid(grid) => {
@@ -427,6 +434,7 @@ fn render_block(
                 (
                     format!("&lt;!--{token}--&gt;"),
                     render_grid(grid, definitions)?,
+                    true,
                 )
             }
             Replacement::Note(note) => {
@@ -434,10 +442,11 @@ fn render_block(
                 (
                     format!("&lt;!--{token}--&gt;"),
                     render_note(source, note, grids, definitions)?,
+                    true,
                 )
             }
         };
-        rendered.push((marker, html));
+        rendered.push((marker, html, is_block));
         cursor = to;
     }
     block.push_str(&source[cursor..end]);
@@ -464,7 +473,14 @@ fn render_block(
     let mut html = ParserGateway::markdown_rs()
         .render_html_with_table_notes(&block, Some(&definitions.notes))
         .map_err(|error| error.message)?;
-    for (marker, value) in rendered {
+    for (marker, value, is_block) in rendered {
+        if is_block {
+            let wrapped = format!("<p>{marker}</p>");
+            if let Some(from) = html.find(&wrapped) {
+                html.replace_range(from..from + wrapped.len(), &value);
+                continue;
+            }
+        }
         if let Some(from) = html.find(&marker) {
             html.replace_range(from..from + marker.len(), &value);
         }
@@ -588,5 +604,64 @@ mod tests {
             "{html}"
         );
         assert_eq!(ParserGateway::markdown_rs().word_count(grid), 2);
+    }
+
+    #[test]
+    fn block_placeholders_in_containers_do_not_wrap_tables_or_notes_in_paragraphs() {
+        let source = "> +-------+\n> | Inner |\n> +-------+\n\n> [^q]: Quoted note body";
+        let html = render_html_with_page_breaks(source).unwrap();
+        assert!(html.contains("<table"), "{html}");
+        assert!(html.contains(r#"data-footnote-definition="q""#), "{html}");
+        assert!(!html.contains("<p><table"), "{html}");
+        assert!(!html.contains("<p><section"), "{html}");
+    }
+
+    #[test]
+    fn folded_grid_sentinels_and_escaped_joints_match_js_encoder() {
+        // Exact wire format emitted by web/wysiwyg/tables/grid.js when fold:true.
+        let source = concat!(
+            "+----------------------------------+ <!-- infinite-editor:grid={\"fold\":true} -->\n",
+            "| TrailArrow↪↪↵                    |\n",
+            "| TrailEnd↵↵↵                      |\n",
+            "| DoubleArrow↪↪↪↪↵                 |\n",
+            "| ArrowEnd↪↪↵↵↵                    |\n",
+            "| Part1↪                           |\n",
+            "| Part2                            |\n",
+            "| Escaped↪↪↪                       |\n",
+            "| After                            |\n",
+            "| ␛p ␛j ␛e [^gn]                   |\n",
+            "|                                  |\n",
+            "| [^gn]: Note inside grid          |\n",
+            "+----------------------------------+\n",
+            "\n",
+            "Body [^gn].\n"
+        );
+        let html = render_html_with_page_breaks(source).unwrap();
+        assert!(html.contains("TrailArrow↪"), "{html}");
+        assert!(html.contains("TrailEnd↵"), "{html}");
+        assert!(html.contains("DoubleArrow↪↪"), "{html}");
+        assert!(html.contains("ArrowEnd↪↵"), "{html}");
+        assert!(html.contains("Part1Part2"), "{html}");
+        assert!(html.contains("Escaped↪After"), "{html}");
+        assert!(html.contains("| + ␛"), "{html}");
+        assert_eq!(
+            html.matches(r#"data-footnote-reference="gn""#).count(),
+            2,
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"data-footnote-definition="gn""#),
+            "{html}"
+        );
+        assert!(InfiniteAstDocument::from_markdown_rs(source).is_ok());
+    }
+
+    #[test]
+    fn regression_fixture_parses_to_ast_and_html_without_error() {
+        let source = include_str!("../../web/wysiwyg/fixtures/regression.md");
+        let html = render_html_with_page_breaks(source).expect("regression fixture HTML");
+        let ast = InfiniteAstDocument::from_markdown_rs(source).expect("regression fixture AST");
+        assert!(!html.is_empty());
+        assert!(!ast.children.is_empty());
     }
 }
