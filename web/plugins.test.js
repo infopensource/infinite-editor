@@ -41,7 +41,7 @@ async function harness(packageInput, options = {}) {
     for (const edit of [...edits].reverse()) document.markdown = document.markdown.slice(0, edit.from) + edit.insert + document.markdown.slice(edit.to);
     document.editRevision++; host.documentChanged({ editRevision: document.editRevision }); return { ok: true, changed: true };
   } };
-  const host = new PluginHost({ registry, connections, editor, storage, files: options.files, packageFiles: options.packageFiles, createRuntime: options => {
+  const host = new PluginHost({ registry, connections, editor, storage, files: options.files, packageFiles: options.packageFiles, target: options.target, createRuntime: options => {
     const runtime = new LocalRuntime(options); runtimes.push(runtime); return runtime;
   } });
   const id = packageValue.manifest.id;
@@ -86,6 +86,9 @@ test('enable grants declared capabilities; compatible updates preserve access, e
   await registry.install(await pkg({ ...manifest(), version: '1.1.0' }));
   assert.equal(registry.entries.get(v1.manifest.id).enabled, true); assert.deepEqual([...registry.entries.get(v1.manifest.id).grants].sort(), [...manifest().permissions].sort());
   const next = manifest(); next.version = '1.2.0'; next.connections[0].routes.push({ path: '/expanded', method: 'POST' });
+  await registry.install(await pkg(next), { seed: true });
+  assert.equal(registry.entries.get(v1.manifest.id).package.manifest.version, '1.1.0');
+  assert.equal(registry.entries.get(v1.manifest.id).enabled, true);
   await registry.install(await pkg(next));
   assert.equal(registry.entries.get(v1.manifest.id).enabled, false); assert.deepEqual(registry.entries.get(v1.manifest.id).grants, []);
   await assert.rejects(registry.install(v1), /更高/);
@@ -322,6 +325,31 @@ test('conversation rendering preserves drafts and focus; Enter obeys composition
     assert.throws(() => validateTree({ type: 'message', role: 'admin' }));
     assert.throws(() => validateTree({ type: 'conversation', children: [{ type: 'composer' }] }));
   } finally { globalThis.document = prior; dom.window.close(); }
+});
+
+test('only enabled plugins with declared panels contribute activity bar buttons', async () => {
+  const { JSDOM } = await import('jsdom'); const { createPluginPanel } = await import('./plugins/panel.js');
+  const h = await harness();
+  const commandOnly = manifest('example.commands');
+  commandOnly.panels = [];
+  delete commandOnly.commands[0].panel;
+  await h.registry.install(await pkg(commandOnly)); h.registry.enable(commandOnly.id, true);
+  const dom = new JSDOM('<button id="open-plugins"></button><div id="plugin-contributions"></div><div class="word-shell"><aside id="panel"></aside></div>');
+  const prior = globalThis.document; globalThis.document = dom.window.document;
+  let panel;
+  try {
+    panel = createPluginPanel({ target: dom.window, root: document.getElementById('panel'), host: h.host, registry: h.registry, connections: h.connections, catalog: new Map() });
+    const rail = document.getElementById('plugin-contributions');
+    assert.deepEqual([...rail.children].map(button => button.dataset.plugin), [h.id]);
+    const card = document.querySelector(`.plugin-card[data-plugin="${commandOnly.id}"]`);
+    card.querySelector('.plugin-package-title').click();
+    const command = [...document.querySelectorAll(`.plugin-card[data-plugin="${commandOnly.id}"] button`)].find(button => button.textContent === '检查');
+    assert.ok(command && !command.disabled, 'Command-only plugin remains usable from the manager');
+    h.registry.enable(h.id, false); panel.draw();
+    assert.equal(rail.children.length, 0);
+    h.registry.enable(h.id, true); panel.draw();
+    assert.deepEqual([...rail.children].map(button => button.dataset.plugin), [h.id]);
+  } finally { panel?.dispose(); h.host.dispose(); globalThis.document = prior; dom.window.close(); }
 });
 
 test('switching plugin panels never reconciles a draft into another plugin with the same field ID', async () => {
@@ -733,7 +761,10 @@ test('package-only non-AI plugins use the public SDK without document modificati
   m.commands = [{ id: 'workspace', title: 'Workspace', panel: 'main', permissions: [] }];
   const code = `module.exports = { activate({api:sdk}) { sdk.commands.registerCommand('workspace', async () => {
     await sdk.package.status(); await sdk.package.write('notes/a.txt', 'hello', null);
-    const file = await sdk.package.read('notes/a.txt'); await sdk.package.delete('notes/a.txt', file.version); return file.content;
+    const file = await sdk.package.read('notes/a.txt');
+    const layout = await sdk.package.read('layout.toml');
+    await sdk.package.applyTheme('layout.toml', { version: 1, id: 'sample', name: 'Sample', style: {} }, layout.version);
+    await sdk.package.delete('notes/a.txt', file.version); return file.content;
   }); } };`;
   const calls = [];
   const h = await harness(await pkg(m, code), { packageFiles: async args => {
@@ -745,7 +776,10 @@ test('package-only non-AI plugins use the public SDK without document modificati
     await assert.rejects(h.rpc('package.write', { path: 'notes/a.txt', content: 'x', expected: null, encoding: 'utf8' }), /Agent/);
     await h.host.configureAccess(h.id, { mode: 'edit', scope: 'document' }); h.host.setApproval(h.id, 'auto');
     assert.equal(await h.host.command(h.id, 'workspace'), 'hello');
-    assert.deepEqual(calls.map(item => item.action), ['status', 'write', 'read', 'delete']);
+    assert.deepEqual(calls.map(item => item.action), ['status', 'write', 'read', 'read', 'write', 'delete']);
+    assert.equal(calls[4].encoding, 'theme-json');
+    assert.equal(calls[4].expected, 'a'.repeat(64));
+    assert.equal(JSON.parse(calls[4].content).id, 'sample');
     assert.ok(calls.slice(1).every(item => item.package === 'current' && item.approval === 'auto'));
     await assert.rejects(h.rpc('package.write', { path: 'x', content: '', expected: null, encoding: 'utf8', approval: 'auto' }), /未知字段/);
     await h.host.configureAccess(h.id, { mode: 'edit', scope: 'selection' });
@@ -807,5 +841,417 @@ test('switching chats preserves the visible partial response and a stale panel c
     state.viewState.conversation = state.viewState.conversation.slice(0, 1);
     await h.host.activate(h.id);
     assert.equal(state.viewState.conversation[1].content, '已生成的部分');
+  } finally { h.host.dispose(); }
+});
+
+test('Claude Agent backend keeps provider credentials host-side and checks document session and permissions', async () => {
+  const sent = [];
+  const native = {
+    spawnClaude(config, onMessage, onExit) {
+      assert.equal(config.base, 'https://example.com/v1'); assert.equal(config.key, 'private-provider-key');
+      return {
+        ready: Promise.resolve(),
+        postMessage(message) {
+          sent.push(message);
+          if (message.kind === 'start') onMessage({ kind: 'tool', id: '1', name: 'get_outline', args: {} });
+          else if (message.kind === 'result') onMessage({ kind: 'done', content: '完成' });
+          else if (message.kind === 'cancel') onExit(new Error('stopped'));
+        },
+        dispose() { onExit(new Error('stopped')); },
+      };
+    },
+  };
+  const m = manifest('infinite.ai'); m.settings[0].default = 'claude-sonnet-4-6';
+  const h = await harness(await pkg(m), { native, target: { InfinitePluginNative: native } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'private-provider-key');
+    const api = h.runtimes[0].binding.api;
+    const session = await api.document.open();
+    const body = { model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: '测试' }], tools: [] };
+    const result = await api.network.claude('provider', body, session.id, async call => {
+      assert.deepEqual(call, { id: '1', name: 'get_outline', args: {} });
+      return api.document.outline(session.id);
+    }, async () => {});
+    assert.equal(result, '完成');
+    assert.ok(sent.some(m => m.kind === 'result'));
+    assert.ok(!JSON.stringify(sent).includes('private-provider-key'));
+    await assert.rejects(api.network.claude('provider', { ...body, tools: [{}] }, null, async () => {}, async () => {}), /无文档会话/);
+    await assert.rejects(api.network.claude('search', body, session.id, async () => {}, async () => {}), /无权/);
+    await assert.rejects(api.network.claude('provider', { ...body, model: 'different' }, session.id, async () => {}, async () => {}), /Claude 模型/);
+    h.change();
+    await assert.rejects(api.network.claude('provider', body, session.id, async () => {}, async () => {}), /会话已失效/);
+  } finally { h.host.dispose(); }
+});
+
+test('Agent edits, regenerates and deletes stable message turns without resurrecting old context', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const requests = [];
+  const h = await harness(ai, { native: async request => {
+    requests.push(structuredClone(request.body));
+    return { choices: [{ finish_reason: 'stop', message: { content: '回答 ' + requests.length } }] };
+  } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const state = h.host.state(h.id);
+    const send = prompt => h.host.invoke(h.id, 'action', 'send', { values: { prompt } });
+    const invoke = (action, target, values = {}) => h.host.invoke(h.id, 'action', action, { target, values });
+    const messages = () => state.viewState.conversation;
+    await send('最初的请求'); await send('后续请求');
+    const first = messages()[0].id, latest = messages().at(-1).id;
+    await invoke('regenerate-message', latest);
+    assert.deepEqual(messages().map(item => item.content), ['最初的请求', '回答 1', '后续请求', '回答 3']);
+    assert.equal(messages().filter(item => item.role === 'user').length, 2);
+    await invoke('edit-message', first);
+    const tree = JSON.stringify(state.trees.get('assistant'));
+    assert.match(tree, /编辑消息/);
+    await invoke('save-edit', first, { 'edit-message': '改过的请求' });
+    assert.deepEqual(messages().map(item => item.content), ['改过的请求', '回答 4']);
+    assert.ok(!JSON.stringify(requests.at(-1).messages).includes('后续请求'));
+    assert.equal(messages()[0].id, first);
+    const reply = messages().at(-1).id;
+    await invoke('delete-message', reply);
+    await invoke('confirm-turn', reply);
+    assert.deepEqual(messages().map(item => item.content), ['改过的请求']);
+    await invoke('regenerate-message', first);
+    assert.deepEqual(messages().map(item => item.content), ['改过的请求', '回答 5']);
+    await invoke('delete-message', first);
+    await invoke('confirm-turn', first);
+    assert.deepEqual(messages(), []);
+    // A stale panel cache must never revive a turn removed from durable history.
+    const stale = { ...state.viewState, archiveRevision: state.viewState.archiveRevision - 1, conversation: [{ id: first, role: 'user', content: '改过的请求' }] };
+    h.host.deactivate(h.id); state.viewState = stale;
+    await h.host.activate(h.id);
+    assert.deepEqual(messages(), []);
+  } finally { h.host.dispose(); }
+});
+
+test('Agent branches a historical message and manages thread title, pin, archive, search and permanent deletion', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const h = await harness(ai, { native: async () => ({ choices: [{ finish_reason: 'stop', message: { content: '答复' } }] }) });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const state = h.host.state(h.id);
+    const send = prompt => h.host.invoke(h.id, 'action', 'send', { values: { prompt } });
+    await send('科研背景'); await send('后续独立内容');
+    const original = state.viewState.conversationId;
+    const response = await h.host.invoke(h.id, 'action', 'fork-message', { target: state.viewState.conversation[1].id, values: {} });
+    const branch = response.switchConversation;
+    assert.notEqual(branch, original);
+    await h.host.switchConversation(h.id, branch, '源会话的草稿');
+    assert.deepEqual(state.viewState.conversation.map(item => item.content), ['科研背景', '答复']);
+    await h.host.manageConversation(h.id, 'rename', branch, '独立论文章节');
+    await h.host.manageConversation(h.id, 'pin', branch);
+    let history = h.host.conversationHistory(h.id);
+    assert.equal(history.options[0].title, '独立论文章节');
+    assert.equal(history.options[0].pinned, true);
+    assert.equal(history.search('后续独立内容').length, 1);
+    await h.host.manageConversation(h.id, 'archive', branch);
+    assert.equal(state.viewState.conversationId, original);
+    history = h.host.conversationHistory(h.id);
+    assert.equal(history.search('独立论文章节').length, 0);
+    assert.equal(history.search('独立论文章节', true)[0].archived, true);
+    await h.host.manageConversation(h.id, 'archive', branch);
+    await h.host.manageConversation(h.id, 'delete', branch);
+    assert.ok(!h.host.conversationHistory(h.id).options.some(option => option.id === branch));
+    assert.equal(state.viewState.conversation.length, 4);
+    await h.host.manageConversation(h.id, 'delete', original);
+    assert.notEqual(state.viewState.conversationId, original);
+    assert.deepEqual(state.viewState.conversation, []);
+    assert.ok(!h.host.conversationHistory(h.id).options.some(option => option.id === original));
+  } finally { h.host.dispose(); }
+});
+
+test('Plan mode supplies read-only model tools and configurable reasoning effort', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const requests = [];
+  const h = await harness(ai, { native: async request => { requests.push(request.body); return { choices: [{ finish_reason: 'stop', message: { content: '计划' } }] }; } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const config = h.connections.getConfig(ai.manifest); config.settings['reasoning-effort'] = 'high';
+    h.connections.saveConfig(ai.manifest, config);
+    await h.host.configureAccess(h.id, { mode: 'plan', scope: 'document' });
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '规划修改' } });
+    const request = requests.at(-1);
+    assert.equal(request.reasoning_effort, 'high');
+    assert.match(request.messages[0].content, /只读规划/);
+    assert.ok(!request.tools.some(tool => ['propose_edits', 'write_file', 'delete_package_file', 'apply_paper_theme'].includes(tool.function.name)));
+    assert.equal(h.applied.length, 0);
+  } finally { h.host.dispose(); }
+});
+
+test('queued Agent requests can be edited, reordered, removed and sent by interrupting the active run', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let started = false, cancelled = false;
+  const requests = [];
+  const native = async (request, signal) => {
+    requests.push(request.body);
+    if (requests.length === 1) return new Promise((resolve, reject) => {
+      started = true;
+      signal.addEventListener('abort', () => { cancelled = true; reject(new Error('已停止请求')); }, { once: true });
+    });
+    return { choices: [{ finish_reason: 'stop', message: { content: '完成新请求' } }] };
+  };
+  const h = await harness(ai, { native });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const state = h.host.state(h.id);
+    const send = prompt => h.host.invoke(h.id, 'action', 'send', { values: { prompt } });
+    const invoke = (action, target, values = {}) => h.host.invoke(h.id, 'action', action, { target, values });
+    const current = send('原任务');
+    for (let i = 0; i < 100 && !started; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(started);
+    await send('要删除的队列'); await send('要修改的队列');
+    const [first, second] = state.viewState.queue;
+    await invoke('edit-queued', second.id);
+    await invoke('save-queued', second.id, { 'edit-queued': '新的优先任务' });
+    await invoke('promote-queued', second.id);
+    assert.equal(state.viewState.queue[0].value, '新的优先任务');
+    await invoke('delete-queued', first.id);
+    await invoke('steer-queued', second.id);
+    await current;
+    assert.equal(cancelled, true);
+    assert.equal(requests.length, 2);
+    assert.equal(requests.at(-1).messages.at(-1).content, '新的优先任务');
+    assert.deepEqual(state.viewState.queue, []);
+    assert.equal(state.viewState.conversation.at(-1).content, '完成新请求');
+  } finally { h.host.dispose(); }
+});
+
+test('deleting assistant replies discards their pending proposals but preserves applied document edits', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let replies = [];
+  const native = async () => replies.shift();
+  const h = await harness(ai, { native });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' });
+    const state = h.host.state(h.id);
+    const send = prompt => h.host.invoke(h.id, 'action', 'send', { values: { prompt } });
+    const removeReply = async () => {
+      const target = state.viewState.conversation.at(-1).id;
+      await h.host.invoke(h.id, 'action', 'delete-message', { target, values: {} });
+      await h.host.invoke(h.id, 'action', 'confirm-turn', { target, values: {} });
+    };
+    const proposal = (before, after) => [
+      { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '修改', edits: [{ before, after, at: null }] }) } }] } }] },
+      { choices: [{ finish_reason: 'stop', message: { content: '已生成建议' } }] },
+    ];
+    replies = proposal('原文', '新文'); await send('提出建议');
+    assert.equal(state.proposals.size, 1);
+    await removeReply();
+    assert.equal(state.proposals.size, 0); assert.match(h.document().markdown, /原文/);
+    h.host.setApproval(h.id, 'auto');
+    replies = proposal('原文', '新文'); await send('应用修改');
+    assert.match(h.document().markdown, /新文/);
+    await removeReply();
+    assert.match(h.document().markdown, /新文/);
+    assert.equal(h.applied.length, 1);
+  } finally { h.host.dispose(); }
+});
+
+test('model plans display live and survive completed conversation reloads', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  const steps = [{ description: '检查资料', status: 'completed' }, { description: '规划章节', status: 'pending' }];
+  let callCount = 0, finish;
+  const native = async () => {
+    if (++callCount === 1) return { choices: [{ message: { content: null, tool_calls: [{ id: 'plan-1', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ steps }) } }] } }] };
+    return new Promise(resolve => { finish = () => resolve({ choices: [{ finish_reason: 'stop', message: { content: '计划已记录' } }] }); });
+  };
+  const h = await harness(ai, { native });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'plan', scope: 'document' });
+    const run = h.host.invoke(h.id, 'action', 'send', { values: { prompt: '制定计划' } });
+    for (let i = 0; i < 100 && !finish; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(finish);
+    const state = h.host.state(h.id);
+    const live = state.trees.get('assistant').children[0].children.find(item => item.id?.startsWith('live-plan-'));
+    assert.equal(live.text, '任务计划 · 1/2');
+    assert.equal(live.children[1].status, 'pending');
+    finish(); await run;
+    assert.deepEqual(state.viewState.conversation.at(-1).plan, steps);
+    const saved = state.viewState;
+    h.host.deactivate(h.id); state.viewState = saved; await h.host.activate(h.id);
+    assert.deepEqual(state.viewState.conversation.at(-1).plan, steps);
+    assert.equal(h.applied.length, 0);
+  } finally { h.host.dispose(); }
+});
+
+test('network status exposes only credential presence for declared connections', async () => {
+  const h = await harness();
+  try {
+    assert.deepEqual(await h.rpc('network.status', { connection: 'provider' }), { configured: false });
+    h.connections.setKey(h.id, 'provider', 'private-test-key');
+    assert.deepEqual(await h.rpc('network.status', { connection: 'provider' }), { configured: true });
+    await assert.rejects(h.rpc('network.status', { connection: 'unknown' }), /无权/);
+  } finally { h.host.dispose(); }
+});
+
+test('confirmed conversation rollback reverses all applied changes before regeneration, including more than four groups', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let replies = [], requests = [];
+  const h = await harness(ai, { native: async request => { requests.push(request.body); return replies.shift(); } });
+  const response = (before, after, id) => ({ choices: [{ message: { content: null, tool_calls: [{ id, type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '迭代', edits: [{ before, after, at: null }] }) } }] } }] });
+  try {
+    const state = h.host.state(h.id), initial = h.document().markdown;
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' });
+    h.host.setApproval(h.id, 'auto');
+    const words = ['原文', '甲一', '甲二', '甲三', '甲四', '甲五'];
+    replies = words.slice(1).map((word, index) => response(words[index], word, 'tool-' + index));
+    replies.push({ choices: [{ finish_reason: 'stop', message: { content: '五组已应用' } }] });
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '连续修改五次' } });
+    const reply = state.viewState.conversation.at(-1);
+    assert.equal(reply.changes.length, 5);
+    assert.match(h.document().markdown, /甲五/);
+    await h.host.invoke(h.id, 'action', 'regenerate-message', { target: reply.id, values: {} });
+    assert.match(JSON.stringify(state.trees.get('assistant')), /撤销正文修改并重新生成/);
+    const priorApplied = h.applied.length;
+    replies = [{ choices: [{ finish_reason: 'stop', message: { content: '重新生成完成' } }] }];
+    await h.host.undoConversationTurn(h.id, 'confirm-turn-undo', { target: reply.id, values: {} });
+    assert.equal(h.document().markdown, initial);
+    assert.equal(h.applied.length, priorApplied + 1); // one composed editor transaction
+    assert.equal(state.viewState.conversation.at(-1).content, '重新生成完成');
+    assert.ok(requests.at(-1).messages[0].content.includes('原文'));
+    assert.ok(reply.changes.every(id => h.host.changes.get(id).status === 'undone'));
+  } finally { h.host.dispose(); }
+});
+
+test('rollback failure on a hand-edited or changed document preserves the transcript and prevents regeneration', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let calls = 0;
+  const h = await harness(ai, { native: async () => ++calls === 1
+    ? { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '修改', edits: [{ before: '原文', after: '新文', at: null }] }) } }] } }] }
+    : { choices: [{ finish_reason: 'stop', message: { content: '已修改' } }] } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' }); h.host.setApproval(h.id, 'auto');
+    const state = h.host.state(h.id);
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '修改正文' } });
+    const reply = state.viewState.conversation.at(-1), messages = structuredClone(state.viewState.conversation);
+    h.document().markdown = h.document().markdown.replace('新文', '用户改写');
+    h.change();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await h.host.invoke(h.id, 'action', 'regenerate-message', { target: reply.id, values: {} });
+    const before = h.document().markdown;
+    await assert.rejects(h.host.undoConversationTurn(h.id, 'confirm-turn-undo', { target: reply.id, values: {} }), /冲突|改变/);
+    assert.equal(h.document().markdown, before);
+    assert.deepEqual(state.viewState.conversation, messages);
+    assert.equal(calls, 2);
+    assert.match(JSON.stringify(state.trees.get('assistant')), /保留修改并重新生成/);
+    h.document().documentRevision++; h.change();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await assert.rejects(h.host.undoConversationTurn(h.id, 'confirm-turn-undo', { target: reply.id, values: {} }), /失效|不属于/);
+    assert.deepEqual(state.viewState.conversation, messages);
+    assert.equal(calls, 2);
+  } finally { h.host.dispose(); }
+});
+
+test('file side effect receipts survive conversation reload and warn that rollback only supports正文', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let calls = 0, fileWrites = 0;
+  const h = await harness(ai, {
+    native: async () => ++calls === 1
+      ? { choices: [{ message: { content: null, tool_calls: [{ id: 'file', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'notes.md', content: '测试', expected: null }) } }] } }] }
+      : { choices: [{ finish_reason: 'stop', message: { content: '文件已保存' } }] },
+    files: async args => {
+      if (args.action === 'status') return { available: true, workspace: 'workspace' };
+      if (args.action === 'write') { fileWrites++; return { applied: true, path: args.path, version: 'a'.repeat(64) }; }
+      throw new Error('unexpected file action');
+    },
+  });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' });
+    const state = h.host.state(h.id);
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '写文件' } });
+    const reply = state.viewState.conversation.at(-1);
+    assert.deepEqual(reply.effects, [{ kind: 'write_file', path: 'notes.md' }]);
+    h.host.deactivate(h.id); state.viewState = null; await h.host.activate(h.id);
+    const restored = state.viewState.conversation.at(-1);
+    assert.deepEqual(restored.effects, reply.effects);
+    await h.host.invoke(h.id, 'action', 'regenerate-message', { target: restored.id, values: {} });
+    assert.match(JSON.stringify(state.trees.get('assistant')), /不能随对话自动撤销/);
+    assert.ok(!JSON.stringify(state.trees.get('assistant')).includes('confirm-turn-undo'));
+    await assert.rejects(h.host.undoConversationTurn(h.id, 'confirm-turn-undo', { target: restored.id, values: {} }), /没有完整/);
+    assert.equal(fileWrites, 1);
+  } finally { h.host.dispose(); }
+});
+
+test('rollback references survive mode switches, while a fork cannot undo the parent thread edits', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let replies = [], requests = [];
+  const h = await harness(ai, { native: async request => { requests.push(request.body); return replies.shift(); } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' }); h.host.setApproval(h.id, 'auto');
+    const state = h.host.state(h.id), original = h.document().markdown;
+    replies = [
+      { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '修改', edits: [{ before: '原文', after: '新文', at: null }] }) } }] } }] },
+      { choices: [{ finish_reason: 'stop', message: { content: '已提交修改' } }] },
+    ];
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '修改这一段' } });
+    const thread = state.viewState.conversationId, reply = state.viewState.conversation.at(-1);
+    const created = await h.host.invoke(h.id, 'action', 'fork-message', { target: reply.id, values: {} });
+    await h.host.switchConversation(h.id, created.switchConversation);
+    const fork = state.viewState.conversation.at(-1);
+    assert.ok(fork.inheritedChanges); assert.ok(!fork.changes?.length);
+    await h.host.invoke(h.id, 'action', 'regenerate-message', { target: fork.id, values: {} });
+    await assert.rejects(h.host.undoConversationTurn(h.id, 'confirm-turn-undo', { target: fork.id, values: {} }), /没有完整/);
+    assert.match(h.document().markdown, /新文/);
+    await h.host.switchConversation(h.id, thread);
+    await h.host.configureAccess(h.id, { mode: 'chat', scope: 'document' });
+    await h.host.invoke(h.id, 'action', 'regenerate-message', { target: reply.id, values: {} });
+    replies = [{ choices: [{ finish_reason: 'stop', message: { content: '只读新回复' } }] }];
+    await h.host.undoConversationTurn(h.id, 'confirm-turn-undo', { target: reply.id, values: {} });
+    assert.equal(h.document().markdown, original);
+    assert.ok(!requests.at(-1).tools.some(tool => tool.function.name === 'propose_edits'));
+  } finally { h.host.dispose(); }
+});
+
+test('regeneration after an error pauses previously queued follow-up requests', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let calls = 0, rejectFirst;
+  const h = await harness(ai, { native: async () => {
+    if (++calls === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+    return { choices: [{ finish_reason: 'stop', message: { content: '完成 ' + calls } }] };
+  } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    const state = h.host.state(h.id);
+    const run = h.host.invoke(h.id, 'action', 'send', { values: { prompt: '原请求' } });
+    for (let i = 0; i < 100 && !rejectFirst; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '旧队列' } });
+    rejectFirst(new Error('超时')); await run;
+    await h.host.invoke(h.id, 'action', 'retry');
+    assert.equal(calls, 2);
+    assert.equal(state.viewState.queue[0].value, '旧队列');
+    await h.host.invoke(h.id, 'action', 'continue-queue');
+    assert.equal(calls, 3);
+    assert.deepEqual(state.viewState.queue, []);
+  } finally { h.host.dispose(); }
+});
+
+test('deleting a thread with rollback is user-confirmed and retains another thread', async () => {
+  const ai = JSON.parse(await readFile(new URL('../assets/plugins/infinite.ai.infplugin.json', import.meta.url)));
+  let calls = 0;
+  const h = await harness(ai, { native: async () => ++calls === 1
+    ? { choices: [{ message: { content: null, tool_calls: [{ id: 'write', type: 'function', function: { name: 'propose_edits', arguments: JSON.stringify({ summary: '修改', edits: [{ before: '原文', after: '新文', at: null }] }) } }] } }] }
+    : { choices: [{ finish_reason: 'stop', message: { content: '完成' } }] } });
+  try {
+    h.connections.setKey(h.id, 'provider', 'test-key');
+    await h.host.configureAccess(h.id, { mode: 'agent', scope: 'document' }); h.host.setApproval(h.id, 'auto');
+    const state = h.host.state(h.id), original = h.document().markdown;
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '第一会话的修改' } });
+    const first = state.viewState.conversationId;
+    await h.host.switchConversation(h.id, null);
+    await h.host.invoke(h.id, 'action', 'send', { values: { prompt: '第二会话' } });
+    const second = state.viewState.conversationId;
+    assert.match(h.document().markdown, /新文/);
+    await h.host.manageConversation(h.id, 'delete-undo', first);
+    assert.equal(h.document().markdown, original);
+    assert.equal(state.viewState.conversationId, second);
+    assert.ok(!h.host.conversationHistory(h.id).options.some(item => item.id === first));
+    assert.equal(state.viewState.conversation[0].content, '第二会话');
   } finally { h.host.dispose(); }
 });

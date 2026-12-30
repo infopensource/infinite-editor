@@ -103,10 +103,10 @@ try {
   };
   await until(`document.getElementById('plugin-panel')?.dataset.mounted === 'true'`, 'Plugin host not mounted');
   await evaluate(`document.getElementById('open-plugins').click()`);
-  await until(`document.querySelectorAll('.plugin-card').length === 2`, 'Default catalog not installed');
+  await until(`document.querySelectorAll('.plugin-card').length === 3`, 'Default catalog not installed');
   await until(`document.querySelector('.file-sidebar').dataset.panel === 'extensions' && !document.getElementById('plugin-panel').hidden`, 'Extensions did not open in shared sidebar');
   if (!await evaluate(`!!document.querySelector('.file-sidebar > #plugin-panel') && !document.querySelector('.tabs-row #open-plugins') && !document.querySelector('.tabs-row #plugin-contributions') && document.querySelector('#plugin-contributions').children.length === 0 && !document.querySelector('#workspace-sidebar-panel')`)) throw new Error('Extensions are not isolated in the shared left sidebar');
-  await set('.plugin-manager-search input', 'Infinite');
+  await set('.plugin-manager-search input', 'infinite.ai');
   if (!await evaluate(`document.querySelectorAll('.plugin-card').length === 1 && !!document.querySelector('.plugin-card[data-plugin="infinite.ai"]')`)) throw new Error('Installed plugin search failed');
   await set('.plugin-manager-search input', '');
   const managerShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
@@ -118,7 +118,7 @@ try {
   const { root: documentRoot } = await send('DOM.getDocument', {}, sessionId);
   const { nodeId: uploadId } = await send('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-panel input[type="file"]' }, sessionId);
   await send('DOM.setFileInputFiles', { nodeId: uploadId, files: [resolve('assets/plugins/example.document-tools.infplugin.json')] }, sessionId);
-  await until(`document.querySelectorAll('.plugin-card').length === 2`, 'Standalone plugin artifact not installed');
+  await until(`document.querySelectorAll('.plugin-card').length === 3`, 'Standalone plugin artifact not installed');
   await enable('example.document-tools', 2);
   if (!await evaluate(`document.querySelectorAll('#plugin-contributions .plugin-activity').length === 2`)) throw new Error('Enabled plugin activities did not appear');
   checks.push('shared left sidebar: fixed manager, separate enabled plugin icons, installed search, no ribbon entries');
@@ -156,6 +156,10 @@ try {
   await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
   await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && document.querySelector('input[type="password"]')?.placeholder.includes('已保存')`, 'Saved API credential did not restore after reload');
   if (!await evaluate(`document.querySelector('[data-setting="model"]').value==='gpt-6.1-sol' && document.querySelector('[data-connection="provider"]').value==='https://provider.example/v1'`)) throw new Error('API configuration did not survive reload');
+  await set('[data-field="prompt"]', '调整思考强度时保留的草稿');
+  await evaluate(`document.querySelector('.plugin-effort-menu summary').click(); document.querySelector('.plugin-effort-menu button[data-value="high"]').click()`);
+  await until(`document.querySelector('.plugin-effort-menu summary').textContent.includes('高') && document.querySelector('[data-setting="reasoning-effort"]').value==='high'`, 'Quick reasoning preference did not synchronize with settings');
+  if (!await evaluate(`document.querySelector('[data-field="prompt"]').value==='调整思考强度时保留的草稿' && document.getElementById('plugin-panel').dataset.runtime==='active'`)) throw new Error('Reasoning change restarted the agent or erased its draft');
   await evaluate(`document.getElementById('open-plugins').click()`); await cardClick('infinite.ai','禁用'); await enable('infinite.ai',3);
   await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
   await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && document.querySelector('input[type="password"]')?.placeholder.includes('已保存')`, 'Disabling or re-enabling erased saved credential');
@@ -186,6 +190,9 @@ try {
   if (!await evaluate(`window.pluginRequests.length === 0`)) throw new Error('IME composition sent the message');
   await evaluate(`document.querySelector('[data-field="prompt"]').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true}))`);
   await until(`document.querySelector('.plugin-extension-content')?.textContent.includes('只读回答')`, 'Chat did not complete through sandbox SDK');
+  if (!await evaluate(`window.pluginRequests[0].body.reasoning_effort==='high' && document.querySelector('.plugin-effort-menu summary').textContent.includes('高')`)) throw new Error('Reasoning preference was not sent or restored');
+  await evaluate(`document.querySelector('.plugin-effort-menu summary').click(); document.querySelector('.plugin-effort-menu button[data-value="auto"]').click()`);
+  checks.push('reasoning effort is adjustable beside the model, persists across reactivation, preserves drafts, and reaches model requests');
   if (!await evaluate(`window.InfiniteMarkdownEditor.getValue() === ${JSON.stringify('alpha\n\nbeta')} && !window.pluginRequests[0].body.tools.some(t => t.function.name === 'propose_edits') && !document.querySelector('.plugin-preview')?.textContent.includes('确认应用')`)) throw new Error('Chat obtained write capabilities');
   checks.push('Chat service rejects forged writes at SDK and host boundaries');
   await set('[data-field="prompt"]', '切换侧栏草稿');
@@ -206,7 +213,7 @@ try {
   const conversationShot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
   writeFileSync(join(output, 'agent-conversation.png'), Buffer.from(conversationShot.data, 'base64'));
   await send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
-  if (!await evaluate(`(() => { const box=document.querySelector('.plugin-node-composer').getBoundingClientRect(), row=document.querySelector('.plugin-node-composer > .plugin-node-row').getBoundingClientRect(); return box.height<=125 && row.height<=34 && !document.querySelector('.plugin-node-composer select') && document.querySelector('.word-shell').classList.contains('theme-dark') && getComputedStyle(document.getElementById('plugin-panel')).colorScheme==='dark'; })()`)) throw new Error('Composer is oversized or native light controls leak into dark theme');
+  if (!await evaluate(`(() => { const box=document.querySelector('.plugin-node-composer').getBoundingClientRect(), row=document.querySelector('.plugin-node-composer > .plugin-node-row').getBoundingClientRect(); return box.height<=125 && row.height<=56 && row.right<=box.right && !document.querySelector('.plugin-node-composer select') && document.querySelector('.word-shell').classList.contains('theme-dark') && getComputedStyle(document.getElementById('plugin-panel')).colorScheme==='dark'; })()`)) throw new Error('Composer is oversized or native light controls leak into dark theme');
   await evaluate(`window.InfinitePluginNative = async () => { throw new Error('模型响应超时，请重试或缩小任务范围'); }`);
   await set('[data-field="prompt"]', '超时回归'); await click('发送');
   await until(`!!document.querySelector('.plugin-node-notice[role="alert"]') && document.getElementById('plugin-panel').dataset.runtime==='active' && !document.querySelector('.plugin-stop:not([hidden])')`, 'Timeout did not leave a recoverable inline error');
@@ -231,8 +238,8 @@ try {
   await until(`window.pluginWaiting && document.querySelector('.plugin-node-timeline').textContent.includes('停止回归') && !!document.querySelector('.plugin-node-activity[data-status="running"]')`, 'User turn or progress missing while request is pending');
   await set('[data-field="prompt"]', '下一条草稿');
   const stopPosition = await evaluate(`document.querySelector('.plugin-stop').getBoundingClientRect().toJSON()`);
-  if (!stopPosition.width || Math.abs(stopPosition.x - sendPosition.x) > 1 || Math.abs(stopPosition.y - sendPosition.y) > 1
-    || await evaluate(`document.querySelector('[data-action="send"]').getClientRects().length`)) throw new Error('Stop did not replace Send in place');
+  if (!stopPosition.width || Math.abs(stopPosition.y - sendPosition.y) > 1
+    || !await evaluate(`document.querySelector('[data-action="send"]').getClientRects().length && document.querySelector('[data-action="send"]').getAttribute('aria-label')==='加入队列'`)) throw new Error('Queue and Stop are not both available while running');
   for (const type of ['mousePressed', 'mouseReleased']) {
     await send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, x: stopPosition.x + stopPosition.width / 2, y: stopPosition.y + stopPosition.height / 2 }, sessionId);
   }
@@ -302,12 +309,12 @@ try {
   await set('[data-field="prompt"]','测试逐步生成'); await click('发送');
   await until(`document.querySelector('.plugin-node-timeline').textContent.includes('流式小说草稿：') && !!document.querySelector('.plugin-stop:not([hidden])')`, 'Partial response did not appear before stream completion');
   if (!await evaluate(`(() => { const old=document.querySelector('.plugin-review-card'), next=[...document.querySelectorAll('.plugin-node-message[data-role="user"]')].find(node=>node.textContent.includes('测试逐步生成')); return old.parentNode.classList.contains('plugin-node-changes') && !!(old.compareDocumentPosition(next)&Node.DOCUMENT_POSITION_FOLLOWING); })()`)) throw new Error('An earlier change card moved below the next turn');
-  if (!await evaluate(`!document.querySelector('.plugin-node-details').open`)) throw new Error('Execution must start collapsed');
-  await evaluate(`(() => { window.liveInput=document.querySelector('[data-field="prompt"]'); window.liveStop=document.querySelector('.plugin-stop'); window.liveExecution=document.querySelector('.plugin-node-details'); window.liveExecution.querySelector('summary').click(); })()`);
+  if (!await evaluate(`!document.querySelector('[data-ui-id^="execution-"]').open`)) throw new Error('Execution must start collapsed');
+  await evaluate(`(() => { window.liveInput=document.querySelector('[data-field="prompt"]'); window.liveStop=document.querySelector('.plugin-stop'); window.liveExecution=document.querySelector('[data-ui-id^="execution-"]'); window.liveExecution.querySelector('summary').click(); })()`);
   await set('[data-field="prompt"]', '排队的后续消息');
   await evaluate(`window.liveInput.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}))`);
   await until(`document.querySelector('.plugin-node-timeline').textContent.includes('待发送 · 1') && !document.querySelector('[data-field="prompt"]').value`, 'Composer cannot queue a message while streaming');
-  if (!await evaluate(`window.liveInput===document.querySelector('[data-field="prompt"]') && window.liveStop===document.querySelector('.plugin-stop') && window.liveExecution===document.querySelector('.plugin-node-details') && window.liveExecution.open`)) throw new Error('Queue update replaced live controls or disclosure');
+  if (!await evaluate(`window.liveInput===document.querySelector('[data-field="prompt"]') && window.liveStop===document.querySelector('.plugin-stop') && window.liveExecution===document.querySelector('[data-ui-id^="execution-"]') && window.liveExecution.open`)) throw new Error('Queue update replaced live controls or disclosure');
   const disclosure = await evaluate(`(() => { const summary=window.liveExecution.querySelector('summary'); summary.scrollIntoView({block:'center'}); const box=summary.getBoundingClientRect(); return {x:box.x+15,y:box.y+box.height/2}; })()`);
   await send('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...disclosure},sessionId);
   await pause(120); // Cross the plugin's 100 ms preview throttle deterministically.
@@ -326,10 +333,10 @@ try {
   checks.push('streaming: live controls, queued follow-up, real mouse click across chunks, Chinese composition, collapsed thinking summaries');
   await evaluate(`window.pluginTickStream=null; window.pluginStreamAborted=false`);
   await set('[data-field="prompt"]', '中止流式回复'); await click('发送');
-  await until(`window.pluginTickStream && [...document.querySelectorAll('.plugin-node-message')].at(-1)?.textContent.includes('流式小说草稿：') && document.querySelector('[data-action="send"]').hidden`, 'Stop was unavailable mid-stream');
+  await until(`window.pluginTickStream && [...document.querySelectorAll('.plugin-node-message')].at(-1)?.textContent.includes('流式小说草稿：') && !document.querySelector('.plugin-stop').hidden && !document.querySelector('[data-action="send"]').hidden`, 'Stop or queue submission was unavailable mid-stream');
   await click('停止任务');
   await until(`window.pluginStreamAborted && document.querySelector('.plugin-stop').hidden && !document.querySelector('[data-action="send"]').hidden && [...document.querySelectorAll('.plugin-node-message')].at(-2)?.textContent.includes('流式小说草稿：')`, 'Stopping a partial response did not preserve text and restore Send');
-  checks.push('Stop replaces Send during generation and restores it after cancelling a partial response');
+  checks.push('Stop and queue submission coexist during generation, and cancellation preserves partial text');
   await evaluate(`(() => {
     window.resourceCalls=0;
     window.InfinitePluginNative=async request=>{
@@ -440,6 +447,79 @@ try {
   await evaluate(`document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]').click()`);
   await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('独立的第二段对话') && document.querySelector('[aria-label="历史会话"]')?.value === ${JSON.stringify(secondChat)}`, 'Active conversation was lost on host restart');
   checks.push('new and previous conversations retain their own messages and drafts, and the active transcript survives host restart');
+  await evaluate(`window.InfinitePluginNative=async request=>({choices:[{finish_reason:'stop',message:{content:'修订后的独立回复'}}]})`);
+  await set('[data-field="prompt"]', '未发送的第三条草稿');
+  await evaluate(`document.querySelector('.plugin-node-message[data-role="user"] button[data-action="edit-message"]').click()`);
+  await until(`document.querySelector('[data-field="edit-message"]')?.value==='独立的第二段对话'`, 'Inline edit did not load the original user message');
+  await set('[data-field="edit-message"]', '编辑后的第二段对话');
+  await evaluate(`document.querySelector('[data-field="edit-message"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))`);
+  await pause(100);
+  if (!await evaluate(`!!document.querySelector('[data-field="edit-message"]') && document.querySelector('[data-field="prompt"]').value==='未发送的第三条草稿'`)) throw new Error('Inline editing interfered with the composer');
+  await click('保存并重新生成');
+  await until(`document.querySelector('.plugin-node-timeline')?.textContent.includes('修订后的独立回复') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Edited message was not regenerated');
+  if (!await evaluate(`document.querySelector('[data-field="prompt"]').value==='未发送的第三条草稿' && !document.querySelector('.plugin-node-timeline').textContent.includes('独立的第二段对话')`)) throw new Error('Edit retained the old prompt or cleared the composer draft');
+  await evaluate(`document.querySelector('.plugin-node-message[data-role="assistant"] button[data-action="delete-message"]').click()`);
+  await click('确认删除');
+  await until(`!document.querySelector('.plugin-node-message[data-role="assistant"]')`, 'Deleting one reply failed to remove the assistant message');
+  await evaluate(`document.querySelector('.plugin-node-message[data-role="user"] button[data-action="regenerate-message"]').click()`);
+  await until(`document.querySelector('.plugin-node-message[data-role="assistant"]')?.textContent.includes('修订后的独立回复') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Regeneration did not restore the reply');
+  await evaluate(`document.querySelector('summary[aria-label="管理会话"]').click()`);
+  await set('[aria-label="搜索会话内容"]', '编辑后的第二段');
+  await until(`document.querySelectorAll('.plugin-history-title').length===1`, 'History search did not filter by transcript');
+  await evaluate(`document.querySelector('.plugin-history-row button[aria-label^="管理 "]').click()`);
+  await click('重命名');
+  await set('[aria-label="会话名称"]', '第二段 · 已重命名');
+  await click('保存名称');
+  await until(`document.querySelector('[aria-label="历史会话"] option:checked')?.textContent.includes('已重命名')`, 'Conversation title did not update');
+  await evaluate(`document.querySelector('summary[aria-label="管理会话"]').click()`);
+  checks.push('message editing, independent composer draft, reply deletion, regeneration and conversation search/rename');
+  // Use a fresh thread to exercise rollback on the real editor transaction path.
+  await evaluate(`document.querySelector('button[aria-label="新会话"]').click()`);
+  await until(`!document.querySelector('.plugin-node-message') && document.getElementById('plugin-panel').dataset.runtime==='active'`, 'Rollback fixture thread not ready');
+  await evaluate(`document.querySelector('.plugin-mode-bar > summary').click()`);
+  await click('Agent · 可修改');
+  await until(`document.querySelector('.plugin-mode-bar button[aria-pressed="true"]')?.textContent==='Agent · 可修改' && document.getElementById('plugin-panel').dataset.runtime==='active'`, 'Rollback Agent mode not ready');
+  await chooseScope('document');
+  await evaluate(`document.querySelector('.plugin-approval-menu > summary').click()`);
+  await click('自动批准普通修改');
+  const originalRollbackSource = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
+  await evaluate(`(() => {
+    window.rollbackRequests=[];
+    const call=(before,after,id)=>({choices:[{message:{content:null,tool_calls:[{id,type:'function',function:{name:'propose_edits',arguments:JSON.stringify({summary:'连续修订',edits:[{before,after,at:null}]})}}]}}]});
+    const replies=[call('BETA','TEST','rollback-1'),call('TEST','DONE','rollback-2'),{choices:[{finish_reason:'stop',message:{content:'两组修改已应用'}}]}];
+    window.InfinitePluginNative=async request=>{window.rollbackRequests.push(request);return replies.shift()};
+  })()`);
+  await set('[data-field="prompt"]', '连续修改两次'); await click('发送');
+  await until(`window.InfiniteMarkdownEditor.getValue().includes('DONE') && !document.querySelector('.plugin-stop:not([hidden])') && document.querySelector('.plugin-node-message[data-role="assistant"]')?.textContent.includes('两组修改已应用')`, 'Rollback fixture changes were not applied');
+  const changedRollbackSource = await evaluate(`window.InfiniteMarkdownEditor.getValue()`);
+  await evaluate(`window.InfinitePluginNative=async request=>{window.rollbackSourceAtRequest=window.InfiniteMarkdownEditor.getValue();return {choices:[{finish_reason:'stop',message:{content:'撤销后重新生成完成'}}]}}`);
+  await evaluate(`document.querySelector('.plugin-node-message[data-role="assistant"] button[data-action="regenerate-message"]').click()`);
+  await until(`!!document.querySelector('button[data-action="confirm-turn-undo"]')`, 'User was not offered the rollback choice');
+  await click('撤销正文修改并重新生成');
+  await until(`window.InfiniteMarkdownEditor.getValue()===${JSON.stringify(originalRollbackSource)} && window.rollbackSourceAtRequest===${JSON.stringify(originalRollbackSource)} && document.querySelector('.plugin-node-message[data-role="assistant"]')?.textContent.includes('撤销后重新生成完成') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Rollback did not finish before model regeneration');
+  await evaluate(`document.getElementById('title-undo').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue()===${JSON.stringify(changedRollbackSource)}`, 'Undo of the composed rollback was not one editor transaction');
+  await until(`window.InfiniteMarkdownEditor.historyStatus().redo && window.InfiniteMarkdownEditor.getScheduler().editRevision===window.InfiniteMarkdownEditor.getRevision()`, 'Rollback undo did not settle');
+  await pause(300);
+  await evaluate(`document.getElementById('title-redo').click()`);
+  await until(`window.InfiniteMarkdownEditor.getValue()===${JSON.stringify(originalRollbackSource)}`, 'Redo of the composed rollback changed unrelated text');
+  checks.push('conversation rollback: explicit user choice, two overlapping edits undone before regeneration, unified editor undo/redo');
+  await pause(1100); // Let the preceding burst of mocked tool calls clear the host's one-second RPC limit.
+  await evaluate(`document.querySelector('button[aria-label="新会话"]').click()`);
+  await until(`!document.querySelector('.plugin-node-message') && document.getElementById('plugin-panel').dataset.runtime==='active'`, 'Search fixture thread not ready');
+  await evaluate(`(() => {
+    window.nativeSearchRequests=[];
+    window.InfinitePluginNative=async request=>{
+      window.nativeSearchRequests.push({url:request.url,body:request.body,hasProviderKey:request.key==='browser-test-secret'});
+      if (request.url.endsWith('/responses')) return {status:'completed',output:[{type:'web_search_call',status:'completed'},{type:'message',content:[{type:'output_text',text:'官方指南',annotations:[{type:'url_citation',title:'OSCOLA',url:'https://www.law.ox.ac.uk/oscola'}]}]}]};
+      if (window.nativeSearchRequests.length===1) return {choices:[{message:{content:null,tool_calls:[{id:'native-web',type:'function',function:{name:'web_search',arguments:JSON.stringify({query:'OSCOLA official guide'})}}]}}]};
+      return {choices:[{finish_reason:'stop',message:{content:'已查证牛津大学官方来源'}}]};
+    };
+  })()`);
+  await set('[data-field="prompt"]', '联网查询 OSCOLA'); await click('发送');
+  await until(`document.querySelector('.plugin-node-message[data-role="assistant"]')?.textContent.includes('已查证牛津大学官方来源') && !document.querySelector('.plugin-stop:not([hidden])')`, 'Native search did not finish');
+  if (!await evaluate(`window.nativeSearchRequests.length===3 && window.nativeSearchRequests[1].url==='https://provider.example/v1/responses' && window.nativeSearchRequests[1].hasProviderKey && window.nativeSearchRequests[1].body.store===false && window.nativeSearchRequests[1].body.tools[0].type==='web_search' && window.nativeSearchRequests[2].body.messages.at(-1).content.includes('https://www.law.ox.ac.uk/oscola') && window.InfiniteMarkdownEditor.getValue()===${JSON.stringify(originalRollbackSource)}`)) throw new Error('Native search did not reuse provider credential, return cited result or preserve the document');
+  checks.push('native web search uses the saved AI API credential, returns annotated source links and needs no Tavily key');
   await evaluate(`document.getElementById('open-plugins').click()`);
   await cardClick('infinite.ai', '禁用');
   await until(`!document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]') && !!document.getElementById('open-plugins') && document.querySelector('.file-sidebar').dataset.panel === 'extensions'`, 'Disabling did not remove activity while retaining manager');
@@ -458,7 +538,7 @@ try {
     let version='';
     async function render(result=''){await sdk.ui.render('workspace',{type:'stack',children:[{type:'text',text:result||'通用 Workspace 接口'},...['create','update','remove'].map((id,i)=>({type:'button',text:['创建包内文件','更新包内文件','删除包内文件'][i],action:id}))]});}
     sdk.ui.onAction('create',async()=>{await sdk.package.status();await sdk.package.write('notes/api-test.txt','非 AI 插件创建',null);let file=await sdk.package.read('notes/api-test.txt');version=file.version;await sdk.package.write('data/raw.bin','AP8E',null,'base64');const binary=await sdk.package.read('data/raw.bin','base64');await sdk.package.delete('data/raw.bin',binary.version);await render('创建成功：'+file.content+'，二进制：'+binary.content);});
-    sdk.ui.onAction('update',async()=>{await sdk.package.write('notes/api-test.txt','更新后的包内内容',version);version=(await sdk.package.read('notes/api-test.txt')).version;await render('更新成功');});
+    sdk.ui.onAction('update',async()=>{await sdk.package.status();await sdk.package.write('notes/api-test.txt','更新后的包内内容',version);version=(await sdk.package.read('notes/api-test.txt')).version;await render('更新成功');});
     sdk.ui.onAction('remove',async()=>{await sdk.package.delete('notes/api-test.txt',version);await render('删除成功');});await render();}};`;
   const workspaceManifest = {apiVersion:2,id:'example.workspace',name:'Workspace API',version:'1.0.0',description:'非 AI 的公共 workspace 接口测试',engines:{infinite:'^2.0.0'},permissions:['package.read','package.write'],panels:[{id:'workspace',title:'Workspace',icon:'puzzle',modes:[{id:'read',title:'只读',access:'read'},{id:'edit',title:'可修改',access:'propose'}]}]};
   const workspacePackage = {format:'infinite-plugin',formatVersion:2,manifest:workspaceManifest,entry:'plugin.js',files:{'plugin.js':workspaceSource},integrity:{'plugin.js':createHash('sha256').update(workspaceSource).digest('hex')}};
@@ -479,8 +559,10 @@ try {
   await evaluate(`window.InfiniteSidebar.open('files')`);
   await until(`!!document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]')`,'Created file missing from shared package explorer');
   await evaluate(`document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]').click()`);
-  await until(`document.querySelector('.explorer-package-preview textarea')?.value==='非 AI 插件创建'`,'Package explorer preview differs from SDK state');
-  await evaluate(`document.querySelector('.explorer-package-preview header button').click();document.querySelector('#plugin-contributions [data-plugin="example.workspace"]').click()`);
+  await until(`document.querySelector('.package-member-surface[data-member-path="notes/api-test.txt"] .package-text-editor')?.value==='非 AI 插件创建'`,'Package explorer preview differs from SDK state');
+  await evaluate(`document.querySelector('[data-member-tab="notes/api-test.txt"] .document-tab-close').click()`);
+  await until(`!document.querySelector('.package-member-surface') && !!document.querySelector('.ProseMirror,.cm-editor')`, 'Document did not reopen after member tab closed');
+  await evaluate(`document.querySelector('#plugin-contributions [data-plugin="example.workspace"]').click()`);
   await click('更新包内文件');await until(`document.querySelector('.plugin-extension-content').textContent.includes('更新成功')`,'Workspace overwrite failed');
   await click('删除包内文件');await until(`document.querySelector('.plugin-extension-content').textContent.includes('删除成功') && !document.querySelector('.explorer-package-file[data-package-path="notes/api-test.txt"]')`,'Workspace delete failed');
   await evaluate(`document.getElementById('open-plugins').click()`);await cardClick('example.workspace','卸载');
@@ -520,10 +602,10 @@ try {
   await send('Page.reload', {}, sessionId);
   await until(`document.getElementById('plugin-panel')?.dataset.mounted === 'true'`, 'Host reload failed');
   await evaluate(`document.getElementById('open-plugins').click()`);
-  await until(`document.querySelectorAll('.plugin-card').length === 1`, 'Uninstalled catalog package was reinstalled');
+  await until(`document.querySelectorAll('.plugin-card').length === 2`, 'Uninstalled catalog package was reinstalled');
   if (!await evaluate(`!!document.querySelector('.plugin-card[data-plugin="example.document-tools"]') && !document.querySelector('#plugin-contributions [data-plugin="infinite.ai"]')`)) throw new Error('Host still depends on AI package');
   checks.push('AI uninstall persists across app reload; editor and manager remain available');
-  if (!await evaluate(`(() => {const saved=JSON.parse(localStorage.getItem('infinite-editor.plugins.v2')),entry=saved.entries[0],expected=JSON.parse(localStorage.getItem('infinite-editor.migration-test'));return entry.package.formatVersion===2 && entry.enabled===expected.enabled && JSON.stringify(entry.grants)===JSON.stringify(expected.grants) && saved.removed.includes('infinite.ai');})()`)) throw new Error('Automatic migration lost extension state');
+  if (!await evaluate(`(() => {const saved=JSON.parse(localStorage.getItem('infinite-editor.plugins.v2')),entry=saved.entries.find(item=>item.package.manifest.id==='example.document-tools'),expected=JSON.parse(localStorage.getItem('infinite-editor.migration-test'));return entry.package.formatVersion===2 && entry.enabled===expected.enabled && JSON.stringify(entry.grants)===JSON.stringify(expected.grants) && saved.removed.includes('infinite.ai');})()`)) throw new Error('Automatic migration lost extension state');
   await evaluate(`document.querySelector('#plugin-contributions [data-plugin="example.document-tools"]').click()`);
   await until(`document.getElementById('plugin-panel').dataset.runtime==='active' && !!document.querySelector('[data-action="inspect"]')`,'Migrated extension required reinstall or enabling');
   checks.push('v1 installed package automatically migrates on reload, preserving enablement, grants and uninstall markers without running old code');

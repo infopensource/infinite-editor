@@ -143,12 +143,19 @@ export function createExtensionAPI({ metadata, rpc, host, target = globalThis, c
     env: { appName: 'Infinite Editor', language: target.document?.documentElement.lang || 'zh-CN', uiKind: 1 },
   };
   const context = {
+    hasPermission(permission) { assertCurrent(); return host?.registry?.entries.get(metadata.pluginId)?.grants.includes(permission) ?? false; },
     subscriptions, api, extensionMode: 1, extensionPath: metadata.pluginId,
     extensionUri: new Uri('infinite-extension', metadata.pluginId, '/'),
     globalState: memento('global'), workspaceState: memento('workspace'),
     asAbsolutePath: path => new Uri('infinite-extension', metadata.pluginId, `/${path}`).toString(),
     get extension() { return api.extensions.getExtension(metadata.pluginId); },
   };
+  if (host && target.InfinitePluginNative?.spawnClaude) {
+    api.network.claude = (connection, body, session, onTool, onProgress, signal) => {
+      assertCurrent();
+      return host.runClaude(metadata.pluginId, connection, structuredClone(body), session, { onTool, onProgress, signal });
+    };
+  }
   api.process = backendAPI({ target, api, metadata, own, current });
   let previousDocument = api.window.activeTextEditor?.document;
   return {

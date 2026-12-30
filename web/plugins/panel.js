@@ -4,7 +4,8 @@ import { createAttachmentViewer } from './attachment_view.js';
 import { readAttachment } from './attachments.js';
 import { createReviewRenderer } from './review.js';
 import { createManager } from './manager.js';
-import { createPluginSettings } from './settings.js';
+import { createPluginSettings, reasoningEffortLabel } from './settings.js';
+import { createConversationHistoryMenu } from './conversation_history.js';
 const input = (type, value = '') => { const el = node('input', null, { type, autocomplete: 'off' }); el.value = value; return el; };
 export function createPluginPanel({ target, root, host, registry, connections, catalog, onDispose }) {
   let selected = null, selectedPanel = null, view = 'manager', treeReference = null, scheduled = false, disposed = false, noticeReference, contributionsSignature = '';
@@ -18,12 +19,12 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   async function switchConversation(nextId) {
     const id = selected;
     if (!id || host.state(id).status !== 'active') return;
-    const draft = content.querySelector('textarea')?.value || '';
+    const draft = content.querySelector('.plugin-node-composer textarea')?.value || '';
     attachmentViewer.close(); treeReference = null;
     const restored = await host.switchConversation(id, nextId, draft);
     if (selected !== id || view !== 'extension') return;
     draw();
-    const prompt = content.querySelector('textarea');
+    const prompt = content.querySelector('.plugin-node-composer textarea');
     if (prompt) {
       prompt.value = restored;
       prompt.dispatchEvent(new target.Event('input', { bubbles: true }));
@@ -32,14 +33,31 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   }
   historySelect.addEventListener('change', () => safe(() => switchConversation(historySelect.value)));
   const newSession = iconButton('plus', '新会话', () => safe(() => switchConversation(null)));
+  const historyMenu = createConversationHistoryMenu({
+    getHistory: () => selected ? host.conversationHistory(selected) : null,
+    select: switchConversation,
+    manage: async (action, id, value) => {
+      const owner = selected, draft = content.querySelector('.plugin-node-composer textarea')?.value || '';
+      if (!owner) return;
+      const restored = await host.manageConversation(owner, action, id, value, draft);
+      if (selected !== owner || view !== 'extension') return;
+      if (restored != null) {
+        treeReference = null; draw();
+        const prompt = content.querySelector('.plugin-node-composer textarea');
+        if (prompt) { prompt.value = restored; prompt.dispatchEvent(new target.Event('input', { bubbles: true })); }
+      }
+    },
+    safe,
+  });
+
   const settingsToggle = iconButton('settings', '连接与插件设置', () => {
     const settings = controls.querySelector('.plugin-settings'); if (settings) { settings.hidden = !settings.hidden; if (!settings.hidden) { settings.loadModels?.(); settings.querySelector('input')?.focus(); } }
   });
   const refresh = iconButton('refresh', '刷新插件列表', () => manager.draw());
-  headerActions.append(newSession, settingsToggle, refresh, iconButton('close', '隐藏侧栏', close)); header.append(heading, historySelect, headerActions);
+  headerActions.append(newSession, historyMenu.element, settingsToggle, refresh, iconButton('close', '隐藏侧栏', close)); header.append(heading, historySelect, headerActions);
   const extension = node('div', null, { class: 'plugin-assistant' });
   const controls = node('div', null, { class: 'plugin-controls' }), content = node('div', null, { class: 'plugin-panel-content' }), review = node('div', null, { class: 'plugin-review-fallback' });
-  let accessBar, stopButton, attachmentMenu, approvalMenu, pointerHeld = false;
+  let accessBar, stopButton, attachmentMenu, approvalMenu, effortMenu, pointerHeld = false;
   const attachmentChips = node('div', null, { class: 'plugin-attachment-chips', 'aria-label': '本条消息的附件' });
   let attachmentSignature = '';
   const holdPointer = () => { pointerHeld = true; };
@@ -80,13 +98,13 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   host.showExtension = showExtension;
   function contributions() {
     const rail = document.getElementById('plugin-contributions'); if (!rail) return;
-    const items = [...registry.entries].filter(([, entry]) => entry.enabled);
+    const items = [...registry.entries].filter(([, entry]) => entry.enabled && entry.package.manifest.panels?.length);
     const signature = items.map(([id, entry]) => `${id}:${entry.package.integrity['plugin.js']}:${JSON.stringify(entry.package.manifest.panels)}`).join('|');
     if (signature !== contributionsSignature) {
       contributionsSignature = signature; rail.replaceChildren();
       for (const [id, entry] of items) {
-        const manifest = entry.package.manifest, panels = manifest.panels ?? [];
-        for (const panel of panels.length ? panels : [{ id: '', title: manifest.name }]) {
+        const manifest = entry.package.manifest, panels = manifest.panels;
+        for (const panel of panels) {
           const el = iconButton(panel.icon || 'puzzle', panels.length > 1 ? `${manifest.name} · ${panel.title}` : manifest.name, () => safe(async () => {
             if (view === 'extension' && selected === id && selectedPanel === panel.id && !root.hidden) { close(); return; }
             const command = manifest.commands?.find(c => c.panel === panel.id && c.locations?.some(p => ['sidebar', 'toolbar'].includes(p)));
@@ -100,7 +118,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     for (const el of rail.children) { const active = activeView === 'plugin' && view === 'extension' && el.dataset.plugin === selected && el.dataset.panel === selectedPanel; el.classList.toggle('active', active); el.setAttribute('aria-pressed', String(active)); }
   }
   function drawControls() {
-    accessBar?.remove(); stopButton?.remove(); attachmentMenu?.remove(); approvalMenu?.remove(); controls.replaceChildren(); if (!selected || !registry.entries.has(selected)) return;
+    accessBar?.remove(); stopButton?.remove(); attachmentMenu?.remove(); approvalMenu?.remove(); effortMenu?.remove(); effortMenu = undefined; controls.replaceChildren(); if (!selected || !registry.entries.has(selected)) return;
     const owner = selected, manifest = host.manifest(owner), state = host.state(owner), panel = host.panel(owner, selectedPanel);
     if (panel.type) { accessBar = stopButton = attachmentMenu = approvalMenu = undefined; return; }
     const menu = (title, label, choices, selectedValue, choose) => {
@@ -141,6 +159,23 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     approvalMenu.classList.add('plugin-approval-menu'); approvalMenu.querySelector('summary').prepend(icon('shield', 13));
     if (!['document.propose', 'package.write', 'files.write'].some(permission => manifest.permissions.includes(permission))) approvalMenu.hidden = true;
     controls.append(attachmentMenu, approvalMenu);
+    const effort = manifest.settings?.find(spec => spec.id === 'reasoning-effort' && spec.type === 'select');
+    if (effort) {
+      const selectedEffort = connections.getConfig(manifest).settings[effort.id];
+      effortMenu = menu('思考·' + reasoningEffortLabel(selectedEffort), '思考强度', effort.options.map(id => ({ id, title: reasoningEffortLabel(id) })), selectedEffort, value => {
+        const next = connections.getConfig(manifest); next.settings[effort.id] = value;
+        // Update only a non-secret preference. The running turn keeps its
+        // original settings, and the next queued or manual turn reads the new value.
+        connections.saveConfig(manifest, next);
+        const control = controls.querySelector('[data-setting="reasoning-effort"]');
+        if (control) control.value = value;
+        host.changed();
+      });
+      effortMenu.classList.add('plugin-effort-menu');
+      effortMenu.querySelector('.plugin-access-options').append(node('small', '下一条请求生效。具体支持的强度取决于当前模型。'));
+      controls.append(effortMenu);
+    }
+
 
     const settings = createPluginSettings({ manifest, connections,
       onSave: async () => {
@@ -187,7 +222,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   function draw(force = false) {
     if (disposed) return;
     if (view === 'extension' && (!selected || !registry.entries.get(selected)?.enabled)) { view = 'manager'; selected = null; selectedPanel = null; content.replaceChildren(); review.replaceChildren(); open(); }
-    historySelect.hidden = view !== 'extension';
+    historySelect.hidden = historyMenu.element.hidden = view !== 'extension';
     newSession.hidden = settingsToggle.hidden = view !== 'extension'; refresh.hidden = view !== 'manager';
     contributions(); manager.element.hidden = view !== 'manager'; extension.hidden = view !== 'extension';
     if (view === 'manager') {
@@ -197,11 +232,12 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     }
     const state = host.state(selected); root.dataset.runtime = state.status; heading.textContent = host.manifest(selected).name;
     const history = host.conversationHistory(selected);
-    historySelect.hidden = !history;
+    historySelect.hidden = historyMenu.element.hidden = !history;
+    historyMenu.refresh();
     newSession.disabled = state.status !== 'active';
     if (history && historyOptions !== history.options) {
       historyOptions = history.options;
-      historySelect.replaceChildren(...history.options.map(item => node('option', item.title, { value: item.id })));
+      historySelect.replaceChildren(...history.options.filter(item => !item.archived || item.id === history.id).map(item => node('option', (item.pinned ? '★ ' : '') + item.title, { value: item.id })));
       historySelect.value = history.id;
     }
     const credentials = (host.manifest(selected).connections ?? []).map(c => connections.hasKey(selected, c.id)).join(',');
@@ -210,6 +246,13 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     if (approvalMenu) {
       approvalMenu.querySelector('summary span').textContent = state.approval === 'auto' ? '自动批准' : '审阅';
       for (const option of approvalMenu.querySelectorAll('button[data-value]')) option.setAttribute('aria-pressed', String(option.dataset.value === state.approval));
+    }
+    if (effortMenu) {
+      const value = connections.getConfig(host.manifest(selected)).settings['reasoning-effort'];
+      const summary = effortMenu.querySelector('summary');
+      summary.querySelector('span').textContent = '思考·' + reasoningEffortLabel(value);
+      summary.title = '思考强度：' + reasoningEffortLabel(value) + '（下一条请求生效）';
+      for (const option of effortMenu.querySelectorAll('button[data-value]')) option.setAttribute('aria-pressed', String(option.dataset.value === value));
     }
     const nativeView = state.nativeViews.get(selectedPanel);
     const tree = state.trees.get(selectedPanel), oldTimeline = content.querySelector('.plugin-node-timeline'), scrollTop = oldTimeline?.scrollTop || 0;
@@ -227,7 +270,10 @@ export function createPluginPanel({ target, root, host, registry, connections, c
           try {
             const submit = tree.type === 'conversation' && tree.children[1].children.some(item => item.type === 'row' ? item.children.some(child => child.shortcut && child.action === action) : item.shortcut && item.action === action);
             if (submit) payload.context = host.captureSendContext(owner);
-            await host.invoke(owner, 'action', action, payload);
+            const result = ['confirm-turn-undo', 'save-edit-undo'].includes(action)
+              ? await host.undoConversationTurn(owner, action, payload)
+              : await host.invoke(owner, 'action', action, payload);
+            if (result?.switchConversation && selected === owner && state.generation === generation) await switchConversation(result.switchConversation);
           }
           catch (error) { if (state.generation === generation) notify(error); }
         }, content, { attachments: token => state.attachments.read(token), openAttachment: item => attachmentViewer.open(item) }); if (content.firstChild !== next) content.replaceChildren(next); next.restoreFocus();
@@ -244,6 +290,7 @@ export function createPluginPanel({ target, root, host, registry, connections, c
     if (composer && accessBar) {
       const row = composer.querySelector('.plugin-node-row');
       if (row) {
+        row.classList.toggle('plugin-composer-with-effort', !!effortMenu);
         if (accessBar.parentNode !== row) row.prepend(accessBar);
         if (attachmentMenu.parentNode !== row) row.prepend(attachmentMenu);
         if (approvalMenu.parentNode !== row) accessBar.after(approvalMenu);
@@ -255,14 +302,18 @@ export function createPluginPanel({ target, root, host, registry, connections, c
           if (existing) { existing.textContent = modelText.textContent; existing.title = modelChip.title; } else modelText.after(modelChip);
           modelText.hidden = true;
         }
+        if (effortMenu && effortMenu.parentNode !== row) {
+          const chip = row.querySelector('.plugin-model-chip');
+          if (chip) chip.after(effortMenu); else row.append(effortMenu);
+        }
         const send = row.querySelector('.plugin-submit[data-action]');
         if (send) {
-          send.hidden = state.pending > 0;
+          send.hidden = false;
           if (send.nextSibling !== stopButton) send.after(stopButton);
         } else if (stopButton.parentNode !== row) row.append(stopButton);
       }
     }
-    else if (accessBar && accessBar.parentNode !== controls) controls.prepend(accessBar);
+    else if (accessBar && accessBar.parentNode !== controls) { controls.prepend(accessBar); if (effortMenu) controls.append(effortMenu); }
     if (stopButton) stopButton.hidden = !state.pending;
     drawAttachments(selected, state, composer);
     drawReview(selected, state); if (timeline && review.parentNode !== timeline) timeline.append(review); else if (!timeline && review.parentNode !== extension) extension.append(review);
@@ -277,12 +328,12 @@ export function createPluginPanel({ target, root, host, registry, connections, c
   };
   host.changed = schedule; registry.changed = schedule;
   const click = event => {
-    for (const menu of root.querySelectorAll('.plugin-access-menu[open]')) if (!menu.contains(event.target)) menu.open = false;
+    for (const menu of root.querySelectorAll('.plugin-access-menu[open], .plugin-history-menu[open]')) if (!menu.contains(event.target)) menu.open = false;
     if (event.target.closest('#open-plugins')) { showManager(!target.InfiniteSidebar); }
   };
   const sidebarChanged = event => { if (event.detail === 'extensions') showManager(false); else contributions(); };
   const sidebarReady = () => contributions();
-  const escape = event => { if (event.key !== 'Escape') return; const menu = root.querySelector('.plugin-access-menu[open]'); if (menu) { menu.open = false; event.stopPropagation(); return; } const settings = controls.querySelector('.plugin-settings:not([hidden])'); if (settings) { settings.hidden = true; event.stopPropagation(); } else close(); };
+  const escape = event => { if (event.key !== 'Escape') return; const menu = root.querySelector('.plugin-access-menu[open], .plugin-history-menu[open]'); if (menu) { menu.open = false; event.stopPropagation(); return; } const settings = controls.querySelector('.plugin-settings:not([hidden])'); if (settings) { settings.hidden = true; event.stopPropagation(); } else close(); };
   document.addEventListener('click', click); document.addEventListener('infinite:sidebar-changed', sidebarChanged); document.addEventListener('infinite:sidebar-ready', sidebarReady); root.addEventListener('keydown', escape);
   root.addEventListener('compositionend', schedule);
   draw(true);

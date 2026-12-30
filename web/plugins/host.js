@@ -146,6 +146,77 @@ export class PluginHost {
     await this.activate(id);
     return draft;
   }
+  // User-facing rollback is deliberately host-only. It is not an SDK RPC
+  // or a model tool, and every referenced record must belong to this plugin
+  // and the currently open document.
+  rollbackConversationChanges(id, info) {
+    this.registry.require(id, 'document.read');
+    const state = this.state(id);
+    if (state.status !== 'active' || state.pending) fail('请先停止当前任务');
+    if (!info || info.unknown || !Array.isArray(info.ids) || !info.ids.length || info.ids.length > 128) fail('修改记录不完整，无法安全撤销');
+    const snapshot = this.editor.snapshot();
+    for (const changeId of info.ids) {
+      const record = this.changes.get(changeId);
+      if (!record || record.owner !== id || record.documentRevision !== snapshot.documentRevision) fail('部分修改记录已失效或不属于当前文档，未撤销任何修改');
+    }
+    this.applying = id;
+    let result;
+    try {
+      result = this.changes.revertMany(info.ids, {
+        getSnapshot: () => this.editor.snapshot(),
+        apply: (expected, edits) => this.editor.apply(expected, edits),
+      });
+    } finally { this.applying = null; }
+    if (result.changed) {
+      // We suppressed this owner's document.changed event while committing the
+      // undo. Refresh its capabilities before invoking the replacement turn.
+      state.sessions.clear(); state.packageSession = null; state.fileWorkspace = null;
+      state.proposals.clear(); this.changes.invalidate(id);
+    }
+    for (const [changeId, review] of state.reviews) {
+      const record = this.changes.get(changeId);
+      if (record) state.reviews.set(changeId, { ...review, status: record.status });
+    }
+    this.changed();
+    return result;
+  }
+
+  async undoConversationTurn(id, action, payload) {
+    const history = this.conversationHistory(id);
+    if (!history?.rollbackPlan || !['confirm-turn-undo', 'save-edit-undo'].includes(action)) fail('撤销操作不可用');
+    const info = history.rollbackPlan(action, payload);
+    this.rollbackConversationChanges(id, info);
+    // Only mutate the transcript once every selected inverse has committed.
+    return this.invoke(id, 'action', action === 'save-edit-undo' ? 'save-edit' : 'confirm-turn', payload);
+  }
+
+  async manageConversation(id, action, threadId, value, draft = '') {
+    const state = this.state(id), generation = state.generation;
+    const history = this.conversationHistory(id);
+    if (!history?.manage || !history.options.some(item => item.id === threadId)) fail('会话不存在');
+    if (state.pending) fail('请先停止当前任务');
+    if (action === 'delete-undo') {
+      if (!history.changeInfo) fail('撤销操作不可用');
+      this.rollbackConversationChanges(id, history.changeInfo(threadId));
+      action = 'delete';
+    }
+    const nextId = await history.manage(action, threadId, value);
+    if (state.generation !== generation) fail('会话已切换');
+    let restored = null;
+    if (action === 'fork' && nextId) restored = await this.switchConversation(id, nextId, draft);
+    else if (action === 'delete') {
+      if (threadId === history.id) {
+        const next = history.options.find(item => item.id !== threadId && !item.archived);
+        restored = await this.switchConversation(id, next?.id || null, '');
+      }
+      state.conversationSessions?.delete(threadId);
+    } else if (action === 'archive' && threadId === history.id && history.options.find(item => item.id === threadId)?.archived) {
+      const next = history.options.find(item => item.id !== threadId && !item.archived);
+      restored = await this.switchConversation(id, next?.id || null, draft);
+    }
+    this.changed();
+    return restored;
+  }
   async configureAccess(id, { mode, scope }) {
     const state = this.state(id), panel = this.panel(id, state.panel);
     if (!(panel.modes ?? [defaultMode(panel)]).some(m => m.id === mode) || !['selection', 'document'].includes(scope)) fail('未知访问模式或范围');
@@ -192,6 +263,35 @@ export class PluginHost {
     }
     return session;
   }
+  async runClaude(id, connection, body, session, callbacks) {
+    const manifest = this.registry.require(id, 'network').package.manifest;
+    const state = this.state(id), generation = state.generation;
+    if (state.status !== 'active' || state.network.size >= 4) fail('插件网络会话不可用');
+    if (typeof callbacks.onTool !== 'function' || typeof callbacks.onProgress !== 'function') fail('Claude Agent 回调无效');
+    if (session == null && (!Array.isArray(body?.tools) || body.tools.length)) fail('无文档会话时不能使用 Claude 文档工具');
+    const controller = new AbortController();
+    const check = () => {
+      if (controller.signal.aborted || state.generation !== generation) fail('请求已取消');
+      if (session != null) this.requireSession(id, session);
+    };
+    check();
+    state.network.add(controller);
+    const abort = () => controller.abort();
+    callbacks.signal?.addEventListener('abort', abort, { once: true });
+    if (callbacks.signal?.aborted) abort();
+    try {
+      const answer = await this.connections.claude(manifest, connection, body, {
+        signal: controller.signal,
+        onProgress: async update => { check(); await callbacks.onProgress(update); },
+        onTool: async call => { check(); if (session == null) fail('连接测试不能调用文档工具'); const result = await callbacks.onTool(call); check(); return result; },
+      });
+      check();
+      return answer;
+    } finally {
+      callbacks.signal?.removeEventListener('abort', abort);
+      state.network.delete(controller);
+    }
+  }
   async rpc(id, generation, method, args) {
     const manifest = this.registry.require(id).package.manifest, state = this.state(id);
     if (state.generation !== generation || !['active', 'activating'].includes(state.status)) fail('插件能力已撤销');
@@ -199,13 +299,14 @@ export class PluginHost {
     const now = Date.now(); state.callTimes = state.callTimes.filter(time => now - time < 1000);
     if (state.callTimes.length >= 128) fail('插件调用过于频繁'); state.callTimes.push(now);
     let result;
-    if (['changes.get', 'changes.list', 'changes.show', 'changes.hide'].includes(method)) {
+    if (['changes.get', 'changes.list', 'changes.show', 'changes.hide', 'changes.discard'].includes(method)) {
       this.registry.require(id, 'document.read'); fields(args, method === 'changes.list' || method === 'changes.hide' ? [] : method === 'changes.show' ? ['id', 'hunk'] : ['id']);
       const own = item => item && item.owner === id && item.generation === generation && item.scope === state.scope;
       if (method === 'changes.list') result = this.changes.list(id).filter(own);
       else if (method === 'changes.hide') { if (this.changes.active && !own(this.changes.get(this.changes.active))) fail('修改记录不属于当前插件会话'); this.changes.hide(); result = null; }
       else { const item = this.changes.get(args.id); if (!own(item)) fail('修改记录不属于当前插件会话');
-        if (method === 'changes.show') { if (args.hunk != null && (!Number.isInteger(args.hunk) || args.hunk < 0 || args.hunk >= item.edits.length)) fail('修改位置无效'); result = this.changes.show(args.id, args.hunk || 0); } else result = item;
+        if (method === 'changes.discard') { if (item.status === 'pending' && state.proposals.has(args.id)) this.discard(id, args.id); result = null; }
+        else if (method === 'changes.show') { if (args.hunk != null && (!Number.isInteger(args.hunk) || args.hunk < 0 || args.hunk >= item.edits.length)) fail('修改位置无效'); result = this.changes.show(args.id, args.hunk || 0); } else result = item;
       }
     } else if (method === 'attachments.read') {
       fields(args, ['context']); this.registry.require(id, 'document.read'); result = state.attachments.read(args.context);
@@ -327,6 +428,11 @@ export class PluginHost {
           result = { events: batch.map(p => p.event), done: stream.done && !stream.queue.length && !stream.error };
         } finally { stream.busy = false; }
       }
+    } else if (method === 'network.status') {
+      this.registry.require(id, 'network');
+      fields(args, ['connection']);
+      if (!this.connections.declarations(manifest).some(connection => connection.id === args.connection)) fail('插件无权访问此连接');
+      result = { configured: this.connections.hasKey(id, args.connection) };
     } else if (method === 'network.request') {
       this.registry.require(id, 'network');
       if (state.network.size >= 4) fail('插件网络并发请求过多');
@@ -393,7 +499,7 @@ export class PluginHost {
     state.proposals.clear(); state.reviews.set(proposalId, record);
     if (state.reviews.size > 8) state.reviews.delete(state.reviews.keys().next().value);
     this.registry.log('确认应用', id, `${edits.length} 处；一个撤销事务`);
-    state.notice = '已应用，可用 Ctrl+Z 整组撤销、Ctrl+Y 重做';
+    state.notice = '已应用，可用 Ctrl+Z 整组撤销、Ctrl+Shift+Z 重做';
     this.event(id, 'proposal.applied', { count: edits.length, automatic }); this.changed(); return result;
   }
   discard(id, proposalId) {

@@ -3,7 +3,7 @@ import { renderMessageMarkdown } from './markdown.js';
 import { renderAttachmentGallery } from './attachment_view.js';
 import { icon } from './icons.js';
 const TYPES = ['stack', 'row', 'text', 'heading', 'pre', 'button', 'textarea', 'input', 'select', 'details', 'conversation', 'timeline', 'message', 'activity', 'composer', 'notice', 'changes'];
-const CONTAINERS = ['stack', 'row', 'details', 'conversation', 'timeline', 'composer', 'notice'];
+const CONTAINERS = ['stack', 'row', 'details', 'conversation', 'timeline', 'composer', 'notice', 'message'];
 export function validateTree(tree) {
   let count = 0, size = 0; const ids = new Set();
   const visit = (item, depth) => {
@@ -21,7 +21,7 @@ export function validateTree(tree) {
     if (item.tone != null && !['muted', 'error', 'success'].includes(item.tone)) fail('未知界面文本样式');
     if (item.shortcut != null && (item.type !== 'button' || !['mod-enter', 'enter'].includes(item.shortcut))) fail('未知快捷键');
     if (item.role != null && (item.type !== 'message' || !['user', 'assistant', 'system'].includes(item.role))) fail('无效消息角色');
-    if (item.status != null && (item.type !== 'activity' || !['running', 'complete', 'error'].includes(item.status))) fail('无效执行状态');
+    if (item.status != null && (item.type !== 'activity' || !['running', 'complete', 'error', 'pending'].includes(item.status))) fail('无效执行状态');
     if (item.resetKey != null && (!['textarea', 'input', 'select'].includes(item.type) || typeof item.resetKey !== 'string' || item.resetKey.length > 80)) fail('无效输入重置标识');
     if (item.attachmentContext != null && (item.type !== 'message' || !/^[a-f0-9]{32}$/.test(item.attachmentContext))) fail('附件上下文标识无效');
     if (item.type === 'changes' && !/^[a-f0-9]{32}$/.test(item.value || '')) fail('修改记录标识无效');
@@ -53,11 +53,11 @@ export function renderTree(tree, onAction, previous, options = {}) {
   let contextCount = 0;
   let currentTree, currentOptions, callback, focus, controls = new Map(), oldControls = new Map(), claimed = new Set(), removals = [], shortcut;
   const resize = control => { if (control.tagName === 'TEXTAREA' && control.closest('.plugin-node-composer')) { control.style.height = '0px'; control.style.height = `${Math.max(44, Math.min(144, control.scrollHeight))}px`; } };
-  const syncSubmit = () => { if (currentTree.type === 'conversation' && shortcut) shortcut.button.disabled = shortcut.disabled || contextCount === 0 && ![...controls.values()].some(control => control.tagName === 'TEXTAREA' && control.value.trim()); };
-  const dispatch = action => {
+  const syncSubmit = () => { if (currentTree.type === 'conversation' && shortcut) shortcut.button.disabled = shortcut.disabled || contextCount === 0 && ![...controls.values()].some(control => control.tagName === 'TEXTAREA' && control.closest('.plugin-node-composer') && control.value.trim()); };
+  const dispatch = (action, target) => {
     const values = Object.create(null);
     for (const [id, control] of controls) values[id] = control.value.slice(0, 12000);
-    callback(action, { values });
+    callback(action, { values, ...(target != null ? { target } : {}) });
   };
   const key = (item, index) => item.id ? `id:${item.id}` : `${item.type}:${item.role || ''}:${index}`;
   function children(parent, items) {
@@ -95,7 +95,7 @@ export function renderTree(tree, onAction, previous, options = {}) {
         element.addEventListener('compositionstart', () => { element.dataset.composing = 'true'; });
         element.addEventListener('compositionend', () => { delete element.dataset.composing; syncSubmit(); });
       } else if (item.type === 'button') {
-        element.type = 'button'; element.addEventListener('click', () => dispatch(element._pluginItem.action));
+        element.type = 'button'; element.addEventListener('click', () => dispatch(element._pluginItem.action, element._pluginItem.value));
       } else if (item.type === 'details') {
         element._pluginStart = node('summary'); element.append(element._pluginStart); element.open = item.open === true;
       }
@@ -143,11 +143,14 @@ export function renderTree(tree, onAction, previous, options = {}) {
       } else if (item.type === 'message') {
         element.dataset.role = item.role || 'assistant';
         if (fresh || prior?.text !== item.text || prior?.role !== item.role || prior?.attachmentContext !== item.attachmentContext) {
-          element.replaceChildren(node('small', { user: '你', assistant: '助手', system: '上下文' }[item.role || 'assistant']), item.role === 'assistant' || !item.role ? renderMessageMarkdown(item.text || '') : node('div', item.text));
+          for (const priorBody of element._pluginMessageBody || []) priorBody.remove();
+          const body = [node('small', { user: '你', assistant: '助手', system: '上下文' }[item.role || 'assistant']), item.role === 'assistant' || !item.role ? renderMessageMarkdown(item.text || '') : node('div', item.text)];
           if (item.attachmentContext) {
             let files = []; try { files = currentOptions.attachments?.(item.attachmentContext) || []; } catch { /* Expired/revoked contexts never resolve to URLs. */ }
-            if (files.length) element.append(renderAttachmentGallery(files, file => currentOptions.openAttachment?.(file)));
+            if (files.length) body.push(renderAttachmentGallery(files, file => currentOptions.openAttachment?.(file)));
           }
+          element._pluginMessageBody = body;
+          element.prepend(...body);
         }
       } else if (item.type !== 'changes' && !CONTAINERS.includes(item.type) && (fresh || prior?.text !== item.text)) element.textContent = item.text || '';
       if (item.type === 'timeline') { element.tabIndex = 0; element.setAttribute('aria-label', '对话与执行记录'); }
@@ -163,7 +166,7 @@ export function renderTree(tree, onAction, previous, options = {}) {
   };
   container.addEventListener('keydown', event => {
     if (!shortcut || shortcut.button.disabled || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || event.key !== 'Enter' || event.shiftKey || event.altKey) return;
-    if (shortcut.kind === 'mod-enter' ? event.ctrlKey || event.metaKey : event.target.tagName === 'TEXTAREA') { event.preventDefault(); dispatch(shortcut.action); }
+    if (shortcut.kind === 'mod-enter' ? event.ctrlKey || event.metaKey : event.target.tagName === 'TEXTAREA' && (currentTree.type !== 'conversation' || event.target.closest('.plugin-node-composer'))) { event.preventDefault(); dispatch(shortcut.action); }
   });
   container._setContextCount = count => { contextCount = count; syncSubmit(); };
   container.restoreFocus = () => { for (const control of controls.values()) resize(control); if (focus?.element.isConnected && document.activeElement !== focus.element) { focus.element.focus({ preventScroll: true }); if (focus.start != null && focus.element.tagName !== 'SELECT') focus.element.setSelectionRange(focus.start, focus.end); } };

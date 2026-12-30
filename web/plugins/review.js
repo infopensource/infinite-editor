@@ -7,7 +7,15 @@ export function createReviewRenderer(root, host, safe, slots = () => []) {
   return (plugin, state) => {
     if (owner !== plugin) { root.replaceChildren(); for (const card of cards.values()) card.element.remove(); cards.clear(); owner = plugin; }
     const anchors = new Map([...slots()].map(slot => [slot.dataset.changeSet, slot]));
-    const entries = anchors.size && host.changes ? [...anchors.keys()].map(id => [id, host.changes.get(id)]).filter(([, item]) => item?.owner === plugin) : plugin ? [...state.reviews, ...state.proposals] : [];
+    const entries = anchors.size && host.changes
+      ? [...anchors.keys()].map(id => [id, host.changes.get(id)]).filter(([, item]) => item?.owner === plugin)
+      : plugin ? [...state.reviews, ...state.proposals] : [];
+    // Message cards are paginated/limited. An unanchored pending proposal
+    // must still be visible for review, never silently hidden.
+    if (anchors.size && plugin) {
+      const displayed = new Set(entries.map(([id]) => id));
+      for (const [id, proposal] of state.proposals) if (!displayed.has(id)) entries.push([id, host.changes?.get(id) || proposal]);
+    }
     const active = new Set();
     for (const [id, proposal] of entries) {
       active.add(id); let card = cards.get(id);

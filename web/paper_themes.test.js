@@ -117,3 +117,20 @@ test('structured bylines preserve shared affiliations when reordered', () => {
   assert.equal(parseAuthors('<author name="Chen" email="chen@example.org?subject=Injected" />'), null);
   assert.equal(parseAuthors('<author name="Chen" onclick="x" />'), null);
 });
+
+test('Agent cover survives review and rich text round trip before the original body', async () => {
+  const { coverProposal } = await import('../plugins/infinite-agent/src/formatting.js');
+  const { planEdits, editedMarkdown } = await import('./plugins/document.js');
+  const input = { text: '示例大学 *研究*', size_pt: 22, bold: true, align: 'center' };
+  const snapshot = { markdown: '# 正文', selection: { anchor: 2, head: 2 } };
+  const { edits } = coverProposal({ lines: [input] });
+  const planned = planEdits(snapshot, 'document', edits, { reviewResources: true });
+  const doc = parseMarkdown(editedMarkdown(snapshot.markdown, planned));
+  assert.equal(doc.firstChild.textContent, input.text);
+  assert.equal(doc.firstChild.attrs.textAlign, 'center');
+  assert.equal(doc.firstChild.firstChild.marks.find(mark => mark.type.name === 'font_size').attrs.value, '22');
+  assert.equal(doc.child(1).type.name, 'page_break');
+  assert.equal(doc.lastChild.textContent, '正文');
+  assert.ok(parseMarkdown(serializeMarkdown(doc)).eq(doc));
+  assert.throws(() => coverProposal({ lines: [{ ...input, text: '标题\n# 正文' }] }));
+});

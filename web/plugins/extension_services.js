@@ -15,6 +15,7 @@ export function extensionServices(call, register, listen) {
       propose: (session, summary, edits) => call('document.propose', { session, summary, edits }),
     },
     network: {
+      status: connection => call('network.status', { connection }),
       request: (connection, path, method = 'GET', body = null, session = null) => call('network.request', { connection, path, method, body, session }),
       async stream(connection, path, body, session, onEvent, signal) {
         signal?.throwIfAborted();
@@ -42,6 +43,9 @@ export function extensionServices(call, register, listen) {
       status: () => call('package.status'), list: (path = '') => call('package.list', { path }),
       read: (path, encoding = 'utf8', offset = 0, length = 16000) => call('package.read', { path, encoding, offset, length }),
       write: (path, content, expected = null, encoding = 'utf8') => call('package.write', { path, content, expected, encoding }),
+      applyTheme: (path, theme, expected) => call('package.write', {
+        path, content: JSON.stringify(theme, null, 2), expected, encoding: 'theme-json',
+      }),
       delete: (path, expected) => call('package.delete', { path, expected }),
     },
     files: {
@@ -49,7 +53,7 @@ export function extensionServices(call, register, listen) {
       read: (path, offset = 0, length = 16000) => call('files.read', { path, offset, length }),
       write: (path, content, expected = null) => call('files.write', { path, content, expected }),
     },
-    changes: { get: id => call('changes.get', { id }), list: () => call('changes.list'), show: (id, hunk = 0) => call('changes.show', { id, hunk }), hide: () => call('changes.hide') },
+    changes: { discard: id => call('changes.discard', { id }), get: id => call('changes.get', { id }), list: () => call('changes.list'), show: (id, hunk = 0) => call('changes.show', { id, hunk }), hide: () => call('changes.hide') },
     attachments: { read: context => call('attachments.read', { context }) },
     settings: { get: () => call('settings.get') },
     storage: { get: key => call('storage.get', { key }), set: (key, value) => call('storage.set', { key, value }) },

@@ -1,6 +1,6 @@
 {
   "name": "@infinite-editor/plugin-infinite-agent",
-  "version": "1.13.1",
+  "version": "1.14.4",
   "private": true,
   "description": "通过公开 SDK 提供 Chat、Agent 和模型工具循环的独立插件。",
   "type": "module",
@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "infinite-plugin-build",
+    "install:claude": "npm ci --prefix claude --ignore-scripts --no-audit --no-fund",
     "build:rig": "cargo +1.100.1 build --manifest-path rig/Cargo.toml --locked --release --jobs 1",
     "test": "node --test test/*.test.js"
   },
@@ -43,6 +44,11 @@
             "id": "agent",
             "title": "Agent · 可修改",
             "access": "propose"
+          },
+          {
+            "id": "plan",
+            "title": "Plan · 规划",
+            "access": "read"
           }
         ],
         "icon": "sparkles"
@@ -53,7 +59,14 @@
         "id": "execution-engine",
         "title": "执行引擎",
         "type": "select",
-        "options": ["auto", "rig", "javascript"],
+        "options": ["auto", "rig", "javascript", "claude-agent"],
+        "default": "auto"
+      },
+      {
+        "id": "reasoning-effort",
+        "title": "思考强度（取决于模型支持）",
+        "type": "select",
+        "options": ["auto", "low", "medium", "high"],
         "default": "auto"
       },
       {
@@ -64,9 +77,22 @@
       },
       {
         "id": "search-enabled",
-        "title": "启用联网搜索（需配置 Tavily 密钥）",
+        "title": "启用联网搜索",
         "type": "boolean",
         "default": true
+      },
+      {
+        "id": "search-backend",
+        "title": "联网搜索服务",
+        "type": "select",
+        "options": ["provider", "tavily"],
+        "default": "provider"
+      },
+      {
+        "id": "search-model",
+        "title": "原生联网搜索模型 ID",
+        "type": "string",
+        "default": "gpt-6.1-sol"
       },
       {
         "id": "files-enabled",
@@ -88,12 +114,16 @@
           {
             "path": "/chat/completions",
             "method": "POST"
+          },
+          {
+            "path": "/responses",
+            "method": "POST"
           }
         ]
       },
       {
         "id": "search",
-        "title": "联网搜索 · Tavily",
+        "title": "联网搜索 · Tavily（可选）",
         "defaultBase": "https://api.tavily.com",
         "routes": [
           {

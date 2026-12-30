@@ -208,3 +208,54 @@
 .plugin-settings-tabs { display: flex; flex-basis: 100%; gap: 4px; }
 .plugin-settings-tabs button { flex: 1; padding: 6px 3px; font-size: 11px; background: transparent; border-color: transparent; }
 .plugin-settings-tabs button[aria-pressed="true"] { color: var(--ie-accent); background: var(--ie-control-background); border-color: var(--ie-panel-border); }
+
+/* Compact message actions and conversation management. */
+.plugin-node-message > .plugin-node-row { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+.plugin-panel .plugin-node-message > .plugin-node-row > button { font-size: 10px; line-height: 1.4; padding: 4px 6px; border: 0; background: transparent; color: var(--ie-muted-text); }
+.plugin-panel .plugin-node-message > .plugin-node-row > button:hover:not(:disabled) { color: var(--ie-chrome-text); background: var(--ie-chrome-hover); }
+.plugin-panel .plugin-node-message > .plugin-node-row > button:disabled { opacity: .45; }
+.plugin-node-message > .plugin-node-details { font-size: 11px; color: var(--ie-muted-text); }
+.plugin-node-message > .plugin-node-details > pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.plugin-node-message > .plugin-node-text { font-size: 11px; color: var(--ie-muted-text); margin: 5px 0; }
+.plugin-history-menu { position: relative; flex: none; }
+.plugin-history-menu > summary { display: grid; place-items: center; width: 27px; height: 27px; cursor: pointer; list-style: none; border-radius: 5px; }
+.plugin-history-menu > summary::-webkit-details-marker { display: none; }
+.plugin-history-menu[open] > summary, .plugin-history-menu > summary:hover { background: var(--ie-chrome-hover); }
+.plugin-history-surface { position: absolute; top: calc(100% + 7px); right: 0; z-index: 30; width: min(330px, 75vw); max-height: 65vh; overflow: auto; padding: 9px; background: var(--ie-panel-background); color: var(--ie-chrome-text); border: 1px solid var(--ie-panel-border); border-radius: 8px; box-shadow: 0 8px 24px #0003; font-size: 12px; }
+.plugin-history-surface > input { width: 100%; box-sizing: border-box; }
+.plugin-history-archive-toggle { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ie-muted-text); margin: 8px 0; }
+.plugin-history-list { display: flex; flex-direction: column; gap: 3px; }
+.plugin-history-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px; }
+.plugin-panel .plugin-history-title { text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 0; padding: 7px; background: transparent; }
+.plugin-panel .plugin-history-title[aria-current="true"], .plugin-panel .plugin-history-title:hover { background: var(--ie-chrome-hover); }
+.plugin-history-row-actions, .plugin-history-editor { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }
+.plugin-history-editor input { flex: 1 1 100%; min-width: 0; }
+.plugin-panel .plugin-history-row-actions button, .plugin-panel .plugin-history-editor button { font-size: 10px; padding: 4px 6px; }
+.plugin-history-note { margin: 6px 0 0; color: var(--ie-muted-text); font-size: 10px; }
+.plugin-history-menu { position: static; }
+.plugin-history-surface { top: 42px; right: 8px; width: min(330px, calc(100% - 16px)); }
+.plugin-panel .plugin-header-actions .plugin-history-surface button { display: inline-flex; align-items: center; width: auto; height: auto; padding: 4px 7px; }
+.plugin-panel .plugin-header-actions .plugin-history-surface .plugin-history-title { display: block; width: 100%; padding: 7px; }
+.plugin-node-activity[data-status="pending"]::before { content: '○'; color: var(--ie-muted-text); }
+.plugin-effort-menu > .plugin-access-options { left: auto; right: 0; max-width: 185px; }
+.plugin-effort-menu .plugin-access-options small { display: block; padding: 4px 7px; font-size: 10px; line-height: 1.45; color: var(--ie-muted-text); }
+.plugin-panel .plugin-effort-menu > summary { padding-inline: 3px; }
+
+/* Keep model preferences readable while reserving space for both task buttons. */
+.plugin-node-composer > .plugin-composer-with-effort {
+  display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto 28px; column-gap: 2px; row-gap: 1px;
+  align-items: center;
+}
+.plugin-panel .plugin-composer-with-effort > .plugin-model-chip {
+  grid-column: 1 / 5; grid-row: 1; max-width: none; width: 100%; min-width: 0;
+  padding-block: 3px;
+}
+.plugin-composer-with-effort > .plugin-effort-menu { grid-column: 5 / 7; grid-row: 1; justify-self: end; }
+.plugin-panel .plugin-composer-with-effort .plugin-effort-menu > summary { padding-block: 2px; }
+.plugin-composer-with-effort > .plugin-attachment-menu { grid-column: 1; grid-row: 2; }
+.plugin-composer-with-effort > .plugin-access-bar { grid-column: 2; grid-row: 2; }
+.plugin-composer-with-effort > .plugin-approval-menu { grid-column: 3; grid-row: 2; }
+.plugin-composer-with-effort > .plugin-submit[data-action] { grid-column: 5; grid-row: 2; }
+.plugin-composer-with-effort > .plugin-stop { grid-column: 6; grid-row: 2; }
+.plugin-composer-with-effort:has(> .plugin-stop[hidden]) > .plugin-submit[data-action] { grid-column: 5 / 7; justify-self: end; }

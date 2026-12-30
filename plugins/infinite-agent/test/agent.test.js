@@ -135,6 +135,8 @@ test('current selection is included before the first model request', async () =>
 });
 test('search uses the separate configured connection and returns bounded source links to the model', async () => {
   const h = setup([completion(null, [call('web_search', { query: '最新资料' })]), completion('根据来源回答')]);
+  const settings = h.sdk.settings.get;
+  h.sdk.settings.get = async () => ({ ...await settings(), 'search-backend': 'tavily' });
   const complete = h.sdk.network.request, searches = [];
   h.sdk.network.request = async (...args) => {
     if (args[0] !== 'search') return complete(...args);
@@ -189,4 +191,171 @@ test('AI run binds its generation after the host flushes the last user input whi
     network: { async request() { calls++; return { choices: [{ message: { content: '读取完成' } }] }; } },
   };
   agent = new EditorAgent(sdk); assert.equal(await agent.run('读取当前内容'), '读取完成'); assert.equal(calls, 1);
+});
+
+test('Agent applies a package theme and proposes a separate editable cover', async () => {
+  const expected = 'a'.repeat(64);
+  const style = {
+    paper: 'a4', language: 'chinese', font: 'cjk-serif', heading_font: 'cjk-sans',
+    body_size_pt: 12, line_height: 1.5, paragraph_spacing_pt: 0, body_indent_em: 2,
+    margins_mm: [25, 20, 25, 35], title_size_pt: 22, section_size_pt: 16,
+    title_alignment: 'center', section_alignment: 'start', abstract_alignment: 'center',
+    abstract_style: 'plain', abstract_label: '摘要', section_rule: false, hyphenation: false, accent: '#111111',
+  };
+  const h = setup([
+    completion(null, [call('read_package_file', { path: 'custom.toml', encoding: 'utf8', offset: null, length: null })]),
+    completion(null, [call('apply_paper_theme', { expected, name: '学位论文', ...style })]),
+    completion(null, [call('propose_cover', { lines: [{ text: '示例大学', size_pt: 22, align: 'center', bold: true }] })]),
+    completion('主题已应用，封面待审阅'),
+  ], true);
+  const themes = [];
+  h.sdk.package = {
+    status: async () => ({ available: true, layout: 'custom.toml' }),
+    read: async () => ({ version: expected, content: '' }),
+    applyTheme: async (...args) => { themes.push(args); return { applied: true, saved: false }; },
+  };
+  await h.run();
+  assert.deepEqual(themes, [['custom.toml', { version: 1, id: 'agent-custom', name: '学位论文', style }, expected]]);
+  assert.deepEqual(h.writes[0][2], [{ at: 0, before: '', after: '**<span style="font-size:22pt">示例大学</span>**<!-- infinite-editor:align=center -->\n\n<!-- infinite-editor:page-break -->\n\n' }]);
+});
+
+test('cover and theme tools respect scope, access and package availability', async () => {
+  for (const [editable, scope, available] of [[false, 'document', true], [true, 'selection', true], [true, 'document', false]]) {
+    const h = setup([completion('完成')], editable);
+    h.sdk.context.scope = scope;
+    h.sdk.package = { status: async () => ({ available, layout: 'layout.toml' }), applyTheme: async () => {} };
+    await h.run();
+    const names = h.requests[0].tools.map(t => t.function.name);
+    assert.equal(names.includes('apply_paper_theme'), false);
+    assert.equal(names.includes('propose_cover'), editable && scope === 'document');
+  }
+});
+
+test('Claude gateway streams object inputs and empty placeholders before JSON deltas', async () => {
+  const h = setup([], true);
+  const settings = h.sdk.settings.get;
+  h.sdk.settings.get = async () => ({ ...await settings(), model: 'anthropic/claude-sonnet-4-6' });
+  h.sdk.network.stream = async (_, path, body, session, receive) => {
+    h.requests.push(structuredClone(body));
+    if (h.requests.length > 1) return receive(completion('完成'));
+    const chunk = (tool, finish_reason = null) => receive({ choices: [{ delta: { tool_calls: [tool] }, finish_reason }] });
+    await chunk({ index: 0, ...call('get_outline', {}, 'toolu_01') });
+    await chunk({ index: 1, ...call('read_document', { offset: 1, length: 2 }, 'toolu_02') });
+    await chunk({ index: 2, ...call('propose_edits', {}, 'toolu_03') });
+    await chunk({ index: 2, function: { arguments: '{"summary":"更新","edits":[' } });
+    await chunk({ index: 2, function: { arguments: '{"before":"原始正文","after":"新正文","at":0}]}' } }, 'tool_calls');
+  };
+  assert.equal(await h.run(), '完成');
+  assert.equal(h.outlines.length, 1);
+  assert.deepEqual(h.reads, [['session', 1, 2]]);
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(h.requests[1].messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['toolu_01', 'toolu_02', 'toolu_03']);
+});
+
+test('Claude Agent uses the existing document tools and read-only restrictions', async () => {
+  for (const editable of [false, true]) {
+    const h = setup([], editable);
+    h.sdk.settings.get = async () => ({ model: 'claude-sonnet-4-6', 'execution-engine': 'claude-agent' });
+    h.sdk.network.claude = async (connection, body, session, execute) => {
+      assert.equal(connection, 'provider'); assert.equal(session, 'session');
+      assert.equal(body.tools.some(t => t.function.name === 'propose_edits'), editable);
+      assert.equal((await execute({ id: '1', name: 'read_document', args: { offset: null, length: null } })).markdown, '原始正文');
+      const result = await execute({ id: '2', name: 'propose_edits', args: { summary: '测试', edits: [{ before: '原始正文', after: '新正文', at: null }] } });
+      assert.equal(!!result.error, !editable);
+      assert.ok((await execute({ id: '3', name: 'Bash', args: {} })).error);
+      return '完成';
+    };
+    assert.equal(await h.run(), '完成');
+    assert.equal(h.requests.length, 0); assert.equal(h.reads.length, 1);
+    assert.equal(h.writes.length, editable ? 1 : 0);
+  }
+});
+
+test('auto mode falls back only on the first Claude client restriction', async () => {
+  const restriction = new Error('当前服务要求使用标准 Claude Code 客户端（HTTP 400）。请切换到支持第三方编辑器的 API 服务，或联系服务商。');
+  const h = setup([restriction], true);
+  h.sdk.settings.get = async () => ({ model: 'claude-sonnet-4-6', 'execution-engine': 'auto' });
+  let starts = 0;
+  h.sdk.network.claude = async () => { starts++; return '完成'; };
+  assert.equal(await h.run(), '完成'); assert.equal(starts, 1);
+  const late = setup([completion(null, [call('get_outline', '{}')]), restriction], true);
+  late.sdk.settings.get = h.sdk.settings.get;
+  late.sdk.network.claude = h.sdk.network.claude;
+  await assert.rejects(late.run(), /HTTP 400/);
+  assert.equal(late.outlines.length, 1); assert.equal(starts, 1);
+  const other = setup([restriction]);
+  other.sdk.settings.get = async () => ({ model: 'gpt-6.1-sol', 'execution-engine': 'auto' });
+  other.sdk.network.claude = h.sdk.network.claude;
+  await assert.rejects(other.run(), /HTTP 400/); assert.equal(starts, 1);
+});
+
+test('Agent task plan is a validated local progress tool and never modifies the document', async () => {
+  const steps = [{ description: '检查结构', status: 'in_progress' }, { description: '提出建议', status: 'pending' }];
+  const h = setup([completion(null, [call('update_plan', { steps })]), completion('完成')], true);
+  assert.equal(await h.run(), '完成');
+  assert.deepEqual(h.progress.find(item => item.kind === 'plan').steps, steps);
+  assert.equal(h.writes.length, 0);
+  const bad = setup([completion(null, [call('update_plan', { steps: [{ description: '无效', status: 'invalid' }] })]), completion('已恢复')], true);
+  await bad.run();
+  assert.ok(!bad.progress.some(item => item.kind === 'plan'));
+  assert.equal(bad.writes.length, 0);
+});
+
+test('search is advertised only when its declared connection has a credential', async () => {
+  const missing = setup([completion('请配置 AI API 密钥')]);
+  missing.sdk.network.status = async id => { assert.equal(id, 'provider'); return { configured: false }; };
+  await missing.run();
+  assert.ok(!missing.requests[0].tools.some(t => t.function.name === 'web_search'));
+  assert.match(missing.requests[0].messages[0].content, /未配置 AI API 原生联网搜索 API 密钥/);
+  const configured = setup([completion('完成')]);
+  configured.sdk.network.status = async () => ({ configured: true });
+  await configured.run();
+  assert.ok(configured.requests[0].tools.some(t => t.function.name === 'web_search'));
+});
+
+
+test('native search reuses the provider connection and gives the main model actual source annotations', async () => {
+  const h = setup([completion(null, [call('web_search', { query: 'OSCOLA' })]), completion('根据官方来源回答')]);
+  const complete = h.sdk.network.request, searches = [];
+  h.sdk.network.status = async id => ({ configured: id === 'provider' });
+  h.sdk.network.request = async (...args) => {
+    if (args[1] !== '/responses') return complete(...args);
+    searches.push(args);
+    return { status: 'completed', output: [
+      { type: 'web_search_call', status: 'completed' },
+      { type: 'message', content: [{ type: 'output_text', text: '官方资料 https://invented.example', annotations: [
+        { type: 'url_citation', title: 'Oxford OSCOLA', url: 'https://www.law.ox.ac.uk/oscola' },
+        { type: 'url_citation', url: 'javascript:invalid' },
+        { type: 'url_citation', url: 'https://www.law.ox.ac.uk/oscola' },
+      ] }] },
+    ] };
+  };
+  await h.run();
+  assert.equal(searches.length, 1);
+  const [connection, path, method, body, session] = searches[0];
+  assert.deepEqual([connection, path, method, session], ['provider', '/responses', 'POST', 'session']);
+  assert.equal(body.model, 'gpt-6.1-sol');
+  assert.deepEqual(body.tools, [{ type: 'web_search' }]);
+  assert.equal(body.store, false);
+  assert.equal(body.tool_choice, 'required');
+  assert.match(body.input, /OSCOLA/);
+  assert.doesNotMatch(body.input, /原始正文|梳理文档/);
+  const result = JSON.parse(h.requests[1].messages.at(-1).content);
+  assert.equal(result.results.length, 1);
+  assert.equal(result.results[0].url, 'https://www.law.ox.ac.uk/oscola');
+});
+
+test('native search reports incomplete, unexecuted, and uncited responses as failures', async () => {
+  for (const response of [
+    { status: 'incomplete', output: [] },
+    { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'https://example.org' }] }] },
+    { status: 'completed', output: [{ type: 'web_search_call', status: 'completed' }] },
+  ]) {
+    const h = setup([completion(null, [call('web_search', { query: 'OSCOLA' })]), completion('无法验证')]);
+    const complete = h.sdk.network.request;
+    h.sdk.network.request = async (...args) => args[1] === '/responses' ? response : complete(...args);
+    await h.run();
+    assert.match(JSON.parse(h.requests[1].messages.at(-1).content).error, /联网搜索失败/);
+    assert.ok(h.progress.some(item => item.name === 'web_search' && item.error));
+  }
 });
