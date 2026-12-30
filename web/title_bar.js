@@ -63,7 +63,19 @@
       : rich ? api?.search('infinite-prosemirror-host', query, requested) : api?.search(query, requested);
     if (result?.field && result.total) {
       const {from, to} = result.matches[result.index];
-      result.field.setSelectionRange(from, to);
+      const field = result.field;
+      field.setSelectionRange(from, to);
+      if (field.clientHeight > 0) {
+        const style = window.getComputedStyle?.(field);
+        const lineHeight = parseFloat(style?.lineHeight) || (parseFloat(style?.fontSize) || 14) * 1.6;
+        const paddingTop = parseFloat(style?.paddingTop) || 0;
+        const lineIndex = field.value.slice(0, from).split('\n').length - 1;
+        const targetY = paddingTop + lineIndex * lineHeight;
+        const margin = Math.min(lineHeight, field.clientHeight / 4);
+        if (targetY < field.scrollTop + margin || targetY + lineHeight > field.scrollTop + field.clientHeight - margin) {
+          field.scrollTop = Math.max(0, targetY - (field.clientHeight - lineHeight) / 2);
+        }
+      }
     }
     index = result?.index ?? -1;
     const count = document.getElementById('title-search-count');
