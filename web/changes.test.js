@@ -31,3 +31,83 @@ test('pending records go stale on external edits, closed views retain records an
   assert.throws(() => h.changes.record(base(), { summary: '旧快照', edits: [{ from: 0, to: 2, before: '前言', insert: 'x' }] }), /改变/);
   assert.throws(() => h.changes.record(h.snapshot(), { summary: '不匹配', edits: [{ from: 0, to: 1, before: '假', insert: 'x' }] }), /范围/);
 });
+
+function appliedChange(h, from, to, insert) {
+  const snapshot = h.snapshot(), before = snapshot.markdown.slice(from, to);
+  const id = h.changes.record(snapshot, { owner: 'test.plugin', summary: '测试修改', edits: [{ from, to, before, insert }] });
+  h.changes.applying = id;
+  h.apply([{ from, to, insert }]);
+  h.changes.applying = null;
+  h.changes.applied(id);
+  return id;
+}
+
+test('multi-change rollback reverses overlapping selected turns in one transaction', () => {
+  const h = harness(), original = h.snapshot().markdown;
+  const first = appliedChange(h, 3, 7, '新文');
+  const second = appliedChange(h, 3, 5, '最终正文');
+  assert.equal(h.changes.get(first).locations[0], null);
+  const revision = h.snapshot().editRevision;
+  const result = h.changes.revertMany([first, second]);
+  assert.equal(result.undone, 2);
+  assert.equal(h.snapshot().editRevision, revision + 1);
+  assert.equal(h.snapshot().markdown, original);
+  assert.equal(h.changes.get(first).status, 'undone');
+  assert.equal(h.changes.get(second).status, 'undone');
+});
+
+test('multi-change rollback preserves unrelated user typing and rejects any overlapping conflict atomically', () => {
+  const h = harness();
+  const a = appliedChange(h, 0, 2, '序');
+  const b = appliedChange(h, h.snapshot().markdown.length - 2, h.snapshot().markdown.length, '尾声');
+  h.apply([{ from: 2, to: 2, insert: '用户自己的内容\n' }]);
+  h.changes.revertMany([a, b]);
+  assert.equal(h.snapshot().markdown, '前言\n用户自己的内容\n原始正文\n结尾');
+
+  const c = harness();
+  const first = appliedChange(c, 0, 2, '序');
+  const second = appliedChange(c, c.snapshot().markdown.length - 2, c.snapshot().markdown.length, '尾声');
+  c.apply([{ from: 0, to: 1, insert: '手工修改' }]);
+  const before = c.snapshot();
+  assert.throws(() => c.changes.revertMany([first, second]), /冲突|改变/);
+  assert.deepEqual(c.snapshot(), before);
+  assert.equal(c.changes.get(second).status, 'applied');
+});
+
+test('net-zero changes and already undone records do not create spurious edits', () => {
+  const h = harness(), original = h.snapshot().markdown;
+  const first = appliedChange(h, 3, 7, '新文');
+  const second = appliedChange(h, 3, 5, '原始正文');
+  const revision = h.snapshot().editRevision;
+  const result = h.changes.revertMany([first, second]);
+  assert.equal(result.changed, false);
+  assert.equal(h.snapshot().markdown, original);
+  assert.equal(h.snapshot().editRevision, revision);
+  assert.equal(h.changes.get(first).status, 'undone');
+  assert.equal(h.changes.get(second).status, 'undone');
+});
+
+test('expired, wrong-document and failed application leave all requested edits unchanged', () => {
+  const h = harness(), id = appliedChange(h, 3, 7, '新文'), before = h.snapshot();
+  assert.throws(() => h.changes.revertMany([id, '0'.repeat(32)]), /失效/);
+  assert.deepEqual(h.snapshot(), before);
+  assert.throws(() => h.changes.revertMany([id], { apply: () => ({ ok: false, error: '文档已切换' }) }), /切换/);
+  assert.equal(h.changes.get(id).status, 'applied');
+  assert.deepEqual(h.snapshot(), before);
+  h.changes.sync({ documentRevision: 2, editRevision: 0, markdown: '另一文档' });
+  assert.throws(() => h.changes.revertMany([id]), /失效/);
+});
+
+test('rollback handles UTF-16 emoji boundaries and conflicting edits at deleted text anchors', () => {
+  const h = harness();
+  const first = appliedChange(h, 0, 0, '😀');
+  const second = appliedChange(h, h.snapshot().markdown.length - 2, h.snapshot().markdown.length, '尾');
+  h.changes.revertMany([first, second]);
+  assert.equal(h.snapshot().markdown, base().markdown);
+  const d = harness();
+  const deleted = appliedChange(d, 3, 7, '');
+  d.apply([{ from: 3, to: 3, insert: '用户在删除处输入' }]);
+  const before = d.snapshot();
+  assert.throws(() => d.changes.revertMany([deleted]), /改变|冲突/);
+  assert.deepEqual(d.snapshot(), before);
+});
