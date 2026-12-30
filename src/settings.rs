@@ -90,6 +90,30 @@ pub fn save_theme(settings: &ThemeSettings) -> Result<(), String> {
     save_theme_to(&path()?, settings)
 }
 
+fn auto_save(table: &toml::Table) -> Result<bool, String> {
+    match table.get("auto_save") {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "auto_save 必须为布尔值".into()),
+    }
+}
+
+pub fn load_auto_save() -> Result<bool, String> {
+    auto_save(&read(&path()?)?.unwrap_or_default())
+}
+
+pub fn save_auto_save(enabled: bool) -> Result<(), String> {
+    save_auto_save_to(&path()?, enabled)
+}
+
+fn save_auto_save_to(path: &Path, enabled: bool) -> Result<(), String> {
+    let mut table = read(path)?.unwrap_or_default();
+    auto_save(&table)?;
+    table.insert("auto_save".into(), toml::Value::Boolean(enabled));
+    write(path, &table)
+}
+
 fn note_default(table: &toml::Table) -> Result<NoteKind, String> {
     let Some(notes) = table.get("notes") else {
         return Ok(NoteKind::default());
@@ -185,6 +209,21 @@ fn write(path: &Path, table: &toml::Table) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_save_is_global_and_survives_other_settings_changes() {
+        let path =
+            std::env::temp_dir().join(format!("infinite-auto-save-{}.toml", std::process::id()));
+        assert!(!auto_save(&toml::Table::new()).unwrap());
+        save_auto_save_to(&path, true).unwrap();
+        save_to(&path, true).unwrap();
+        assert!(auto_save(&read(&path).unwrap().unwrap()).unwrap());
+        save_auto_save_to(&path, false).unwrap();
+        let table = read(&path).unwrap().unwrap();
+        assert!(!auto_save(&table).unwrap());
+        assert!(style(&table).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn note_preferences_round_trip_and_preserve_other_settings() {

@@ -76,7 +76,24 @@ try {
 
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` }, sessionId);
   await until(`!!document.querySelector('.ProseMirror') && !!window.InfiniteMarkdownEditor?.getSnapshot() && !document.querySelector('[data-slot="dialog-content"]')`, 'Editor did not initialize');
-  if (process.argv.includes('--templates')) {
+  if (process.argv.includes('--history')) {
+    await evaluate("document.querySelector('.ProseMirror').focus()");
+    await send('Input.insertText', { text: '历史测试' }, sessionId);
+    await until("window.InfiniteMarkdownEditor.getValue().includes('历史测试')", 'Edit missing');
+    await evaluate("document.querySelector('#title-history').click()");
+    await until("!!document.querySelector('dialog.document-history[open]')", 'History did not open');
+    await evaluate("[...document.querySelectorAll('.document-history button')].find(b=>b.textContent==='恢复此版本').click()");
+    await until("!document.querySelector('.ProseMirror').textContent.includes('历史测试')", 'Restore failed');
+    await evaluate("document.querySelector('#title-undo').click()");
+    await until("document.querySelector('.ProseMirror').textContent.includes('历史测试')", 'Undo restore failed');
+    await evaluate("document.querySelector('.ProseMirror').focus()");
+    for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', {
+      type, key: 'Z', code: 'KeyZ', modifiers: 10, windowsVirtualKeyCode: 90,
+    }, sessionId);
+    await until("!document.querySelector('.ProseMirror').textContent.includes('历史测试')", 'Ctrl+Shift+Z failed');
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log('History restore, undo and Ctrl+Shift+Z passed');
+  } else if (process.argv.includes('--templates')) {
     const { testTemplates } = await import('./templates-browser.mjs');
     const result = await testTemplates({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
     if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));

@@ -1,3 +1,5 @@
+import { DocumentHistory } from './document_history.js';
+import { historyDialog } from './history_dialog.js';
 import { publishFormat } from "./ribbon_state.js";
 import { openAuthorsDialog } from "./authors_dialog.js";
 import { authorsMarkdown } from "./wysiwyg/markdown/authors.js";
@@ -65,6 +67,8 @@ let sourceLinkDialog = null;
 const sourceLanguage = new Compartment();
 // One history owns both surfaces. Rich snapshots are inverted with the same
 // CodeMirror event as its text, so grouping can never diverge between engines.
+const historySlot = new Compartment();
+const historyOptions = () => history({ minDepth: 1000 });
 const richSnapshotEffect = StateEffect.define();
 const richSnapshotField = StateField.define({
   create: () => null,
@@ -338,7 +342,7 @@ function extensions() {
   return [
     lineNumbers(),
     highlightActiveLineGutter(),
-    history(),
+    historySlot.of(historyOptions()),
     richSnapshotField,
     sourceChanges(typeof window === 'undefined' ? globalThis : window),
     pageFurnitureField,
@@ -414,8 +418,10 @@ function extensions() {
   ];
 }
 
-function createState(value) {
-  return EditorState.create({ doc: value, extensions: extensions() });
+function createState(value, furniture) {
+  const config = extensions();
+  if (furniture) config.push(pageFurnitureField.init(() => furniture));
+  return EditorState.create({ doc: value, extensions: config });
 }
 
 function updateAttachedViews(transactions, sourceView = null) {
@@ -466,6 +472,10 @@ function applyTransactions(transactions, origin = "transaction", sourceView = nu
     sourceLinkDialog?.close(false);
     sourceLinkDialog = null;
   }
+  if (changed) {
+    for (const tr of transactions) controller.journal.record(tr, origin);
+    checkpoint();
+  }
   controller.state = expected;
   if (changed) {
     controller.editRevision += 1;
@@ -487,6 +497,106 @@ function applyTransactions(transactions, origin = "transaction", sourceView = nu
   return { changed, revision: controller.editRevision };
 }
 
+function loadHistory(session, shell) {
+  const initial = session.state;
+  session.journal = new DocumentHistory(initial, pageFurnitureField, richSnapshotField, richSnapshotEffect);
+  const raw = shell?.dataset.documentHistory || shell?.querySelector('#document-history-seed')?.dataset.history;
+  if (!raw) return;
+  let data;
+  try {
+    data = JSON.parse(raw);
+    if (data.saved) {
+      session.state = session.journal.load(data.saved, initial, createState, pageFurnitureEffect);
+    }
+  } catch {
+    session.state = initial;
+    session.journal = new DocumentHistory(initial, pageFurnitureField, richSnapshotField, richSnapshotEffect);
+    sendHistory('error');
+  }
+  for (const [index, raw] of (data?.drafts ?? []).entries()) {
+    try {
+      const draft = new DocumentHistory(initial, pageFurnitureField, richSnapshotField, richSnapshotEffect);
+      draft.load(raw, initial, createState, pageFurnitureEffect, true);
+      const { doc, furniture } = draft.snapshot(draft.detached);
+      if (!doc.eq(initial.doc) || JSON.stringify(furniture) !== JSON.stringify(initial.field(pageFurnitureField))) {
+        const journal = session.journal, id = journal.next++;
+        journal.nodes.set(id, { id, time: draft.nodes.get(draft.detached).time, name: '未保存的草稿',
+          body: doc.toString(), after: draft.nodes.get(draft.detached).after, furniture });
+        (journal.recoveries ??= new Map()).set(id, index);
+        journal.recovery ??= id;
+      }
+    } catch { sendHistory('error'); }
+  }
+}
+
+function sendHistory(action, session = controller, index) {
+  const bridge = globalThis.document?.getElementById?.('document-history-bridge');
+  if (!bridge || !session) return;
+  bridge.value = JSON.stringify({ action, index, revision: session.documentRevision, edit: session.editRevision,
+    data: ['checkpoint', 'portable'].includes(action) ? session.journal.encode(session.state) : '' });
+  bridge.dispatchEvent(new Event('input', { bubbles: true }));
+  bridge.value = '';
+}
+
+function checkpoint() {
+  const session = controller;
+  if (!session || session.timer || !globalThis.document?.getElementById?.('document-history-bridge')) return;
+  session.timer = setTimeout(() => {
+    session.timer = null;
+    if (controller === session) sendHistory('checkpoint');
+  }, 1500);
+}
+
+function isolate(session) {
+  const tr = session.state.update({ annotations: isolateHistory.of('after') });
+  if (session === controller) applyTransactions([tr], 'history-boundary');
+  else session.state = tr.state;
+}
+
+function openHistory() {
+  const session = controller;
+  const shell = document.querySelector('.word-shell');
+  if (!session || shell?.dataset.memberSelected === 'true' || documentScheduler().transition
+    || (shell && Number(shell.dataset.documentRevision) !== session.documentRevision)) return;
+  const prepared = documentScheduler().scope?.hooks.prepare?.();
+  if (prepared && (!prepared.ok || prepared.deferred)) return;
+  isolate(session);
+  const current = session.state.doc.toString();
+  const revision = session.editRevision;
+  const history = session.journal;
+  historyDialog({ current, history, persist: () => sendHistory('checkpoint'),
+    portable: document.getElementById('document-history-bridge') ? () => sendHistory('portable') : null,
+    clear() {
+      if (controller !== session) return;
+      clearTimeout(session.timer);
+      session.timer = null;
+      // Removing and reinstalling the extension clears both live branches.
+      for (const ext of [[], historyOptions()]) {
+        const tr = session.state.update({ effects: historySlot.reconfigure(ext) });
+        session.state = tr.state;
+        updateAttachedViews([tr]);
+      }
+      session.journal = new DocumentHistory(session.state, pageFurnitureField, richSnapshotField, richSnapshotEffect);
+      sendHistory('clear');
+    },
+    restore(body, furniture, selection, id) {
+      if (controller !== session || revision !== session.editRevision) return false;
+      const changes = minimalTextChange(current, body);
+      const effects = furniture && JSON.stringify(furniture) !== JSON.stringify(session.state.field(pageFurnitureField))
+        ? [pageFurnitureEffect.of(furniture)] : [];
+      if (!changes && !effects.length) return true;
+      const project = changes && documentScheduler().scope?.hooks.preparePlugin?.(body);
+      const tr = session.state.update({ changes: changes ?? [], effects,
+        ...(selection ? { selection: EditorSelection.fromJSON(selection) } : {}),
+        annotations: isolateHistory.of('full') });
+      if (history.recoveries?.has(id)) sendHistory('resources', session, history.recoveries.get(id));
+      applyTransactions([tr], 'history');
+      if (project) project(window.InfiniteMarkdownEditor.getSnapshot());
+      return true;
+    }
+  });
+}
+
 function initialize(value, documentRevision, bridgeId, editRevision = 0) {
   if (controller && documentRevision < controller.documentRevision) {
     return { ok: true, reset: false, staleDocument: true };
@@ -498,6 +608,9 @@ function initialize(value, documentRevision, bridgeId, editRevision = 0) {
       return { ok: true, reset: false, staleDocument: true };
     }
     const tab = shell?.dataset.documentTab;
+    document.querySelector?.('dialog.document-history')?.close();
+    clearTimeout(controller?.timer);
+    if (controller) controller.timer = null;
     if (controller?.tab && shell?.querySelector(`[data-tab-id="${controller.tab}"]`)) {
       parkedEditors.set(controller.tab, controller);
     }
@@ -525,6 +638,8 @@ function initialize(value, documentRevision, bridgeId, editRevision = 0) {
       scrollAnchor: restored?.scrollAnchor ?? null,
       lastOrigin: "initialize"
     };
+    if (restored) controller.journal = restored.journal;
+    else loadHistory(controller, shell);
     documentChanges(typeof window === 'undefined' ? globalThis : window).sync({ documentRevision, editRevision, markdown: value });
     return { ok: true, reset: true, revision: editRevision };
   }
@@ -929,6 +1044,24 @@ function transactionSpec(changes, userEvent, isolate) {
 }
 
 window.InfiniteMarkdownEditor = {
+  openHistory,
+  historySaved(tab, head) {
+    const session = String(tab) === controller?.tab ? controller : parkedEditors.get(String(tab));
+    const node = session?.journal.nodes.get(head);
+    if (node) node.saved = true;
+  },
+  flushHistory(revision) {
+    if (controller?.documentRevision !== revision || !controller.timer) return;
+    clearTimeout(controller.timer);
+    controller.timer = null;
+    sendHistory('checkpoint');
+  },
+  captureHistory(tab, saved = true) {
+    const session = String(tab) === controller?.tab || tab == null ? controller : parkedEditors.get(String(tab));
+    if (!session) return null;
+    if (saved) isolate(session);
+    return { head: session.journal.head, data: session.journal.encode(session.state, saved), markdown: session.state.doc.toString() };
+  },
   // A plugin batch is validated against the live document and committed as one
   // isolated history event. Never reset the document to apply AI output.
   applyPluginEdits(expected, edits) {

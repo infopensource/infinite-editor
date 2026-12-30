@@ -1,5 +1,7 @@
 //! File actions, workspace browsing and package access.
 pub(super) mod actions;
+#[cfg(feature = "desktop")]
+pub(super) mod history;
 pub(super) mod backstage;
 pub(super) mod close_guard;
 pub(super) mod explorer;

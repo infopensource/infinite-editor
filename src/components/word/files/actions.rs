@@ -109,9 +109,13 @@ pub(crate) fn rename_document(
                         saved_document.write().layout.resources.root = root;
                     }
                 }
+                let history = crate::storage::history::rename(&current, &next);
                 super::recent::update(|list| list.rename(current.path(), next.path()));
                 location.set(Some(next));
-                status.set(format!("已重命名为 {name}"));
+                status.set(match history {
+                    Ok(()) => format!("已重命名为 {name}"),
+                    Err(error) => format!("已重命名，历史迁移失败：{error}"),
+                });
             }
             Err(error) => status.set(error),
         }
@@ -326,7 +330,11 @@ pub(crate) async fn save_document_now(
         status_hint.set(error);
         return false;
     }
-    save_current_document(
+    #[cfg(feature = "desktop")]
+    let (tab, old) = (tabs.peek().active, current_location.peek().clone());
+    #[cfg(feature = "desktop")]
+    let history = super::history::capture(tab).await;
+    let saved = save_current_document(
         tabs,
         document,
         resources,
@@ -334,7 +342,14 @@ pub(crate) async fn save_document_now(
         status_hint,
         saved_document,
     )
-    .await
+    .await;
+    #[cfg(feature = "desktop")]
+    if saved {
+        if let Some(location) = current_location.peek().as_ref() {
+            super::history::commit(history, tab, old.as_ref(), location, &saved_document.peek(), status_hint);
+        }
+    }
+    saved
 }
 
 // Flush pending rich-text edits before trusting the Rust dirty state.
@@ -353,7 +368,10 @@ pub(crate) async fn editor_markdown(revision: u64) -> Result<Option<String>, Str
             if (!result?.ok || result.deferred) throw new Error("请完成当前输入后再继续操作");
         }}
         const snapshot = editor?.getSnapshot();
-        if (snapshot && snapshot.documentRevision === expected) return snapshot.markdown;
+        if (snapshot && snapshot.documentRevision === expected) {{
+            editor.flushHistory?.(expected);
+            return snapshot.markdown;
+        }}
         if (document.querySelector('.editor-surface')) throw new Error("编辑器尚未准备好，请稍后重试");
         return null;
     "#
@@ -471,13 +489,15 @@ pub(crate) async fn handle_save_as_document(
         let source_location = current_location();
         let current_document = document();
         let current_resources = resources.read().clone();
+        let tab = tabs.peek().active;
+        let history = super::history::capture(tab).await;
         status_hint.set("请选择另存位置".to_string());
         {
             match save_document_as_dialog(
                 tabs,
                 current_document.clone(),
                 current_resources,
-                source_location,
+                source_location.clone(),
                 target,
             )
             .await
@@ -491,8 +511,9 @@ pub(crate) async fn handle_save_as_document(
                     apply_saved_format(document, &location);
                     saved_document.set(saved_snapshot);
                     let name = file_name_or(location.path(), "文档");
-                    current_location.set(Some(location));
                     status_hint.set(format!("已另存为 {name}"));
+                    super::history::commit(history, tab, source_location.as_ref(), &location, &saved_document.peek(), status_hint);
+                    current_location.set(Some(location));
                 }
                 Ok(None) => status_hint.set("已取消另存为".to_string()),
                 Err(err) => status_hint.set(err),

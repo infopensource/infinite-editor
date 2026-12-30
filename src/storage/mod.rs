@@ -1,5 +1,7 @@
 #![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
+#[cfg(feature = "desktop")]
+pub(crate) mod history;
 use crate::document::{LayoutDocument, PackageContents, ProjectDocument, ResourceBundle};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -459,6 +461,12 @@ fn open_package(path: &Path) -> Result<LoadedDocument, String> {
         entry
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
+        // Only a deliberately exported copy carries private history. Preserve
+        // unrelated package members even when their filename happens to match.
+        #[cfg(feature = "desktop")]
+        if name == history::MEMBER && bytes.starts_with(history::SIGNATURE) {
+            continue;
+        }
         package.files.insert(name, std::sync::Arc::new(bytes));
     }
 

@@ -9,6 +9,7 @@ edition = "2021"
 [dependencies]
 dioxus-primitives = { git = "https://github.com/DioxusLabs/components", rev = "4acbf53dd86b1b3dc8cd7e409002bf922f37b4e1", default-features = false }
 base64 = "0.22"
+flate2 = "1"
 ttf-parser = { version = "0.25.1", optional = true }
 dioxus = { version = "0.7.1", features = ["router"] }
 futures-channel = "0.3"

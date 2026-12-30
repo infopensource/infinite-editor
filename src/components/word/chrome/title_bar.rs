@@ -53,6 +53,7 @@ fn TitleIcon(name: &'static str) -> Element {
     let path = match name {
         "undo" => "M9 5 4 10l5 5M4 10h9a6 6 0 0 1 0 12",
         "redo" => "m15 5 5 5-5 5m5-5h-9a6 6 0 0 0 0 12",
+        "history" => "M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l4 2",
         "save" => "M5 3h12l4 4v14H3V3h2Zm2 0v6h10V3M7 21v-8h10v8",
         "search" => "M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
         "up" => "m6 14 6-6 6 6",
@@ -136,6 +137,7 @@ pub fn TitleBar(
                 button { id: "title-undo", class: "icon-btn", title: "撤销 (Ctrl+Z)", aria_label: "撤销", onmousedown: move |e| e.prevent_default(), onclick: move |_| on_command.call("undo".into()), TitleIcon { name: "undo" } }
                 button { id: "title-redo", class: "icon-btn", title: "重做 (Ctrl+Y)", aria_label: "重做", onmousedown: move |e| e.prevent_default(), onclick: move |_| on_command.call("redo".into()), TitleIcon { name: "redo" } }
                 button { id: "title-save", class: "icon-btn", title: "保存 (Ctrl+S)", aria_label: "保存", onclick: move |_| on_save.call(()), TitleIcon { name: "save" } }
+                button { id: "title-history", class: "icon-btn", title: "文档历史", aria_label: "文档历史", onmousedown: move |e| e.prevent_default(), onclick: move |_| { let _ = document::eval("window.InfiniteMarkdownEditor?.openHistory()"); }, TitleIcon { name: "history" } }
                 }
                 span { class: "divider" }
                 if editing() {

@@ -1,0 +1,30 @@
+.document-history {
+  width: min(1050px, 94vw); height: min(740px, 88vh); padding: 0;
+  color: CanvasText; background: Canvas; border: 1px solid #8885;
+  border-radius: 12px; box-shadow: 0 18px 72px #0003; font-size: 14px;
+}
+.document-history[open] { display: grid; grid-template: auto 1fr auto / minmax(165px, 24%) minmax(0, 1fr); }
+.document-history::backdrop { background: #14203160; }
+.document-history header, .document-history .version-tools {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px; border-bottom: 1px solid #8884;
+}
+.document-history header, .document-history p { grid-column: 1/-1; }
+.document-history p { margin: 0; padding: 10px 16px; border-top: 1px solid #8884; }
+.document-history strong { margin-right: auto; font-size: 17px; }
+.document-history :is(button,input,select) {
+  background: transparent; color: inherit; border: 1px solid #8886; padding: 6px 10px; border-radius: 6px; font: inherit;
+}
+.document-history button:enabled { cursor: pointer; }
+.document-history button:disabled { opacity: .5; }
+.document-history button:enabled:hover { background: #7692c323; }
+.document-history nav, .document-history section { overflow: auto; min-height: 0; }
+.document-history nav { border-right: 1px solid #8884; padding: 6px; }
+.document-history nav button { display: block; border: none; width: 100%; text-align: left; padding: 12px; overflow-wrap: anywhere; }
+.document-history nav [aria-current=true] { background: #548deb25; box-shadow: inset 3px 0 #4386d5; }
+.document-history small { display: block; opacity: .75; margin-top: 5px; }
+.document-history details, .document-history .ie-diff-view { padding: 10px; }
+.document-history .ie-diff-body { overflow: auto; max-height: none; }
+.document-history .ie-diff-line { display: flex; white-space: pre-wrap; overflow-wrap: anywhere; }
+.document-history .ie-line-number { min-width: 4em; opacity: .6; }
+.document-history .ie-diff-add { background: #1ea76624; }
+.document-history .ie-diff-remove { background: #e04d5524; }

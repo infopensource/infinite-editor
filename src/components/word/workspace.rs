@@ -16,6 +16,8 @@ use super::files::actions::{browse_document_dialog, browse_import_dialog, file_n
 use super::files::actions::{
     handle_export_document, handle_save_as_document, save_document_now, sync_document_from_editor,
 };
+#[cfg(feature = "desktop")]
+use super::files::history;
 use super::files::backstage::FileBackstage;
 use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
 use crate::engine::EditorMode;
@@ -104,6 +106,11 @@ pub fn WordWorkspace() -> Element {
     let mut startup_request = use_signal(|| Some(crate::import::startup_document()));
     use_effect(move || {
         #[cfg(feature = "desktop")]
+        match crate::settings::load_auto_save() {
+            Ok(enabled) => auto_save_enabled.set(enabled),
+            Err(error) => status_hint.set(format!("读取自动保存设置失败：{error}")),
+        }
+        #[cfg(feature = "desktop")]
         match crate::settings::load_note_default() {
             Ok(kind) => global_note_kind.set(kind),
             Err(error) => status_hint.set(format!("读取注释设置失败：{error}")),
@@ -188,15 +195,26 @@ pub fn WordWorkspace() -> Element {
     let document_dirty = use_memo(move || {
         *document.read() != *saved_document.read() || tabs.read().members.dirty(tabs.read().active)
     });
-    // One clock also services parked tabs whose user enabled auto-save.
+    let mut set_auto_save = move |enabled: bool| {
+        auto_save_enabled.set(enabled);
+        #[cfg(feature = "desktop")]
+        if let Err(error) = crate::settings::save_auto_save(enabled) {
+            status_hint.set(format!("自动保存设置仅本次有效：{error}"));
+        }
+    };
+    // A failed write pauses only the affected document.
     #[cfg(feature = "desktop")]
     use_future(move || async move {
-        let period = std::time::Duration::from_secs(30);
+        let period = std::time::Duration::from_secs(crate::config::AUTO_SAVE_INTERVAL_SECS);
         let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            if *transaction_pending.peek() || *save_pending.peek() || confirmation.peek().is_some()
+            if !*auto_save_enabled.peek()
+                || *transaction_pending.peek()
+                || *save_pending.peek()
+                || *auto_save_start_pending.peek()
+                || confirmation.peek().is_some()
             {
                 continue;
             }
@@ -205,27 +223,34 @@ pub fn WordWorkspace() -> Element {
                 .parked
                 .iter()
                 .filter(|(id, tab)| {
-                    tab.auto_save
+                    tab.auto_save_error.is_none()
                         && tab.location.is_some()
                         && (tab.dirty() || tabs.peek().members.dirty(**id))
                 })
                 .map(|(&id, _)| id)
                 .collect::<Vec<_>>();
             for id in due {
+                let history = history::capture(id).await;
+                if transaction_pending() || save_pending() { break; }
                 let mut book = tabs.write();
                 let DocumentTabs {
                     members, parked, ..
                 } = &mut *book;
-                let tab = parked.get_mut(&id).unwrap();
+                let Some(tab) = parked.get_mut(&id) else { continue };
                 if let Err(error) = members.apply_owner(id, &mut tab.document, &mut tab.resources) {
                     status_hint.set(error);
                     continue;
                 }
                 let location = tab.location.as_ref().unwrap();
                 match crate::storage::save_document(location, &tab.document, &tab.resources) {
-                    Ok(()) => tab.saved = tab.document.clone(),
+                    Ok(()) => {
+                        tab.saved = tab.document.clone();
+                        history::commit(history, id, Some(location), location, &tab.saved, status_hint);
+                    }
                     Err(error) => {
-                        tab.auto_save = false;
+                        tab.auto_save_error = Some(format!(
+                            "自动保存失败：{error}。请检查后重新开启，或手动保存。"
+                        ));
                         status_hint.set(format!(
                             "{} 自动保存失败：{error}",
                             location.path().display()
@@ -233,7 +258,7 @@ pub fn WordWorkspace() -> Element {
                     }
                 }
             }
-            if !*auto_save_enabled.peek() || !*document_dirty.peek() {
+            if auto_save_error.peek().is_some() || !*document_dirty.peek() {
                 continue;
             }
             let Some(location) = current_location.peek().clone() else {
@@ -243,19 +268,24 @@ pub fn WordWorkspace() -> Element {
                 status_hint.set(error);
                 continue;
             }
+            let id = tabs.peek().active;
+            let history = history::capture(id).await;
+            if transaction_pending() || save_pending() || tabs.peek().active != id || current_location.peek().as_ref() != Some(&location) {
+                continue;
+            }
             let snapshot = document.peek().clone();
             match crate::storage::save_document(&location, &snapshot, &resources.peek()) {
                 Ok(()) => {
                     saved_document.set(snapshot);
                     auto_save_error.set(None);
                     status_hint.set(format!("已保存 {}", file_name_or(location.path(), "文档")));
+                    history::commit(history, id, Some(&location), &location, &saved_document.peek(), status_hint);
                 }
                 Err(error) => {
                     status_hint.set(format!("自动保存失败：{error}"));
                     auto_save_error.set(Some(format!(
                         "自动保存失败：{error}。请检查后重新开启，或手动保存。"
                     )));
-                    auto_save_enabled.set(false);
                 }
             }
         }
@@ -284,8 +314,24 @@ pub fn WordWorkspace() -> Element {
         location: current_location,
         mode: editor_mode,
         preview: markdown_preview_open,
-        auto_save: auto_save_enabled,
+        auto_save_error,
     };
+    #[cfg(feature = "desktop")]
+    let history_initial = use_memo(move || {
+        let _ = document_revision();
+        history::initial(current_location.peek().as_ref(), tabs.peek().active, &document.peek())
+    });
+    #[cfg(feature = "desktop")]
+    use_effect(move || {
+        if let Some(message) = &history_initial.read().warning {
+            status_hint.set(message.clone());
+        }
+    });
+    #[cfg(feature = "desktop")]
+    let history_seed = rsx! { history::HistorySeed { initial: history_initial } };
+    #[cfg(not(feature = "desktop"))]
+    let history_seed = rsx! {};
+    let auto_save_active = move || live.auto_save_active(auto_save_enabled());
     let mut reset_surface = move || {
         document_revision.with_mut(|revision| *revision += 1);
         editor_revision.set(0);
@@ -295,7 +341,6 @@ pub fn WordWorkspace() -> Element {
             current: 1,
             total: 1,
         });
-        auto_save_error.set(None);
         active_tab.set(RibbonTab::Home);
     };
     let busy = move || {
@@ -741,6 +786,19 @@ pub fn WordWorkspace() -> Element {
             "data-member-selected": selected_member.is_some().to_string(),
             "data-document-revision": document_revision().to_string(),
             {drop_bridge}
+            {history_seed}
+            if cfg!(feature = "desktop") {
+                input {
+                    id: "document-history-bridge", r#type: "hidden",
+                    oninput: move |_event| {
+                        #[cfg(feature = "desktop")]
+                        if let Err(error) = history::receive(&_event.value(), document_revision(), editor_revision(),
+                            tabs.peek().active, live, &history_initial.peek(), status_hint) {
+                            status_hint.set(format!("文档历史：{error}"));
+                        }
+                    }
+                }
+            }
             ResizeHandles {}
             PageFurnitureDialogTemplate {}
             if let Some(kind) = insert_kind() {
@@ -755,20 +813,20 @@ pub fn WordWorkspace() -> Element {
                 document_title: title_name.clone(),
                 dirty: document_dirty(),
                 save_status: status_hint(),
-                auto_save_enabled: auto_save_enabled(),
+                auto_save_enabled: auto_save_active(),
                 auto_save_start_pending: auto_save_start_pending(),
                 auto_save_hint: auto_save_error().unwrap_or_else(|| {
                     if !cfg!(feature = "desktop") { "当前平台暂不支持自动保存到本地文件".into() }
                     else if auto_save_start_pending() { "正在保存文档；保存成功后开启自动保存".into() }
                     else if transaction_pending() { "正在打开文档，自动保存已暂停".into() }
-                    else if auto_save_enabled() { "自动保存已开启：每 30 秒检查一次，仅保存未保存的修改".into() }
-                    else { "自动保存已关闭：请使用保存按钮或 Ctrl+S 保存".into() }
+                    else if auto_save_active() { format!("全局自动保存已开启，每 {} 秒保存有修改的文件", crate::config::AUTO_SAVE_INTERVAL_SECS) }
+                    else if auto_save_enabled() { "首次保存成功后将自动开启自动保存，点击立即保存".into() }
+                    else { "自动保存已关闭：请使用保存按钮或保存快捷键".into() }
                 }),
                 on_toggle_auto_save: move |_| {
                     if busy() { return; }
-                    auto_save_error.set(None);
-                    if auto_save_enabled() {
-                        auto_save_enabled.set(false);
+                    if auto_save_active() {
+                        set_auto_save(false);
                         return;
                     }
                     auto_save_start_pending.set(true);
@@ -777,7 +835,8 @@ pub fn WordWorkspace() -> Element {
                         let saved = save_document_now(tabs, document_revision(), document, resources, current_location, status_hint, saved_document).await;
                         auto_save_start_pending.set(false);
                         if saved && document_revision() == revision && current_location().is_some() {
-                            auto_save_enabled.set(true);
+                            auto_save_error.set(None);
+                            set_auto_save(true);
                         }
                     });
                 },
@@ -1081,7 +1140,7 @@ pub fn WordWorkspace() -> Element {
                             }
                         }
                         let should_refresh_wysiwyg = document.read().markdown != change.markdown && editor_mode() == EditorMode::Wysiwyg
-                            && matches!(change.origin.as_deref(), Some("undo" | "redo" | "plugin"));
+                            && matches!(change.origin.as_deref(), Some("undo" | "redo" | "plugin" | "history"));
                         let markdown = change.markdown;
                         let refresh_markdown = should_refresh_wysiwyg.then(|| markdown.clone());
                         document.write().markdown = markdown;
@@ -1173,7 +1232,17 @@ pub fn WordWorkspace() -> Element {
                 name: title_name.clone(),
                 action: confirmation().unwrap_or(UnsavedAction::CloseTab),
                 on_cancel: move |_| confirmation.set(None),
-                on_discard: move |_| { if let Some(action) = confirmation() { finish_close(action); } },
+                on_discard: move |_| {
+                    if let Some(action) = confirmation() {
+                        #[cfg(feature = "desktop")]
+                        if let Ok(path) = crate::storage::history::path(current_location.peek().as_ref(), tabs.peek().active, true) {
+                            if let Err(error) = crate::storage::history::remove(&path) {
+                                status_hint.set(format!("草稿清理失败：{error}"));
+                            }
+                        }
+                        finish_close(action);
+                    }
+                },
                 on_save: move |_| {
                     let Some(action) = confirmation() else { return; };
                     if save_pending() { return; }

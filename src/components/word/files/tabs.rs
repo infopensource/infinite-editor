@@ -14,7 +14,7 @@ pub(crate) struct Draft {
     pub location: Option<DocumentLocation>,
     mode: EditorMode,
     preview: bool,
-    pub auto_save: bool,
+    pub auto_save_error: Option<String>,
 }
 
 impl Draft {
@@ -26,7 +26,7 @@ impl Draft {
             location: None,
             mode: EditorMode::Wysiwyg,
             preview: true,
-            auto_save: false,
+            auto_save_error: None,
         }
     }
 
@@ -77,10 +77,14 @@ pub(crate) struct LiveDraft {
     pub location: Signal<Option<DocumentLocation>>,
     pub mode: Signal<EditorMode>,
     pub preview: Signal<bool>,
-    pub auto_save: Signal<bool>,
+    pub auto_save_error: Signal<Option<String>>,
 }
 
 impl LiveDraft {
+    pub fn auto_save_active(self, enabled: bool) -> bool {
+        enabled && self.location.read().is_some() && self.auto_save_error.read().is_none()
+    }
+
     fn exchange(mut self, draft: &mut Draft) {
         std::mem::swap(&mut *self.document.write(), &mut draft.document);
         std::mem::swap(&mut *self.saved.write(), &mut draft.saved);
@@ -88,7 +92,10 @@ impl LiveDraft {
         std::mem::swap(&mut *self.location.write(), &mut draft.location);
         std::mem::swap(&mut *self.mode.write(), &mut draft.mode);
         std::mem::swap(&mut *self.preview.write(), &mut draft.preview);
-        std::mem::swap(&mut *self.auto_save.write(), &mut draft.auto_save);
+        std::mem::swap(
+            &mut *self.auto_save_error.write(),
+            &mut draft.auto_save_error,
+        );
     }
 }
 
@@ -308,14 +315,21 @@ mod tests {
                 location: use_signal(|| None),
                 mode: use_signal(|| EditorMode::Wysiwyg),
                 preview: use_signal(|| true),
-                auto_save: use_signal(|| false),
+                auto_save_error: use_signal(|| None),
             };
             let mut tabs = DocumentTabs::default();
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
             let md = root.join("official.md");
             let (markdown, _, _) = Draft::from_file(StartupDocument::Open(md.clone())).unwrap();
+            assert!(!live.auto_save_active(true));
+            live.location.set(markdown.location.clone());
+            assert!(live.auto_save_active(true));
+            assert!(!live.auto_save_active(false));
+            live.auto_save_error.set(Some("写入失败".into()));
+            assert!(!live.auto_save_active(true));
             let saved = markdown.saved.clone();
             tabs.open(live, markdown, true);
+            assert!(live.auto_save_active(true));
             let md_id = tabs.active;
             live.document.write().markdown.push_str("草稿");
             live.mode.set(EditorMode::MarkdownSource);

@@ -18,3 +18,5 @@ pub const MIN_PAGE_CONTENT_HEIGHT_MM: u16 = 20;
 pub const RULER_MINOR_STEP_MM: u16 = 1;
 pub const RULER_MID_STEP_MM: u16 = 5;
 pub const RULER_MAJOR_STEP_MM: u16 = 10;
+
+pub const AUTO_SAVE_INTERVAL_SECS: u64 = 5;

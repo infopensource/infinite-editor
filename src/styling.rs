@@ -40,6 +40,7 @@ pub(crate) const APP_CSS: &str = concat!(
     "\n",
     include_str!("../assets/styling/theme-overrides.css"),
     include_str!("../assets/styling/word/plugins.css"),
+    include_str!("../assets/styling/word/document-history.css"),
     include_str!("../assets/styling/word/changes.css"),
     include_str!("../assets/styling/word/responsive.css"),
     include_str!("../assets/styling/word/paper-themes.css"),

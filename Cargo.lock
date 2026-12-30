@@ -3133,6 +3133,7 @@ dependencies = [
  "base64",
  "dioxus",
  "dioxus-primitives",
+ "flate2",
  "futures-channel",
  "gtk",
  "icu_properties",
