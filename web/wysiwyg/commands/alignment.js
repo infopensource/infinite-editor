@@ -14,6 +14,7 @@ export function setTextAlignment(value) {
     const transaction = state.tr;
     let applicable = false;
     const apply = (node, position) => {
+      if (state.selection.excludedFootnotes?.has(position)) return false;
       const attribute = alignmentAttribute(node);
       if (!attribute) return;
       applicable = true;
@@ -30,6 +31,7 @@ export function setTextAlignment(value) {
 export function selectionAlignments(state, defaultAlignment = () => "left") {
   const values = new Set();
   const collect = (node, position) => {
+    if (state.selection.excludedFootnotes?.has(position)) return false;
     const attribute = alignmentAttribute(node);
     if (!attribute) return;
     values.add(node.attrs[attribute] ?? defaultAlignment(position));

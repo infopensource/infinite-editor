@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TextSelection } from "prosemirror-state";
+import { redo, undo } from "prosemirror-history";
+import { Step } from "prosemirror-transform";
 import { createEditorState } from "./wysiwyg/editor.js";
 import { remarkReferenceBackend as backend } from "./wysiwyg/markdown/backend.js";
 import { markdownFromDocument } from "./wysiwyg/markdown/serializer.js";
@@ -69,6 +71,100 @@ test("note picker labels follow first citation order and keep stable link target
     assert.deepEqual(context.notes.map(note => note.id), ["f1", "f3", "f2"]);
     assert.equal(context.next, 4);
   }
+});
+
+test("inserting a rich footnote renumbers the stored references and definitions together", () => {
+  const md = "甲[^f1]乙[^f2]丙[^f3]丁[^f2][^e1]\n\n[^f1]: A\n\n[^f2]: **B**\n\n[^f3]: C\n\n[^e1]: 尾注";
+  const state = select(md, 4);
+  const { target, next } = richInsertContext(state, false, md);
+  const tr = richInsertTransaction(state, target, { id: `f${next}`, text: "新脚注" });
+  assert.equal(tr.selection.from, 5);
+  assert.equal(markdownFromDocument(tr.doc), "甲[^f1]乙[^f2][^f3]丙[^f4]丁[^f3][^e1]\n\n[^f1]: A\n\n[^f3]: **B**\n\n[^f4]: C\n\n[^e1]: 尾注\n\n[^f2]: 新脚注");
+  const restored = createEditorState(markdownFromDocument(tr.doc), { backend }).doc;
+  assert.ok(restored.eq(tr.doc));
+  let updated = state.apply(tr);
+  assert.ok(undo(updated, transaction => { updated = updated.apply(transaction); }));
+  assert.ok(updated.doc.eq(state.doc));
+  assert.ok(redo(updated, transaction => { updated = updated.apply(transaction); }));
+  assert.ok(updated.doc.eq(tr.doc));
+
+  const source = sourceInsertContext(md, { from: 7, to: 7 }, false);
+  assert.deepEqual(sourceInsertSpec(md, source.target, { id: `f${source.next}`, text: "新脚注" }).changes,
+    [{ from: 7, insert: "[^f4]" }, { from: md.length, insert: "\n\n[^f4]: 新脚注" }]);
+});
+
+test("rich footnote insertion reconciles old display numbers and avoids orphaned ID collisions", () => {
+  const md = "甲[^f3]乙[^1]丙[^f3]丁[^e1]戊[^plain]\n\n[^f3]: A\n\n[^1]: B\n\n[^f2]: 未引用\n\n[^e1]: 尾注\n\n[^plain]: 命名脚注";
+  const state = select(md, 4);
+  const { target, next } = richInsertContext(state, false, md, "footnote");
+  const tr = richInsertTransaction(state, target, { id: `f${next}`, text: "新脚注" }, "footnote");
+  assert.equal(markdownFromDocument(tr.doc), "甲[^f1]乙[^f2][^3]丙[^f1]丁[^e1]戊[^plain]\n\n[^f1]: A\n\n[^3]: B\n\n[^f4]: 未引用\n\n[^e1]: 尾注\n\n[^plain]: 命名脚注\n\n[^f2]: 新脚注");
+});
+
+test("deleting a middle footnote closes the stored numbering gap and preserves its content for reuse", () => {
+  const md = "甲[^f1]乙[^f2]丙[^f3]丁[^f3][^e1]\n\n[^f1]: A\n\n[^f2]: B\n\n[^f3]: **C**\n\n[^e1]: 尾注";
+  const state = select(md, 4);
+  const result = state.applyTransaction(state.tr.delete(4, 5));
+  let updated = result.state;
+  const expected = "甲[^f1]乙丙[^f2]丁[^f2][^e1]\n\n[^f1]: A\n\n[^f3]: B\n\n[^f2]: **C**\n\n[^e1]: 尾注";
+  assert.equal(markdownFromDocument(updated.doc), expected);
+  const [deletion, renumbering] = result.transactions;
+  assert.equal(renumbering.steps.length, 1);
+  assert.equal(renumbering.mapping.map(6), 6);
+  assert.equal(updated.doc.child(1), state.doc.child(1));
+  const step = Step.fromJSON(state.schema, renumbering.steps[0].toJSON());
+  assert.ok(step.apply(deletion.doc).doc.eq(updated.doc));
+  assert.equal(updated.selection.from, 4);
+  assert.ok(undo(updated, transaction => { updated = updated.apply(transaction); }));
+  assert.ok(updated.doc.eq(state.doc));
+  assert.ok(redo(updated, transaction => { updated = updated.apply(transaction); }));
+  assert.equal(markdownFromDocument(updated.doc), expected);
+});
+
+test("batched footnote renumbering maps undo and redo through later edits", () => {
+  const md = "甲[^f1]乙[^f2]丙[^f3]\n\n[^f1]: A\n\n[^f2]: B\n\n[^f3]: C";
+  const state = select(md, 4);
+  let updated = state.apply(state.tr.delete(4, 5));
+  updated = updated.apply(updated.tr.insertText("前", 1).setMeta("addToHistory", false));
+  assert.ok(undo(updated, transaction => { updated = updated.apply(transaction); }));
+  assert.equal(markdownFromDocument(updated.doc), `前${md}`);
+  assert.ok(redo(updated, transaction => { updated = updated.apply(transaction); }));
+  assert.equal(markdownFromDocument(updated.doc), "前甲[^f1]乙丙[^f2]\n\n[^f1]: A\n\n[^f3]: B\n\n[^f2]: C");
+});
+
+test("reusing an unreferenced footnote restores continuous stored numbering", () => {
+  const md = "甲[^f1]乙[^f2]丙[^f3]\n\n[^f1]: A\n\n[^f2]: B\n\n[^f3]: C";
+  const state = select(md, 4);
+  const deleted = state.apply(state.tr.delete(4, 5));
+  const { target } = richInsertContext(deleted, false, markdownFromDocument(deleted.doc));
+  const reinserted = richInsertTransaction(deleted, target, { id: "f3" });
+  assert.equal(markdownFromDocument(reinserted.doc), md);
+});
+
+test("reusing a footnote before its first citation renumbers both references and definitions", () => {
+  const md = "甲[^f1]乙[^f2]丙\n\n[^f1]: A\n\n[^f2]: B";
+  const state = select(md, 2);
+  const { target } = richInsertContext(state, false, md);
+  const reused = richInsertTransaction(state, target, { id: "f2" });
+  assert.equal(markdownFromDocument(reused.doc), "甲[^f1][^f2]乙[^f1]丙\n\n[^f2]: A\n\n[^f1]: B");
+});
+
+test("removing just one repeated citation keeps the number until its first citation order changes", () => {
+  const md = "甲[^f1]乙[^f2]丙[^f1]丁[^f3]\n\n[^f1]: A\n\n[^f2]: B\n\n[^f3]: C";
+  const state = select(md, 2);
+  const repeated = state.apply(state.tr.delete(6, 7));
+  assert.equal(markdownFromDocument(repeated.doc), md.replace("丙[^f1]", "丙"));
+  const removedFirst = state.apply(state.tr.delete(2, 3));
+  assert.equal(markdownFromDocument(removedFirst.doc), "甲乙[^f1]丙[^f2]丁[^f3]\n\n[^f2]: A\n\n[^f1]: B\n\n[^f3]: C");
+});
+
+test("removing a footnote and its definition renumbers inherited numeric footnotes", () => {
+  const md = "甲[^1]乙[^f2]丙[^3]\n\n[^1]: A\n\n[^f2]: B\n\n[^3]: C";
+  const state = createEditorState(md, { backend, noteKind: "footnote" });
+  const definitionPosition = state.doc.child(0).nodeSize + state.doc.child(1).nodeSize;
+  const tr = state.tr.delete(definitionPosition, definitionPosition + state.doc.child(2).nodeSize).delete(4, 5);
+  const updated = state.apply(tr);
+  assert.equal(markdownFromDocument(updated.doc), "甲[^1]乙丙[^2]\n\n[^1]: A\n\n[^2]: C");
 });
 
 test("manual citations preserve mixed emphasis and line breaks through both insert paths", () => {

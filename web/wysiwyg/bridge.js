@@ -6,6 +6,7 @@ import { richInsertContext, richInsertTransaction, sourceInsertContext, sourceIn
 import { TextSelection } from "prosemirror-state";
 import { installDocumentZoom } from '../document_zoom.js';
 import { createPipeTableConverter } from './markdown/table_source.js';
+import { flushNativeSelection, scrollSelectionIntoView } from './plugins/selection.js';
 
 if (typeof window !== 'undefined') installDocumentZoom(window);
 
@@ -15,6 +16,19 @@ import {
 } from "./bridge/session.js";
 
 export { WYSIWYG_BRIDGE_VERSION, WysiwygBridgeSession };
+
+function collectVisibleMatches(editor, query) {
+  const matches = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isBlock && editor.view.nodeDOM(pos)?.hasAttribute?.("data-note-source-hidden")) {
+      return false;
+    }
+    if (!node.isTextblock) return;
+    matches.push(...findTextMatches(node.textBetween(0, node.content.size, "", "\ufffc"), query, pos + 1));
+    return false;
+  });
+  return matches;
+}
 
 export function installWysiwygBridge(target = window) {
   const sessions = new Map();
@@ -82,21 +96,20 @@ export function installWysiwygBridge(target = window) {
       });
       if (target === null) return false;
       editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, target)).scrollIntoView());
+      scrollSelectionIntoView(editor.view);
       editor.focus();
       return true;
     },
     search(hostId, query, requested = 0) {
       const editor = sessions.get(hostId)?.editor;
       if (!editor || editor.compositionActive || editor.view.composing) return { index: -1, total: 0 };
-      const matches = [];
-      editor.state.doc.descendants((node, pos) => {
-        if (!node.isTextblock) return;
-        matches.push(...findTextMatches(node.textBetween(0, node.content.size, '', '\ufffc'), query, pos + 1));
-        return false;
-      });
+      const matches = collectVisibleMatches(editor, query);
       const index = searchIndex(requested, matches.length);
       const match = matches[index];
-      if (match) editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, match.from, match.to)).scrollIntoView());
+      if (match) {
+        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, match.from, match.to)).scrollIntoView());
+        scrollSelectionIntoView(editor.view);
+      }
       return { index, total: matches.length };
     },
     replaceMatches(hostId, query, replacement, requested = 0, all = false) {
@@ -104,12 +117,7 @@ export function installWysiwygBridge(target = window) {
       const editor = session?.editor;
       if (!editor || editor.compositionActive || editor.view.composing) return { count: 0, deferred: true };
       session.flushChange("wysiwyg-before-command");
-      const matches = [];
-      editor.state.doc.descendants((node, pos) => {
-        if (!node.isTextblock) return;
-        matches.push(...findTextMatches(node.textBetween(0, node.content.size, '', '\ufffc'), query, pos + 1));
-        return false;
-      });
+      const matches = collectVisibleMatches(editor, query);
       const selected = all ? matches : matches.slice(searchIndex(requested, matches.length), searchIndex(requested, matches.length) + 1);
       if (!selected.length) return { count: 0 };
       let tr = editor.state.tr;
@@ -128,6 +136,7 @@ export function installWysiwygBridge(target = window) {
       if (!session || typeof text !== "string") return { ok: false, error: "WYSIWYG 会话不存在" };
       const editor = session.editor;
       if (editor.compositionActive || editor.view.composing) return { ok: false, deferred: true };
+      flushNativeSelection(editor.view);
       session.flushChange("wysiwyg-before-command");
       editor.view.dispatch(editor.state.tr.insertText(text).scrollIntoView());
       session.flushChange("wysiwyg-command", "input", true);
@@ -153,7 +162,7 @@ export function installWysiwygBridge(target = window) {
       const session = sessions.get(hostId);
       const editor = session?.editor;
       if (!editor || session.dirty || editor.compositionActive || editor.view.composing) return false;
-      const tr = richInsertTransaction(editor.state, location, payload);
+      const tr = richInsertTransaction(editor.state, location, payload, defaultNoteKind(editor.view.dom));
       if (!tr?.docChanged) return false;
       editor.view.dispatch(tr.scrollIntoView());
       editor.focus();

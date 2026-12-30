@@ -7,6 +7,7 @@ function selectedBlocks(state, itemType) {
   const { from, to, empty } = state.selection;
   const blocks = [];
   state.doc.nodesBetween(from, to, (node, pos) => {
+    if (state.selection.excludedFootnotes?.has(pos)) return false;
     if (!node.isTextblock) return;
     if (!empty && (pos + 1 >= to || pos + node.nodeSize - 1 < from)) return false;
     const $pos = state.doc.resolve(pos + 1);

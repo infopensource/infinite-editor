@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { noteKind, noteLabel, planNotePages } from './notes.js';
+import { footnoteSourceSpacers, noteKind, noteLabel, planNotePages } from './notes.js';
 
 test('unmarked notes default to endnotes and explicit identifiers override either default', () => {
   for (const id of ['1', 'plain', 'footnote', 'f-name', 'e-name']) {
@@ -10,6 +10,16 @@ test('unmarked notes default to endnotes and explicit identifiers override eithe
   assert.equal(noteKind('f1'), 'footnote');
   assert.equal(noteKind('F42', 'endnote'), 'footnote');
   assert.equal(noteKind('e1', 'footnote'), 'endnote');
+});
+
+test('source-only gaps between and after trailing footnotes leave authored body blanks visible', () => {
+  const blocks = [
+    ['text', 'body'], ['blank', 'before'], ['note', 'f1'], ['blank', 'between'],
+    ['note', 'f2'], ['blank', 'before next body'], ['text', 'body 2'], ['blank', 'body blank'],
+    ['note', 'f3'], ['blank', 'tail'],
+  ];
+  const hidden = footnoteSourceSpacers(blocks, ([kind]) => kind === 'note', ([kind]) => kind === 'blank');
+  assert.deepEqual(hidden.map(([, label]) => label), ['between', 'tail']);
 });
 
 const note = (id, heights) => ({ id, units: heights.map(height => ({ height })) });

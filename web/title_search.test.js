@@ -72,4 +72,19 @@ test('source replace all preserves literal replacement and one-step undo', () =>
   assert.equal(documentSession.getValue(), '中文 中文');
   assert.equal(documentSession.replaceMatches('', 'x', 0, true).count, 0);
 });
+test('rich search and replace skip hidden footnote source blocks', () => {
+  const markdown = '正文里的目标词。\n\n[^f1]: 隐藏脚注里的目标词。';
+  const api = installWysiwygBridge(window);
+  assert.equal(api.mount({ host_id: 'wysiwyg', bridge_id: 'bridge', markdown,
+    ast: remarkReferenceBackend.parse(markdown), document_revision: 40, edit_revision: 0 }).ok, true);
+  const hidden = document.querySelector('#wysiwyg [data-footnote-definition="f1"]');
+  assert.ok(hidden);
+  hidden.setAttribute('data-note-source-hidden', 'true');
+  assert.deepEqual(api.search('wysiwyg', '目标词', 0), { index: 0, total: 1 });
+  assert.equal(api.replaceMatches('wysiwyg', '目标词', '新词', 0, true).count, 1);
+  const result = api.prepareModeSwitch('wysiwyg').markdown;
+  assert.ok(result.includes('正文里的新词。'));
+  assert.ok(result.includes('[^f1]: 隐藏脚注里的目标词。'));
+  api.destroy('wysiwyg');
+});
 test.after(() => { documentSession.destroy('source'); dom.window.close(); });

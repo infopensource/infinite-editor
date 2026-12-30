@@ -6,8 +6,9 @@ import { mathRenderingSettled } from "../math_render_queue.js";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { DocumentScheduler } from "../../document_scheduler.js";
 import { Decoration, DecorationSet } from "prosemirror-view";
-import { defaultNoteKind, formatFootnotes, FOOTNOTE_GAP, noteKind, planNotePages, referenceLine } from "../../notes.js";
+import { defaultNoteKind, formatFootnotes, FOOTNOTE_GAP, footnoteSourceSpacers, noteKind, planNotePages, referenceLine } from "../../notes.js";
 import { tableRowGroups } from "../../table_layout.js";
+import { flushNativeSelection } from "./selection.js";
 
 export const paginationKey = new PluginKey("infinite-pagination");
 
@@ -83,9 +84,18 @@ function pageGap(boundary) {
   return gap;
 }
 
-function decorationSet(documentNode, boundaries, notes = []) {
+function validBoundaryPosition(doc, position, placement) {
+  if (position < 0 || position > doc.content.size) return false;
+  const parent = doc.resolve(position).parent.type.name;
+  return placement === "row"
+    ? parent === "table"
+    : parent !== "table" && parent !== "table_row";
+}
+
+function decorationSet(documentNode, boundaries, notes = [], hiddenSources = []) {
   const decorations = boundaries.flatMap((boundary) => [boundary, ...(boundary.peers ?? []).map(peer => ({ ...boundary, ...peer, peers: [], secondary: true }))]).map((boundary) => (
     Decoration.widget(boundary.position, () => pageGap(boundary), {
+      kind: "page-gap",
       key: `page-gap-${boundary.kind}-${boundary.position}-${boundary.height ?? "auto"}-${boundary.placement}-${boundary.columns}-${boundary.noteReserve}-${boundary.pageIndex}`,
       side: -1,
     })
@@ -95,7 +105,7 @@ function decorationSet(documentNode, boundaries, notes = []) {
       "data-note-kind": "footnote",
       ...(note.first ? { "data-note-first": "true" } : {}),
       style: `position:absolute;left:0;top:${note.top}px;width:100%;margin:0;`,
-    }));
+    }, { kind: "footnote" }));
     // A continued note's block boxes span the blank space between pages.
     // Let those boxes pass clicks through to body text, while inline fragments
     // and actual atoms remain editable at their physical locations.
@@ -119,21 +129,33 @@ function decorationSet(documentNode, boundaries, notes = []) {
       }, { key: `note-gap-${note.position}-${gap.position}-${gap.height}`, side: -1 }));
     }
   }
+  for (const source of hiddenSources) {
+    decorations.push(Decoration.node(source.position, source.endPosition, {
+      "data-note-source-hidden": "true", "aria-hidden": "true", contenteditable: "false",
+    }, { kind: "hidden-source" }));
+  }
   return DecorationSet.create(documentNode, decorations);
 }
 
-export function setPaginationBoundaries(view, boundaries, notes = []) {
+export function setPaginationBoundaries(view, boundaries, notes = [], hiddenSources = []) {
+  const documentNode = view.state.doc;
+  flushNativeSelection(view);
+  // If the observer also picked up an edit, these measurements are obsolete.
+  if (view.state.doc !== documentNode) return false;
   const normalized = boundaries.map(normalizedBoundary);
-  const current = paginationKey.getState(view.state)?.positions ?? [];
+  const state = paginationKey.getState(view.state);
+  const current = state?.positions ?? [];
   if (
-    current.length === normalized.length
+    !state?.dirty
+    && current.length === normalized.length
     && current.every((value, index) => sameBoundary(value, normalized[index]))
-    && JSON.stringify(paginationKey.getState(view.state)?.notes ?? []) === JSON.stringify(notes)
+    && JSON.stringify(state?.notes ?? []) === JSON.stringify(notes)
+    && JSON.stringify(state?.hiddenSources ?? []) === JSON.stringify(hiddenSources)
   ) {
     return false;
   }
   view.dispatch(view.state.tr
-    .setMeta(paginationKey, { boundaries: normalized, notes })
+    .setMeta(paginationKey, { boundaries: normalized, notes, hiddenSources })
     .setMeta("addToHistory", false));
   return true;
 }
@@ -296,18 +318,25 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     formatFootnotes(view.dom, defaultKind);
     const definitions = new Map();
     const referenced = new Set();
+    const footnotePositions = new Set();
+    const hiddenSources = [];
     view.state.doc.descendants((node, position) => {
       if (node.type.name === "footnote_definition") {
         if (noteKind(node.attrs.identifier, defaultKind) === "footnote") {
           definitions.set(node.attrs.identifier, { id: node.attrs.identifier, position, endPosition: position + node.nodeSize, node, dom: view.nodeDOM(position) });
+          footnotePositions.add(position);
         }
         return false;
       }
       if (node.type.name === "footnote_reference") referenced.add(node.attrs.identifier);
     });
-    // Keep unreferenced definitions visible/editable in their original position.
+    // Orphan definitions remain available to reuse, but have no page placement.
     for (const [id, note] of definitions) {
-      if (!referenced.has(id)) { definitions.delete(id); continue; }
+      if (!referenced.has(id)) {
+        hiddenSources.push({ position: note.position, endPosition: note.endPosition, kind: 'definition' });
+        definitions.delete(id);
+        continue;
+      }
       Object.assign(note.dom.style, { position: "absolute", top: "0", left: "0", width: "100%", margin: "0" });
     }
     // A reused measurement view may have changed default or lost a reference.
@@ -316,6 +345,17 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
       if (definitions.get(node.attrs.identifier)?.position !== position) view.nodeDOM(position).removeAttribute("style");
       return false;
     });
+    const sourceBlocks = [];
+    view.state.doc.forEach((node, position) => sourceBlocks.push({ node, position, endPosition: position + node.nodeSize }));
+    for (const block of footnoteSourceSpacers(sourceBlocks, block => footnotePositions.has(block.position),
+      block => block.node.type.name === 'paragraph' && !block.node.content.size && !block.node.attrs.textAlign && !block.node.attrs.indent)) {
+      hiddenSources.push({ position: block.position, endPosition: block.endPosition, kind: 'spacer' });
+    }
+    // The reusable measurement view must shed hidden markers from the last
+    // layout before marking the current source-only blocks.
+    for (const dom of view.dom.querySelectorAll('[data-note-source-hidden]')) dom.removeAttribute('data-note-source-hidden');
+    const hiddenPositions = new Set(hiddenSources.map(source => source.position));
+    for (const position of hiddenPositions) view.nodeDOM(position)?.setAttribute('data-note-source-hidden', 'true');
     const viewTop = view.dom.getBoundingClientRect().top;
     let measuringNote = null;
     const visitTable = async (table, offset, dom) => {
@@ -386,6 +426,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     const visit = async (node, offset) => {
       await checkpoint();
       if (node.type.name === "link_definition" || node.attrs.covered) return;
+      if (hiddenPositions.has(offset)) return;
       if (node.type.name === "footnote_definition" && definitions.get(node.attrs.identifier)?.position === offset && measuringNote !== node) return;
       const dom = view.nodeDOM(offset);
       if (!(dom instanceof HTMLElement)) return;
@@ -455,7 +496,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
     }
     checkCancelled(signal);
     const chrome = paddingBottom + PAGE_GAP_PX + paddingTop;
-    if (!definitions.size) return calculatePaginationLayout(blocks, contentHeight, chrome);
+    if (!definitions.size) return { ...calculatePaginationLayout(blocks, contentHeight, chrome), hiddenSources };
     // Assign a reference by its actual rendered line, including references in
     // table cells. Source-order positions alone do not describe table bands.
     for (const element of view.dom.querySelectorAll("[data-footnote-reference]")) {
@@ -512,7 +553,7 @@ async function measuredLayout(liveView, measurementCache, signal, workspace, met
         ...(!manual && next?.resolvePeers ? { peers: next.resolvePeers(height) } : {}),
       });
     }
-    return { boundaries, notePageStride: contentHeight + chrome, notes: [...notes.values()].map(({ end, ...note }) => note), tailHeight: Math.max(0, contentHeight - pages.at(-1).bodyHeight) };
+    return { boundaries, hiddenSources, notePageStride: contentHeight + chrome, notes: [...notes.values()].map(({ end, ...note }) => note), tailHeight: Math.max(0, contentHeight - pages.at(-1).bodyHeight) };
   } finally {
     checkpoint.finish();
     view.destroy();
@@ -632,8 +673,12 @@ function layoutSignature(view, page) {
   const style = getComputedStyle(page);
   const textStyle = getComputedStyle(view.dom);
   const surface = page.closest(".infinite-pm-surface");
+  // Zoom transforms affect the painted page, never its flow dimensions.
+  const flowStyles = Array.from(surface?.style ?? [])
+    .filter(name => name !== 'transform' && name !== 'transform-origin')
+    .map(name => [name, surface.style.getPropertyValue(name), surface.style.getPropertyPriority(name)]);
   return [
-    surface?.className, surface?.getAttribute("style"), surface?.lang,
+    surface?.className, JSON.stringify(flowStyles), surface?.lang,
     style.width, view.dom.clientWidth,
     ...["--page-height", "--page-padding-top", "--page-padding-bottom",
       "--page-padding-left", "--page-padding-right"].map(name => style.getPropertyValue(name)),
@@ -646,7 +691,7 @@ export function paginationPlugin(options = {}) {
   return new Plugin({
     key: paginationKey,
     state: {
-      init: (_, state) => ({ positions: [], notes: [], decorations: DecorationSet.empty, document: state.doc }),
+      init: (_, state) => ({ positions: [], notes: [], hiddenSources: [], decorations: DecorationSet.empty, document: state.doc, dirty: false }),
       apply(transaction, previous) {
         const meta = transaction.getMeta(paginationKey);
         const boundaries = Array.isArray(meta) ? meta : meta?.boundaries;
@@ -654,20 +699,70 @@ export function paginationPlugin(options = {}) {
           return {
             positions: boundaries,
             notes: meta.notes ?? [],
-            decorations: decorationSet(transaction.doc, boundaries, meta.notes),
+            hiddenSources: meta.hiddenSources ?? [],
+            decorations: decorationSet(transaction.doc, boundaries, meta.notes, meta.hiddenSources),
             document: transaction.doc,
+            dirty: false,
           };
         }
         if (transaction.docChanged) {
+          const doc = transaction.doc;
+          const positions = previous.positions.map((boundary) => ({
+            ...boundary,
+            position: transaction.mapping.map(boundary.position),
+            peers: (boundary.peers ?? []).map(peer => ({ ...peer, position: transaction.mapping.map(peer.position) })),
+          }));
+          const notes = (previous.notes ?? []).map(note => ({
+            ...note,
+            position: transaction.mapping.map(note.position),
+            endPosition: transaction.mapping.map(note.endPosition),
+            gaps: note.gaps.map(gap => ({ ...gap, position: transaction.mapping.map(gap.position) })),
+          }));
+          const hiddenSources = (previous.hiddenSources ?? []).map(source => ({
+            ...source,
+            position: transaction.mapping.map(source.position),
+            endPosition: transaction.mapping.map(source.endPosition),
+          }));
+          let decorations = previous.decorations.map(transaction.mapping, doc);
+          const validNotes = notes.filter(note => {
+            const node = note.position >= 0 && note.endPosition <= doc.content.size ? doc.nodeAt(note.position) : null;
+            return node?.type.name === "footnote_definition" && note.position + node.nodeSize === note.endPosition;
+          }).map(note => ({
+            ...note,
+            gaps: note.gaps.filter(gap => gap.position > note.position && gap.position < note.endPosition),
+          }));
+          const validHidden = hiddenSources.filter(source => {
+            const node = source.position >= 0 && source.endPosition <= doc.content.size ? doc.nodeAt(source.position) : null;
+            return Boolean(node) && source.position + node.nodeSize === source.endPosition;
+          });
+          const droppedNote = validNotes.some(note =>
+            !decorations.find(note.position, note.endPosition, spec => spec.kind === "footnote")
+              .some(item => item.from === note.position && item.to === note.endPosition));
+          const droppedHidden = validHidden.some(source =>
+            !decorations.find(source.position, source.endPosition, spec => spec.kind === "hidden-source")
+              .some(item => item.from === source.position && item.to === source.endPosition));
+          const expectedGaps = previous.positions.reduce((sum, boundary) => sum + 1 + (boundary.peers?.length ?? 0), 0);
+          const droppedGap = Boolean(transaction.getMeta("infinite-preserve-pagination"))
+            && expectedGaps > 0
+            && decorations.find(0, doc.content.size, spec => spec.kind === "page-gap").length < expectedGaps;
+          let dirty = previous.dirty ?? false;
+          if (droppedNote || droppedHidden || droppedGap) {
+            const validPositions = positions
+              .filter(boundary => validBoundaryPosition(doc, boundary.position, boundary.placement))
+              .map(boundary => ({
+                ...boundary,
+                peers: (boundary.peers ?? []).filter(peer => validBoundaryPosition(doc, peer.position, boundary.placement)),
+              }));
+            decorations = decorationSet(doc, validPositions, validNotes, validHidden);
+            dirty = true;
+          }
           return {
-            positions: previous.positions.map((boundary) => ({
-              ...boundary,
-              position: transaction.mapping.map(boundary.position),
-              peers: (boundary.peers ?? []).map(peer => ({ ...peer, position: transaction.mapping.map(peer.position) })),
-            })),
-            decorations: previous.decorations.map(transaction.mapping, transaction.doc),
-            notes: (previous.notes ?? []).map(note => ({ ...note, position: transaction.mapping.map(note.position), endPosition: transaction.mapping.map(note.endPosition), gaps: note.gaps.map(gap => ({ ...gap, position: transaction.mapping.map(gap.position) })) })),
-            document: transaction.doc,
+            positions,
+            decorations,
+            notes,
+            hiddenSources,
+            document: doc,
+            dirty,
           };
         }
         return previous;
@@ -816,8 +911,9 @@ export function paginationPlugin(options = {}) {
             lastDocument = documentNode;
             lastSignature = signature;
             const commitStart = performance.now();
+            setPaginationBoundaries(view, layout.boundaries, layout.notes, layout.hiddenSources);
+            if (view.state.doc !== documentNode) return;
             setFinalPageTail(view, layout.tailHeight);
-            setPaginationBoundaries(view, layout.boundaries, layout.notes);
             // Replacing bracketed labels with superscripts can remove a line.
             // Align footers after that reflow, even when spacers were reused.
             formatFootnotes(view.dom, defaultNoteKind(view.dom));

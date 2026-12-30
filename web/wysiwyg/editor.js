@@ -6,7 +6,7 @@ import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { undoInputRule } from "prosemirror-inputrules";
 import { Fragment, Slice } from "prosemirror-model";
-import { EditorState, Selection } from "prosemirror-state";
+import { EditorState, Selection, TextSelection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { listKeyBindings } from "./commands/lists.js";
 import { blockKeyBindings } from "./commands/blocks.js";
@@ -20,12 +20,94 @@ import { MarkdownPositionMapper } from "./markdown/position_mapper.js";
 import { wysiwygSchema } from "./schema.js";
 import { createNodeViews } from "./node_views.js";
 import { markdownInputRules } from "./plugins/input_rules.js";
-import { paginationPlugin } from "./plugins/pagination.js";
+import { paginationKey, paginationPlugin } from "./plugins/pagination.js";
 import { endOfDocumentPlugin } from "./plugins/end_of_document.js";
-import { selectionPlugin } from "./plugins/selection.js";
+import { flushNativeSelection, selectionPlugin } from "./plugins/selection.js";
 import { handleLocalFileDrop } from "../local_file_drop.js";
 import { linkEditorPlugin } from "./commands/links.js";
 import { tableEditingPlugin } from "./tables/plugin.js";
+import { footnoteDeletionPlugin } from "./footnotes.js";
+import { footnoteSelectionPlugin } from "./plugins/footnote_selection.js";
+
+function diffChildren(tr, contentStart, oldParent, newParent) {
+  const oldCount = oldParent.childCount;
+  const newCount = newParent.childCount;
+  let prefix = 0;
+  let cursor = contentStart;
+  while (
+    prefix < oldCount
+    && prefix < newCount
+    && oldParent.child(prefix).eq(newParent.child(prefix))
+  ) {
+    cursor += oldParent.child(prefix).nodeSize;
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    prefix + suffix < oldCount
+    && prefix + suffix < newCount
+    && oldParent.child(oldCount - 1 - suffix).eq(newParent.child(newCount - 1 - suffix))
+  ) {
+    suffix += 1;
+  }
+  const oldEnd = oldCount - suffix;
+  const newEnd = newCount - suffix;
+  if (prefix === oldEnd && prefix === newEnd) return;
+  if (oldEnd - prefix === newEnd - prefix) {
+    for (let i = prefix; i < oldEnd; i += 1) {
+      const oldChild = oldParent.child(i);
+      const newChild = newParent.child(i);
+      diffNode(tr, cursor, oldChild, newChild);
+      cursor += newChild.nodeSize;
+    }
+    return;
+  }
+  let oldSpan = 0;
+  for (let i = prefix; i < oldEnd; i += 1) oldSpan += oldParent.child(i).nodeSize;
+  let newFrom = 0;
+  for (let i = 0; i < prefix; i += 1) newFrom += newParent.child(i).nodeSize;
+  let newTo = newFrom;
+  for (let i = prefix; i < newEnd; i += 1) newTo += newParent.child(i).nodeSize;
+  tr.replaceWith(cursor, cursor + oldSpan, newParent.content.cut(newFrom, newTo));
+}
+
+function diffNode(tr, pos, oldNode, newNode) {
+  if (oldNode === newNode || oldNode.eq(newNode)) return;
+  if (oldNode.isText || oldNode.type !== newNode.type) {
+    tr.replaceWith(pos, pos + oldNode.nodeSize, newNode);
+    return;
+  }
+  if (!oldNode.sameMarkup(newNode)) {
+    tr.setNodeMarkup(pos, undefined, newNode.attrs, newNode.marks);
+  }
+  if (oldNode.isLeaf) return;
+  if (oldNode.inlineContent) {
+    const diffStart = oldNode.content.findDiffStart(newNode.content);
+    if (diffStart === null) return;
+    const diffEnd = oldNode.content.findDiffEnd(newNode.content);
+    if (diffEnd === null) return;
+    const overlap = diffStart - Math.min(diffEnd.a, diffEnd.b);
+    const endA = overlap > 0 ? diffEnd.a + overlap : diffEnd.a;
+    const endB = overlap > 0 ? diffEnd.b + overlap : diffEnd.b;
+    tr.replaceWith(pos + 1 + diffStart, pos + 1 + endA, newNode.content.cut(diffStart, endB));
+    return;
+  }
+  diffChildren(tr, pos + 1, oldNode, newNode);
+}
+
+function applyDocumentDiff(state, targetDoc) {
+  if (state.doc.eq(targetDoc)) return state.tr;
+  const tr = state.tr;
+  try {
+    diffChildren(tr, 0, state.doc, targetDoc);
+  } catch {
+    return state.tr.replaceWith(0, state.doc.content.size, targetDoc.content);
+  }
+  if (!tr.doc.eq(targetDoc)) {
+    return state.tr.replaceWith(0, state.doc.content.size, targetDoc.content);
+  }
+  return tr;
+}
 
 function stripPastedFonts(content) {
   const { font_family, font_size } = wysiwygSchema.marks;
@@ -41,14 +123,16 @@ function editorPlugins(options = {}) {
   const sharedHistory = options.sharedHistory;
   return [
     ...(sharedHistory ? [] : [history()]),
+    footnoteSelectionPlugin(paginationKey),
     tableEditingPlugin(),
+    footnoteDeletionPlugin(options.noteKind),
     fontToolbarPlugin(),
     changesPlugin({ editor: options.changeEditor }),
     linkEditorPlugin({ onEdit: options.onLinkEdit }),
     markdownInputRules(wysiwygSchema),
     paginationPlugin({ onPageChange: options.onPageChange, schedulerScope: options.schedulerScope }),
     selectionPlugin(),
-    endOfDocumentPlugin(),
+    endOfDocumentPlugin(paginationKey),
     keymap({ Backspace: undoInputRule }),
     keymap(blockKeyBindings(wysiwygSchema)),
     keymap({ Enter: (state, dispatch, view) => {
@@ -103,6 +187,7 @@ export class MinimalWysiwygEditor {
     this.positionMapper = parsed.mapper;
     this.projection ??= new MarkdownProjection();
     this.projection.remember(parsed.document, markdown, parsed.mapper);
+    let heldDelete = null;
     this.view = new EditorView(host, {
       state: EditorState.create({
         schema: wysiwygSchema,
@@ -125,9 +210,13 @@ export class MinimalWysiwygEditor {
       ),
       dispatchTransaction: (transaction) => {
         this.options.onBeforeTransaction?.(transaction);
-        if (transaction.docChanged) this.options.schedulerScope?.scheduler.contentChanged();
         const previousState = this.view.state;
-        const nextState = previousState.apply(transaction);
+        const { state: nextState, transactions } = previousState.applyTransaction(transaction);
+        if (!transactions.length) {
+          this.view.updateState(previousState);
+          return;
+        }
+        if (transaction.docChanged) this.options.schedulerScope?.scheduler.contentChanged();
         this.view.updateState(nextState);
         this.options.onTransaction?.({
           transaction,
@@ -137,6 +226,45 @@ export class MinimalWysiwygEditor {
         });
       },
       handleDOMEvents: {
+        keydown: (view, event) => {
+          if (event.key !== "Backspace" && event.key !== "Delete") {
+            heldDelete = null;
+            return false;
+          }
+          // Keep editing local. Dioxus Desktop forwards bubbling events to Rust
+          // synchronously, even though the document has its own change bridge.
+          event.stopPropagation();
+          if (view.composing || event.isComposing || event.keyCode === 229) return false;
+          if (!event.repeat) {
+            heldDelete = event.key;
+            return false;
+          }
+          // Never replay a backlog of auto-repeat after a slow layout, keyup
+          // or new input. Leave fresh repeats to the normal keymaps and browser.
+          if (heldDelete !== event.key || (event.timeStamp !== 0 && performance.now() - event.timeStamp > 100)) {
+            event.preventDefault();
+            return true;
+          }
+          return false;
+        },
+        keyup: (_view, event) => {
+          if (event.key === heldDelete) heldDelete = null;
+          return false;
+        },
+        input: (view, event) => {
+          if (event.target === view.dom) {
+            // The bridge publishes document changes separately from native input.
+            event.stopPropagation();
+            if (event.inputType?.startsWith("insert")) heldDelete = null;
+          }
+          return false;
+        },
+        paste: (view) => {
+          // A native click can move the caret before selectionchange arrives.
+          // Flush the DOM observer before ProseMirror reads the paste target.
+          flushNativeSelection(view);
+          return false;
+        },
         beforeinput: (_view, event) => {
           if (!this.options.sharedHistory) return false;
           if (event.inputType === "historyUndo") {
@@ -150,6 +278,7 @@ export class MinimalWysiwygEditor {
           return false;
         },
         compositionstart: () => {
+          heldDelete = null;
           this.compositionActive = true;
           this.options.onCompositionChange?.(true);
           return false;
@@ -160,6 +289,7 @@ export class MinimalWysiwygEditor {
           return false;
         },
         blur: () => {
+          heldDelete = null;
           this.options.onBlur?.();
           return false;
         },
@@ -196,22 +326,42 @@ export class MinimalWysiwygEditor {
     return true;
   }
 
+  updateMarkdown(markdown, { selection = null, richSelection = null } = {}) {
+    if (this.compositionActive || this.view.composing) return false;
+    const parsed = parseMarkdownWithMapping(markdown, this.options.backend);
+    this.positionMapper = parsed.mapper;
+    this.projection ??= new MarkdownProjection();
+    this.projection.remember(parsed.document, markdown, parsed.mapper);
+    const tr = applyDocumentDiff(this.state, parsed.document);
+    let nextSelection = null;
+    if (richSelection) {
+      try {
+        nextSelection = Selection.fromJSON(tr.doc, richSelection);
+      } catch {
+        nextSelection = null;
+      }
+    }
+    if (!nextSelection && selection) {
+      const anchor = parsed.mapper.sourceToProseMirror(selection.anchor);
+      const head = parsed.mapper.sourceToProseMirror(selection.head);
+      nextSelection = TextSelection.between(
+        tr.doc.resolve(anchor),
+        tr.doc.resolve(head),
+      );
+    }
+    if (nextSelection) tr.setSelection(nextSelection);
+    tr.setMeta("addToHistory", false).setMeta("infinite-preserve-pagination", true);
+    this.view.updateState(this.state.apply(tr));
+    return true;
+  }
+
   restoreSnapshot(snapshot) {
-    const doc = snapshot.doc;
-    // Map existing page gaps through the changed blocks. Recreating editor
-    // state would remove every gap until the next pagination pass.
-    const previous = this.state.doc;
-    let first = 0, from = 0, suffix = 0, tail = 0;
-    const common = Math.min(previous.childCount, doc.childCount);
-    while (first < common && previous.child(first) === doc.child(first)) {
-      from += doc.child(first++).nodeSize;
-    }
-    while (first + suffix < common && previous.child(previous.childCount - 1 - suffix) === doc.child(doc.childCount - 1 - suffix)) {
-      suffix++;
-      tail += doc.child(doc.childCount - suffix).nodeSize;
-    }
-    const tr = this.state.tr.replaceWith(from, previous.content.size - tail, doc.content.cut(from, doc.content.size - tail));
-    tr.setSelection(Selection.fromJSON(tr.doc, snapshot.selection)).setMeta("addToHistory", false);
+    // Apply the minimal document diff so unchanged blocks, inline page gaps,
+    // and floating footnote node decorations survive history traversal.
+    const tr = applyDocumentDiff(this.state, snapshot.doc);
+    tr.setSelection(Selection.fromJSON(tr.doc, snapshot.selection))
+      .setMeta("addToHistory", false)
+      .setMeta("infinite-preserve-pagination", true);
     this.view.updateState(this.state.apply(tr));
   }
 

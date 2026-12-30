@@ -2,7 +2,9 @@ import { defaultPageFurniture } from "../../page_furniture.js";
 import { MinimalWysiwygEditor } from '../../wysiwyg/editor.js';
 import { paginationKey } from '../../wysiwyg/plugins/pagination.js';
 import { DOMSerializer } from 'prosemirror-model';
-import { TextSelection } from 'prosemirror-state';
+import { NodeSelection, TextSelection } from 'prosemirror-state';
+import { redo, undo } from 'prosemirror-history';
+import { toolbarCommands } from '../../wysiwyg/commands/toolbar.js';
 import { wysiwygSchema } from '../../wysiwyg/schema.js';
 import { richInsertTransaction } from '../../wysiwyg/text_insert.js';
 import '../../document_renderer/index.js';
@@ -250,7 +252,8 @@ function checkNotes(scale = 1) {
   editor.view.dispatch(editor.state.tr.delete(start, start + 1));
   await settled();
   assert(labels(editor.view.dom) === '1,2,3', 'Removing the first reference failed to renumber the remaining notes');
-  assert(definition('f1').querySelector('.footnote-label').textContent === '3', 'Reused note did not move to its new position');
+  assert(definition('f3').querySelector('.footnote-label').textContent === '3' && definition('f3').querySelector('.footnote-content').textContent.startsWith('Mill,'), 'Reused note did not move to its new position');
+  assert(editor.getMarkdown().startsWith('First. Inserted.[^f1] Last.[^f2] Again.[^f3]'), 'Deleting first citation did not update stored identifiers');
   await mount('First.[^f1] Second.[^f2] Third.[^f3] Fourth.[^f4] (p. 104)\n\n[^f1]: Mill.\n\n[^f2]: Feinberg.\n\n[^f3]: Hart.\n\n[^f4]: Simester and von Hirsch (n 2) 41 fn 18.');
   const end = editor.state.doc.firstChild.content.size + 1;
   editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, end)));
@@ -264,6 +267,21 @@ function checkNotes(scale = 1) {
   assert(checkNotes().notes.length === 5, 'New footnote remained in the text flow');
   assert(labels(editor.view.dom) === '1,2,3,4,5', 'New reference at paragraph end lost numbering');
   assert(definition('f5').querySelector('.footnote-label').textContent === '5' && definition('f5').querySelector('em'), 'New note lost numbering or emphasis');
+  const second = editor.view.dom.querySelector('[data-footnote-reference="f2"]');
+  const middle = editor.view.posAtDOM(second.parentNode, [...second.parentNode.childNodes].indexOf(second));
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, middle)));
+  editor.view.dispatch(richInsertTransaction(editor.state, { from: middle, to: middle }, { id: 'f6', text: 'New second note.' }));
+  await settled();
+  assert(labels(editor.view.dom) === '1,2,3,4,5,6', 'Middle insertion lost numbering');
+  assert(definition('f2').querySelector('.footnote-content').textContent === 'New second note.', 'New footnote used the wrong stored ID');
+  assert(definition('f3').querySelector('.footnote-content').textContent === 'Feinberg.', 'Following footnote definition was not renumbered');
+  assert(definition('f6').querySelector('em') && editor.getMarkdown().includes('[^f3]: Feinberg.'), 'Renumbering did not preserve the stored footnotes');
+  editor.view.dispatch(editor.state.tr.delete(middle, middle + 1));
+  await settled();
+  assert(labels(editor.view.dom) === '1,2,3,4,5', 'Middle deletion left a numbering gap');
+  assert(definition('f2').querySelector('.footnote-content').textContent === 'Feinberg.' && editor.getMarkdown().includes('[^f2]: Feinberg.'), 'Following definition did not return to its stored number');
+  assert(definition('f6').querySelector('.footnote-content').textContent === 'New second note.', 'Deleting a citation lost its unreferenced content');
+  assert(getComputedStyle(definition('f6')).display === 'none', 'Unreferenced footnote appeared in the body flow');
   definition('f5').scrollIntoView({ block: 'center' });
   const furniture = defaultPageFurniture();
   furniture.footer.enabled = true;
@@ -300,6 +318,59 @@ function checkNotes(scale = 1) {
     assert(footer?.textContent === "2" && footer.getBoundingClientRect().top >= line.bottom, "Page number overlaps the last footnote");
   }
   narrow.remove();
+  surface.style.removeProperty('transform');
+  for (const entry of ['toolbar', 'Ctrl+Enter']) {
+    await mount(['Opening[^f1]', 'Second', 'Third', 'Fourth', 'Closing'].join(pageBreak)
+      + '\n\n[^f1]: First page note');
+    const { view } = editor;
+    const original = view.state.doc;
+    const end = checkNotes().notes[0].position - 1;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(original, end)));
+    editor.focus();
+    view.domAtPos(end, -1).node.parentElement.scrollIntoView({ block: 'end' });
+    await pause(80);
+    if (entry === 'toolbar') {
+      toolbarCommands(wysiwygSchema).page_break(view.state, view.dispatch, view);
+    } else {
+      view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    }
+    const inserted = view.state.doc;
+    assert(view.state.selection.$from.depth === 1 && view.state.selection.$from.parent.type.name === 'paragraph',
+      entry + ' moved selection into the footnote: ' + inserted);
+    await settled();
+    assert(pageStatus.current === 6, entry + ' landed on page ' + pageStatus.current);
+    const caret = view.coordsAtPos(view.state.selection.head);
+    assert(caret.top >= 0 && caret.bottom <= innerHeight, entry + ' left the new page outside the viewport: ' + caret.top);
+    assert(undo(view.state, view.dispatch) && view.state.doc.eq(original), entry + ' undo failed');
+    assert(redo(view.state, view.dispatch) && view.state.doc.eq(inserted), entry + ' redo failed');
+    view.dispatch(view.state.tr.insertText('Next page'));
+    assert(view.state.doc.lastChild.eq(original.lastChild), entry + ' typed into the footnote');
+    assert(editor.getMarkdown().includes('Closing' + pageBreak + 'Next page'), entry + ' lost next page text');
+  }
+  for (const key of ['Backspace', 'Delete', 'deleteContentBackward', 'deleteContentForward']) {
+    await mount(['Opening[^f1]', 'Second', 'Third', 'Fourth', 'Closing', '[^f1]: First page note'].join(pageBreak));
+    const marker = [...editor.view.dom.querySelectorAll('[data-page-break]')].at(-1);
+    const position = editor.view.posAtDOM(marker.parentNode, [...marker.parentNode.childNodes].indexOf(marker));
+    const { view } = editor;
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, position)));
+    editor.focus();
+    marker.scrollIntoView({ block: 'center' });
+    await pause(80);
+    const original = view.state.doc;
+    const expected = view.state.tr.delete(position, position + 1).doc;
+    const event = key.startsWith('deleteContent')
+      ? new InputEvent('beforeinput', { inputType: key, bubbles: true, cancelable: true })
+      : new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    view.dom.dispatchEvent(event);
+    assert(event.defaultPrevented, key + ' left native deletion enabled');
+    await settled();
+    assert(view.state.doc.eq(expected), key + ' changed more than the page break');
+    assert(view.state.selection.head === position - 1 && view.state.selection.empty,
+      key + ' left the body at ' + view.state.selection.head + ', expected ' + (position - 1));
+    const caret = view.coordsAtPos(view.state.selection.head);
+    assert(caret.top >= 0 && caret.bottom <= innerHeight, key + ' scrolled away from the closing paragraph');
+    assert(undo(view.state, view.dispatch) && view.state.doc.eq(original), key + ' failed to undo the deletion');
+  }
   window.__paginationResult = { ok: true, scenario: 'notes', pages: state.positions.length + 1, exportPages: exported.pages };
 } catch (error) {
   window.__paginationResult = { ok: false, error: String(error), stack: error.stack };

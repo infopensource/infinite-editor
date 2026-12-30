@@ -59,6 +59,29 @@ export function defaultNoteKind(element) {
     ? "footnote" : "endnote";
 }
 
+// Empty blocks separating footnote definitions belong to the source note
+// area. A blank body paragraph before the first note or before subsequent
+// visible body content is still an ordinary editable paragraph.
+export function footnoteSourceSpacers(blocks, isDefinition, isEmpty) {
+  const hidden = [];
+  let pending = [];
+  let inNotes = false;
+  for (const block of blocks) {
+    if (isDefinition(block)) {
+      hidden.push(...pending);
+      pending = [];
+      inNotes = true;
+    } else if (inNotes && isEmpty(block)) {
+      pending.push(block);
+    } else {
+      pending = [];
+      inNotes = false;
+    }
+  }
+  hidden.push(...pending);
+  return hidden;
+}
+
 // A forward-only page builder: short notes stay together; long notes continue
 // on subsequent pages. Each referenced note starts on its first reference's
 // page. A repeated reference reuses that definition rather than duplicating it.

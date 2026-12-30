@@ -22,6 +22,7 @@ export function fontFormattingCommand(name, schema) {
     }
     const tr = state.tr;
     state.doc.nodesBetween(from, to, (node, pos, parent) => {
+      if (state.selection.excludedFootnotes?.has(pos)) return false;
       if (node.isText && parent.type.allowsMarkType(type) && !schema.marks.code.isInSet(node.marks)) {
         tr.addMark(Math.max(from, pos), Math.min(to, pos + node.nodeSize), type.create({ value: format.value }));
       }
@@ -46,7 +47,10 @@ function publishRichFormat(view) {
     }
   };
   if (empty) collect(storedMarks ?? $from.marks());
-  else doc.nodesBetween(from, to, node => { if (node.isText) collect(node.marks); });
+  else doc.nodesBetween(from, to, (node, pos) => {
+    if (selection.excludedFootnotes?.has(pos)) return false;
+    if (node.isText) collect(node.marks);
+  });
   const active = new Set(), mixed = [];
   for (const [name, count] of counts) {
     if (count === runs) active.add(name);
@@ -100,6 +104,7 @@ export function fontToolbarPlugin() {
         };
         if (empty) collect(view.state.storedMarks ?? $from.marks(), from, $from.parent);
         else view.state.doc.nodesBetween(from, to, (node, pos, parent) => {
+          if (view.state.selection.excludedFootnotes?.has(pos)) return false;
           if (node.isText) collect(node.marks, Math.max(from, pos), parent);
         });
         for (const control of controls) {

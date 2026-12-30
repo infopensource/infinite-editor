@@ -2,7 +2,7 @@ import { Plugin, TextSelection } from 'prosemirror-state';
 
 // Paper padding is outside the editable DOM. Capture its clicks as well as
 // clicks in the editor's minimum-height area before native table hit testing.
-export function endOfDocumentPlugin() {
+export function endOfDocumentPlugin(paginationKey) {
   return new Plugin({
     view(view) {
       const paper = view.dom.closest('.infinite-pm-page') ?? view.dom;
@@ -13,9 +13,25 @@ export function endOfDocumentPlugin() {
         if (event.target !== paper && event.target !== view.dom
           && event.target !== view.dom.parentElement) return;
         const { doc, schema } = view.state;
-        const last = doc.lastChild;
-        if (!last) return;
-        const lastDOM = view.nodeDOM(doc.content.size - last.nodeSize);
+        const layout = paginationKey?.getState(view.state);
+        const placed = new Set([...(layout?.notes ?? []), ...(layout?.hiddenSources ?? [])].map(note => note.position));
+        let last, lastPos, lastIndex;
+        doc.forEach((node, pos, index) => {
+          if (placed.has(pos) && (node.type.name === 'footnote_definition' || node.type.name === 'paragraph')) return;
+          last = node;
+          lastPos = pos;
+          lastIndex = index;
+        });
+        if (!last) {
+          const paragraph = schema.nodes.paragraph.createAndFill();
+          if (!paragraph || !doc.canReplaceWith(0, 0, paragraph.type)) return;
+          event.preventDefault();
+          const tr = view.state.tr.insert(0, paragraph);
+          view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 1)).scrollIntoView());
+          view.focus();
+          return;
+        }
+        const lastDOM = view.nodeDOM(lastPos);
         if (!(lastDOM instanceof HTMLElement)) return;
         const bounds = lastDOM.getBoundingClientRect();
         const content = view.dom.getBoundingClientRect();
@@ -24,12 +40,12 @@ export function endOfDocumentPlugin() {
         let tr = view.state.tr;
         if (!last.isTextblock) {
           const paragraph = schema.nodes.paragraph.createAndFill();
-          if (!paragraph || !doc.canReplaceWith(doc.childCount, doc.childCount, paragraph.type)) return;
-          const end = doc.content.size;
+          if (!paragraph || !doc.canReplaceWith(lastIndex + 1, lastIndex + 1, paragraph.type)) return;
+          const end = lastPos + last.nodeSize;
           tr = tr.insert(end, paragraph);
           tr.setSelection(TextSelection.create(tr.doc, end + 1));
         } else {
-          tr.setSelection(TextSelection.create(doc, doc.content.size - 1));
+          tr.setSelection(TextSelection.create(doc, lastPos + last.nodeSize - 1));
         }
         event.preventDefault();
         view.dispatch(tr.scrollIntoView());

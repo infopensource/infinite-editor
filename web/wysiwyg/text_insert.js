@@ -4,6 +4,7 @@ import { documentFromInfiniteAst } from "./markdown/parser.js";
 import { parseTree, remarkReferenceBackend } from "./markdown/backend.js";
 import { markdownFromDocument } from "./markdown/serializer.js";
 import { wysiwygSchema as schema } from "./schema.js";
+import { renumberChangedFootnotes, renumberForFootnoteInsertion } from "./footnotes.js";
 
 const nodes = schema.nodes;
 
@@ -120,14 +121,21 @@ function codeBlock({ language, text, unwrap }) {
   return nodes.code_block.create({ params: language }, text ? schema.text(text) : null);
 }
 
-export function richInsertTransaction(state, target, payload) {
+export function richInsertTransaction(state, target, payload, kind = "endnote") {
   const { from, to, $from, $to } = state.selection;
   if (from !== target.from || to !== target.to) return null;
   const tr = state.tr.setMeta("infinite-structural-command", true);
   if (!target.code) {
     if (!$to.parent.canReplaceWith($to.index(), $to.index(), nodes.footnote_reference)) return null;
-    tr.insert(to, nodes.footnote_reference.create({ identifier: payload.id }));
-    if (payload.inline || payload.text) tr.insert(tr.doc.content.size, definition(payload));
+    const creating = payload.inline || payload.text;
+    const id = creating && /^f\d+$/iu.test(payload.id)
+      ? renumberForFootnoteInsertion(tr, to, kind) ?? payload.id
+      : payload.id;
+    tr.insert(to, nodes.footnote_reference.create({ identifier: id }));
+    if (creating) tr.insert(tr.doc.content.size, definition({ ...payload, id }));
+    else if (/^f?\d+$/iu.test(id) && noteKind(id, kind) === "footnote") {
+      renumberChangedFootnotes(tr, state.doc, kind);
+    }
     return tr.setSelection(TextSelection.create(tr.doc, to + 1));
   }
   const block = codeBlock(payload);

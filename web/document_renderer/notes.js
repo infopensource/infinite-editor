@@ -1,4 +1,4 @@
-import { defaultNoteKind, FOOTNOTE_GAP, noteKind, planNotePages, referenceLine } from '../notes.js';
+import { defaultNoteKind, FOOTNOTE_GAP, footnoteSourceSpacers, noteKind, planNotePages, referenceLine } from '../notes.js';
 import { tableRowGroups } from '../table_layout.js';
 
 const before = node => ({ node: node.parentNode, offset: [...node.parentNode.childNodes].indexOf(node) });
@@ -139,13 +139,28 @@ export function paginateNotes(nodes, pages, createPage, root) {
     if (!ref.closest('[data-footnote-definition]')) referenced.add(ref.dataset.footnoteReference);
   }
   const notes = new Map();
+  const footnotes = new Set();
   const includeDefinition = dom => {
     const id = dom.dataset.footnoteDefinition;
-    if (referenced.has(id) && noteKind(id, kind) === 'footnote') notes.set(id, { id, dom });
+    if (noteKind(id, kind) !== 'footnote') return;
+    footnotes.add(dom);
+    if (referenced.has(id)) notes.set(id, { id, dom });
   };
   for (const node of nodes) {
     if (node.matches('[data-footnote-definition]')) includeDefinition(node);
     node.querySelectorAll('[data-footnote-definition]').forEach(includeDefinition);
+  }
+  const hidden = new Set(footnoteSourceSpacers(nodes, node => footnotes.has(node), node =>
+    node.matches('p') && !node.textContent.trim() && [...node.children].every(child => child.matches('br'))
+    && !node.style.textAlign && !node.dataset.indent && !node.style.marginInlineStart && !node.dataset.explicitPageBreak));
+  for (const node of footnotes) {
+    if (notes.has(node.dataset.footnoteDefinition)) continue;
+    if (nodes.includes(node)) hidden.add(node);
+    else node.remove();
+  }
+  if (hidden.size) {
+    const flow = nodes.filter(node => !hidden.has(node));
+    nodes.splice(0, nodes.length, ...flow);
   }
   if (!notes.size) return false;
   const measurement = createPage(pages, false);

@@ -783,6 +783,37 @@ test("native image paste returns through the existing Rust clipboard request cha
   delete window.InfiniteMarkdownEditor;
 });
 
+test("paste uses a native caret moved before the selectionchange event", () => {
+  activeEditor = new MinimalWysiwygEditor(document.getElementById("host"), "Keep this text.");
+  const view = activeEditor.view;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, 15)));
+  view.focus();
+  const text = view.dom.querySelector("p").firstChild;
+  // A click may move the DOM caret just before the browser dispatches paste.
+  document.getSelection().collapse(text, text.length);
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: {
+    getData: type => type === "text/plain" ? " Added." : "",
+  } });
+  view.dom.dispatchEvent(event);
+  assert.equal(activeEditor.getMarkdown(), "Keep this text. Added.");
+});
+
+test("pagination preserves a native caret moved before the selectionchange event", () => {
+  activeEditor = new MinimalWysiwygEditor(document.getElementById("host"), "Keep this text.");
+  const view = activeEditor.view;
+  const original = view.state.doc;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(original, 1, 15)));
+  view.focus();
+  const text = view.dom.querySelector("p").firstChild;
+  document.getSelection().collapse(text, text.length);
+  setPaginationBoundaries(view, [{ position: 7, height: 200 }]);
+  assert.equal(view.state.selection.empty, true);
+  assert.equal(view.state.selection.head, original.firstChild.nodeSize - 1);
+  assert.equal(view.state.doc, original);
+  assert.equal(document.getSelection().isCollapsed, true);
+});
+
 test("production toolbar block commands toggle without trapping the selection", () => {
   const session = new WysiwygBridgeSession({
     host: document.getElementById("host"),
