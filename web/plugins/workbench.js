@@ -50,9 +50,25 @@ export function installWorkbench({ host, target }) {
     }
     toolbar.hidden = !toolbar.childElementCount;
   }
+  target.InfinitePluginShortcuts = {
+    open: () => host.commandPalette(),
+    keys(mac) {
+      const platform = mac ? 'mac' : /Win/.test(target.navigator?.platform || '') ? 'win' : 'linux';
+      const result = new Map();
+      for (const [id, entry] of contributions()) for (const binding of entry.package.manifest.contributes?.keybindings ?? []) {
+        const parts = (binding[platform] || binding.key).toLowerCase().split('+');
+        const key = [parts.includes(mac ? 'cmd' : 'ctrl') && 'Mod', mac && parts.includes('ctrl') && 'Ctrl',
+          !mac && parts.includes('cmd') && 'Meta', parts.includes('alt') && 'Alt', parts.includes('shift') && 'Shift',
+          parts.at(-1).toUpperCase()].filter(Boolean).join('+');
+        result.set(key, command(id, entry, binding).title);
+      }
+      return result;
+    },
+  };
   const keydown = event => {
-    if (event.isComposing || event.repeat) return;
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'p') { event.preventDefault(); host.commandPalette(); return; }
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.keyCode === 229
+      || event.getModifierState?.('AltGraph') || event.target.closest?.('dialog, [role="dialog"], input, textarea, select')) return;
+    if (!target.InfiniteShortcuts && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'p') { event.preventDefault(); host.commandPalette(); return; }
     for (const [id, entry] of contributions()) for (const binding of entry.package.manifest.contributes?.keybindings ?? []) {
       if (!when(binding.when)) continue;
       const platform = /Mac/.test(target.navigator?.platform || '') ? 'mac' : /Win/.test(target.navigator?.platform || '') ? 'win' : 'linux';
@@ -74,5 +90,5 @@ export function installWorkbench({ host, target }) {
   const observer = new target.MutationObserver(() => { if (!toolbar.isConnected || !viewActions.isConnected && document.querySelector('.plugin-header-actions') || !statusActions.isConnected && document.querySelector('.status-bar, .word-status-bar, footer')) draw(); }); observer.observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('keydown', keydown); document.addEventListener('contextmenu', menu); document.addEventListener('pointerdown', closeMenu); document.addEventListener('focusin', draw); document.addEventListener('focusout', draw); document.addEventListener('infinite:sidebar-changed', draw);
   draw();
-  return { draw, dispose() { disposed = true; delete host.commandPalette; observer.disconnect(); toolbar.remove(); viewActions.remove(); statusActions.remove(); palette?.remove(); contextMenu?.remove(); document.removeEventListener('keydown', keydown); document.removeEventListener('contextmenu', menu); document.removeEventListener('pointerdown', closeMenu); document.removeEventListener('focusin', draw); document.removeEventListener('focusout', draw); document.removeEventListener('infinite:sidebar-changed', draw); } };
+  return { draw, dispose() { disposed = true; delete target.InfinitePluginShortcuts; delete host.commandPalette; observer.disconnect(); toolbar.remove(); viewActions.remove(); statusActions.remove(); palette?.remove(); contextMenu?.remove(); document.removeEventListener('keydown', keydown); document.removeEventListener('contextmenu', menu); document.removeEventListener('pointerdown', closeMenu); document.removeEventListener('focusin', draw); document.removeEventListener('focusout', draw); document.removeEventListener('infinite:sidebar-changed', draw); } };
 }

@@ -40,7 +40,12 @@ export function installDocumentZoom(target = window) {
       input.dispatchEvent(new target.Event('input', { bubbles: true }));
     });
   };
+  const zoomCommand = ({ detail }) => {
+    const input = slider();
+    if (enabled(input)) setZoom(input, detail === 'zoom_reset' ? 100 : current(input) + (detail === 'zoom_out' ? -10 : 10));
+  };
   const keydown = event => {
+    if (target.InfiniteShortcuts) return;
     const input = slider();
     if (!input || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
     const key = event.key;
@@ -78,6 +83,7 @@ export function installDocumentZoom(target = window) {
       setZoom(input, Math.round(gestureStart * event.scale / 10) * 10);
     }
   };
+  target.addEventListener('infinite-zoom-command', zoomCommand);
   target.addEventListener('keydown', keydown, true);
   const reconcile = () => reconcileDocumentScroll(target);
   target.addEventListener('infinite-editor-zoom', reconcile);
@@ -88,6 +94,7 @@ export function installDocumentZoom(target = window) {
   return () => {
     disposeFit();
     target.cancelAnimationFrame(frame);
+    target.removeEventListener('infinite-zoom-command', zoomCommand);
     target.removeEventListener('keydown', keydown, true);
     target.removeEventListener('infinite-editor-zoom', reconcile);
     target.removeEventListener('wheel', wheel, true);

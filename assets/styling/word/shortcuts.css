@@ -1,0 +1,55 @@
+.shortcut-settings-button, #shortcut-dialog button {
+  background: var(--ie-panel-background, #fff);
+  color: inherit;
+  border: 1px solid var(--ie-panel-border, #ccd5df);
+  border-radius: 6px;
+  cursor: pointer;
+  padding: 6px 12px;
+  font: inherit;
+}
+#shortcut-dialog {
+  width: min(720px, 95vw);
+  height: min(650px, 92vh);
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  border: 1px solid #9daec255;
+  border-radius: 12px;
+  padding: 0;
+  background: var(--ie-panel-background, #fff);
+  color: var(--ie-shell-text, #1c324a);
+  font: 14px/1.5 system-ui, sans-serif;
+  box-shadow: 0 18px 65px #13263842;
+}
+#shortcut-dialog[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; }
+#shortcut-dialog::backdrop { background: #10253e60; }
+#shortcut-dialog :is(header,footer,.shortcut-tools) { display: flex; align-items: center; padding: 14px 20px; gap: 8px; }
+#shortcut-dialog h2 { font-size: 19px; margin: 0 auto 0 0; }
+#shortcut-dialog header button { font-size: 20px; padding: 0 8px; }
+#shortcut-dialog .shortcut-tools { padding-top: 0; }
+#shortcut-dialog :is(input,select) { min-width: 0; padding: 8px; border: 1px solid #bccbd8; border-radius: 6px; background: var(--ie-panel-background, #fff); color: inherit; font: inherit; }
+#shortcut-dialog input { flex: 1; }
+#shortcut-dialog .shortcut-list { overflow: auto; overscroll-behavior: contain; padding: 0 20px; }
+#shortcut-dialog h3 { margin: 0; padding: 7px 10px; background: #699cc41c; font-size: 13px; border-radius: 4px; }
+.shortcut-row { display: grid; grid-template-columns: minmax(100px,1fr) 2fr auto; gap: 10px; align-items: center; padding: 8px 0 8px 10px; border-bottom: 1px solid #95a6bb36; }
+.shortcut-row small { display: block; opacity: .75; }
+.shortcut-slots { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.shortcut-slots span { display: inline-flex; align-items: stretch; }
+#shortcut-dialog .shortcut-row button { font-size: 13px; padding: 4px 8px; }
+#shortcut-dialog .shortcut-slots span button:first-child { border-radius: 5px 0 0 5px; background: #87a1c211; }
+#shortcut-dialog .shortcut-slots span button + button { border-radius: 0 5px 5px 0; border-left: 0; }
+#shortcut-dialog button:disabled { opacity: .42; cursor: default; }
+#shortcut-dialog button:hover:enabled, .shortcut-settings-button:hover { border-color: #3974ae; }
+#shortcut-dialog :focus-visible { outline: 2px solid #357ab9; outline-offset: 1px; }
+#shortcut-dialog .recording, #shortcut-dialog [data-action=apply] { background: #235e98; border-color: #235e98; color: white; }
+.shortcut-message { padding: 10px 20px; border-top: 1px solid #95a6bb55; font-size: 13px; }
+.shortcut-message.error { color: #b34220; }
+.shortcut-message button { margin-left: 8px; }
+#shortcut-dialog footer { flex-wrap: wrap; padding-top: 0; }
+#shortcut-dialog [data-action=cancel] { margin-left: auto; }
+@media (max-width: 560px), (max-height: 480px) {
+  #shortcut-dialog :is(header,footer,.shortcut-tools,.shortcut-message) { padding: 5px 10px; gap: 5px; }
+  #shortcut-dialog .shortcut-list { padding: 0 6px; }
+  #shortcut-dialog button { padding: 4px 6px; font-size: 12px; }
+  .shortcut-row { gap: 5px; padding-left: 4px; }
+}

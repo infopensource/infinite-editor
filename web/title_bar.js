@@ -113,9 +113,14 @@
     if (e.target.closest('#title-search-prev')) search(-1);
     if (e.target.closest('#title-search-next')) search(1);
   }, { signal: abort.signal });
+  document.addEventListener('infinite-search-open', e => {
+    setOpen(true);
+    setReplaceOpen(e.detail === 'replace');
+  }, { signal: abort.signal });
+  window.InfiniteShortcuts?.updateHints();
   document.addEventListener('keydown', e => {
     if (e.isComposing || e.target?.closest?.('[role="dialog"], dialog, [data-slot="dialog-content"]')) return;
-    if ((e.ctrlKey || e.metaKey) && ['f', 'h', 's'].includes(e.key.toLowerCase())) {
+    if (!window.InfiniteShortcuts && (e.ctrlKey || e.metaKey) && ['f', 'h', 's'].includes(e.key.toLowerCase())) {
       e.preventDefault(); e.stopImmediatePropagation();
       if (e.key.toLowerCase() === 's') document.getElementById('title-save')?.click();
       else { setOpen(true); if (e.key.toLowerCase() === 'h') setReplaceOpen(true); }

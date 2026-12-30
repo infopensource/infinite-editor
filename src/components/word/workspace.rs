@@ -696,7 +696,7 @@ pub fn WordWorkspace() -> Element {
     }
     let view = EditorView::current(editor_mode(), markdown_preview_open());
 
-    let on_view = move |next: EditorView| {
+    let mut on_view = move |next: EditorView| {
         if mode_switch_pending().is_some() || tabs.peek().members.selected.is_some() {
             return;
         }
@@ -718,6 +718,29 @@ pub fn WordWorkspace() -> Element {
             editor_revision,
             status_hint,
         );
+    };
+    let mut on_editor_command = move |command: String| {
+        if let Some(kind) = NoteKind::parse(&command) {
+            insert_kind.set(Some(InsertKind::Note(kind)));
+        } else if command == "code_block" {
+            insert_kind.set(Some(InsertKind::CodeBlock));
+        } else if command == "image" {
+            insert_kind.set(Some(InsertKind::Image));
+        } else if command == "formula" {
+            insert_kind.set(Some(InsertKind::Formula));
+        } else if command == "page_furniture" {
+            let _ = document::eval("const prepared = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host'); if (!prepared?.deferred) window.InfiniteMarkdownEditor?.openPageFurniture();");
+        } else if editor_mode() == EditorMode::Wysiwyg {
+            prosemirror::run_command(command);
+        } else {
+            run_markdown_command(command);
+        }
+    };
+    let mut open_document = move || {
+        open_dialog_visible.set(true);
+        if let Some(location) = current_location() {
+            open_path_input.set(location.path().display().to_string());
+        }
     };
     let theme_settings = theme();
     let mut shell_class = format!("word-shell {}", theme_settings.class());
@@ -798,6 +821,24 @@ pub fn WordWorkspace() -> Element {
                         }
                     }
                 }
+            }
+            input {
+                id: "shortcut-bridge", r#type: "hidden",
+                oninput: move |event| {
+                    if busy() { return; }
+                    let command = event.value();
+                    match command.as_str() {
+                        "new" | "new_markdown" => navigate.call(TabAction::New { package: command == "new" }),
+                        "open" => open_document(),
+                        "view_rich" => on_view(EditorView::Rich),
+                        "view_source" => on_view(EditorView::Source),
+                        "view_split" => on_view(EditorView::Split),
+                        "ribbon" => ribbon_collapsed.toggle(),
+                        "ruler" => show_ruler.toggle(),
+                        "image" | "formula" | "footnote" | "endnote" | "code_block" | "page_furniture" => on_editor_command(command),
+                        _ => {}
+                    }
+                },
             }
             ResizeHandles {}
             PageFurnitureDialogTemplate {}
@@ -916,23 +957,7 @@ pub fn WordWorkspace() -> Element {
                     },
                     on_toggle_ruler: move |_| show_ruler.set(!show_ruler()),
                     on_reset_zoom: move |_| { fit_width.set(false); zoom.set(100); },
-                    on_editor_command: move |command: String| {
-                        if let Some(kind) = NoteKind::parse(&command) {
-                            insert_kind.set(Some(InsertKind::Note(kind)));
-                        } else if command == "code_block" {
-                            insert_kind.set(Some(InsertKind::CodeBlock));
-                        } else if command == "image" {
-                            insert_kind.set(Some(InsertKind::Image));
-                        } else if command == "formula" {
-                            insert_kind.set(Some(InsertKind::Formula));
-                        } else if command == "page_furniture" {
-                            let _ = document::eval("const prepared = window.InfiniteWysiwygEditor?.prepareModeSwitch('infinite-prosemirror-host'); if (!prepared?.deferred) window.InfiniteMarkdownEditor?.openPageFurniture();");
-                        } else if editor_mode() == EditorMode::Wysiwyg {
-                            prosemirror::run_command(command);
-                        } else {
-                            run_markdown_command(command);
-                        }
-                    },
+                    on_editor_command,
                     on_clipboard_action: move |action: String| {
                         if action == "paste" {
                             #[cfg(feature = "desktop")]
@@ -1041,12 +1066,7 @@ pub fn WordWorkspace() -> Element {
                         explorer.panel.set(Some(super::files::explorer::SidebarPanel::Files));
                         super::files::explorer::choose_folder(explorer);
                     },
-                    on_open: move |_| {
-                        open_dialog_visible.set(true);
-                        if let Some(location) = current_location() {
-                            open_path_input.set(location.path().display().to_string());
-                        }
-                    },
+                    on_open: move |_| open_document(),
                     on_import: move |_| {
                         #[cfg(feature = "desktop")]
                         {

@@ -1,5 +1,6 @@
 import { DocumentHistory } from './document_history.js';
 import { historyDialog } from './history_dialog.js';
+import { installShortcuts } from "./shortcuts.js";
 import { publishFormat } from "./ribbon_state.js";
 import { openAuthorsDialog } from "./authors_dialog.js";
 import { authorsMarkdown } from "./wysiwyg/markdown/authors.js";
@@ -1028,7 +1029,10 @@ function sourceCommand(name) {
   if (name === "abstract") return insertMarkdownPaperBlock();
   if (name === "authors") return insertMarkdownAuthors();
   if (name === "page_break") return insertMarkdownBlock("<!-- infinite-editor:page-break -->");
-  if (name === "hard_break") return applySourceTransaction({ changes: { from: controller.state.selection.main.from, insert: "  " + controller.state.lineBreak } });
+  if (name === "hard_break") {
+    if (!controller) return { ok: false, changed: false, error: "Markdown 文档控制器尚未初始化" };
+    return applySourceTransaction({ changes: { from: controller.state.selection.main.from, insert: "  " + controller.state.lineBreak } });
+  }
   if (name === "link") return editMarkdownLink();
   if (name === "unlink") return editMarkdownLink(true);
   if (name === "image") return insertMarkdownImage();
@@ -1497,4 +1501,5 @@ if (typeof window !== 'undefined') {
   changes.onSnapshot = () => window.InfiniteMarkdownEditor.getSnapshot();
   changes.onApply = (snapshot, edits) => window.InfiniteMarkdownEditor.applyPluginEdits(snapshot, edits);
   installChangeSurface(window, changes);
+  installShortcuts(window);
 }

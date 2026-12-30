@@ -93,6 +93,11 @@ try {
     await until("!document.querySelector('.ProseMirror').textContent.includes('历史测试')", 'Ctrl+Shift+Z failed');
     if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
     console.log('History restore, undo and Ctrl+Shift+Z passed');
+  } else if (process.argv.includes('--shortcuts')) {
+    const { testShortcuts } = await import('./shortcuts-browser.mjs');
+    const result = await testShortcuts({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify(result, null, 2));
   } else if (process.argv.includes('--templates')) {
     const { testTemplates } = await import('./templates-browser.mjs');
     const result = await testTemplates({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });

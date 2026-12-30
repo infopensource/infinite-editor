@@ -67,6 +67,10 @@ pub fn RibbonPanel(
 ) -> Element {
     let mut format = use_context_provider(|| Signal::new(SelectionFormat::default()));
     let rich = view == EditorView::Rich;
+    use_effect(use_reactive!(|(active_tab, view)| {
+        let _ = (active_tab, view);
+        let _ = document::eval("window.InfiniteShortcuts?.updateHints()");
+    }));
     let paged = rich && layout.paper.mode != PaperMode::Seamless;
     use_effect(|| {
         let _ = document::eval(include_str!("../../../../web/toolbar_clipboard.js"));
@@ -490,11 +494,12 @@ fn CommandGroup(
                             aria_label: label,
                             disabled: !rich && command.starts_with("align_"),
                             aria_pressed: format.read().pressed(command),
+                            "data-shortcut-command": command,
                             "data-paragraph-alignment": command.strip_prefix("align_"),
                             "data-link-command": if command == "link" || command == "unlink" { Some(command) } else { None },
                             title: match command {
-                                "link" => "添加或编辑超链接 (Ctrl/⌘ + K)",
-                                "unlink" => "移除超链接，保留文字 (Ctrl/⌘ + Shift + K)",
+                                "link" => "添加或编辑超链接",
+                                "unlink" => "移除超链接，保留文字",
                                 _ if !rich && command.starts_with("align_") => "请在所见即所得视图中调整对齐方式",
                                 _ => label,
                             },

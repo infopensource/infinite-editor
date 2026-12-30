@@ -134,9 +134,9 @@ pub fn TitleBar(
                     span { class: "auto-save-track", "aria-hidden": "true", span { class: "auto-save-thumb" } }
                 }
                 div { class: "title-quick-actions", role: "group", aria_label: "快捷操作",
-                button { id: "title-undo", class: "icon-btn", title: "撤销 (Ctrl+Z)", aria_label: "撤销", onmousedown: move |e| e.prevent_default(), onclick: move |_| on_command.call("undo".into()), TitleIcon { name: "undo" } }
-                button { id: "title-redo", class: "icon-btn", title: "重做 (Ctrl+Y)", aria_label: "重做", onmousedown: move |e| e.prevent_default(), onclick: move |_| on_command.call("redo".into()), TitleIcon { name: "redo" } }
-                button { id: "title-save", class: "icon-btn", title: "保存 (Ctrl+S)", aria_label: "保存", onclick: move |_| on_save.call(()), TitleIcon { name: "save" } }
+                button { id: "title-undo", class: "icon-btn", "data-shortcut-command": "undo", title: "撤销", aria_label: "撤销", onmousedown: move |e| e.prevent_default(), onclick: move |_| on_command.call("undo".into()), TitleIcon { name: "undo" } }
+                button { id: "title-redo", class: "icon-btn", "data-shortcut-command": "redo", title: "重做", aria_label: "重做", onmousedown: move |e| e.prevent_default(), onclick: move |_| on_command.call("redo".into()), TitleIcon { name: "redo" } }
+                button { id: "title-save", class: "icon-btn", "data-shortcut-command": "save", title: "保存", aria_label: "保存", onclick: move |_| on_save.call(()), TitleIcon { name: "save" } }
                 button { id: "title-history", class: "icon-btn", title: "文档历史", aria_label: "文档历史", onmousedown: move |e| e.prevent_default(), onclick: move |_| { let _ = document::eval("window.InfiniteMarkdownEditor?.openHistory()"); }, TitleIcon { name: "history" } }
                 }
                 span { class: "divider" }
@@ -168,7 +168,7 @@ pub fn TitleBar(
                 ondoubleclick: move |e| e.stop_propagation(),
                 div { class: "title-search-field title-search-inline",
                     TitleIcon { name: "search" }
-                    input { id: "title-search", r#type: "search", placeholder: "搜索 (Ctrl + F)", aria_label: "全文搜索", aria_expanded: "false", aria_controls: "title-search-panel" }
+                    input { id: "title-search", r#type: "search", placeholder: "搜索", aria_label: "全文搜索", aria_expanded: "false", aria_controls: "title-search-panel" }
                 }
                 div { id: "title-search-panel", class: "title-search-panel", hidden: true,
                     div { class: "title-search-actions",

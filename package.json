@@ -2,6 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:shortcuts-browser": "npm run build:editor && npm run build:wysiwyg && dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --shortcuts",
     "test:paper-presets-browser": "dx build --web --no-default-features --features web --offline && node scripts/test-file-actions-browser.mjs --paper-presets",
     "build:editor": "esbuild web/editor.js --bundle --minify --format=iife --outfile=assets/editor.bundle.js",
     "build:wysiwyg": "esbuild web/wysiwyg/bridge.js --bundle --minify --format=iife --outfile=assets/wysiwyg.bundle.js",

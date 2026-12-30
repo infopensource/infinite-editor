@@ -531,3 +531,11 @@ test('plugin batches share one isolated undo event and reject stale or malformed
   assert.equal(api.redo(), true); assert.equal(api.getValue(), 'manual ALPHA\n\nBETA');
   assert.equal(api.applyPluginEdits(api.getSnapshot(), [{ from: -1, to: 0, insert: 'bad' }]).ok, false);
 });
+
+test('hard_break returns a structured error instead of throwing when controller is absent', () => {
+  api.destroy('host');
+  const result = api.command('hard_break');
+  assert.equal(result.ok, false);
+  assert.equal(result.changed, false);
+  assert.match(result.error, /未初始化/);
+});

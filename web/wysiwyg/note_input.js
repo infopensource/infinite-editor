@@ -80,6 +80,10 @@ export function mountNoteEditor(host, onChange) {
       return true;
     },
   });
+  view.dom.addEventListener('infinite-local-command', ({ detail }) => {
+    const command = { bold: keys['Mod-b'], italic: keys['Mod-i'], strike: keys['Mod-Shift-x'], undo, redo }[detail];
+    if (!view.composing) command?.(view.state, view.dispatch);
+  });
   host.append(toolbar);
   refresh(view.state);
   return {

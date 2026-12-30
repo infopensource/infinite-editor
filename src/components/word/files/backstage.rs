@@ -290,6 +290,15 @@ pub fn FileBackstage(
                             p { "设置此设备上的编辑与界面偏好。" }
                         }
                         section { class: "file-settings-group",
+                            h2 { "键盘快捷键" }
+                            p { "搜索命令、修改按键或导入已有的快捷键配置。" }
+                            button {
+                                class: "shortcut-settings-button", r#type: "button",
+                                "data-open-shortcuts": "true",
+                                "管理快捷键…"
+                            }
+                        }
+                        section { class: "file-settings-group",
                             h2 { "注释" }
                             p { "用于跟随全局设置的文档。文档单独设置和显式脚注、尾注标识优先。" }
                             label {
