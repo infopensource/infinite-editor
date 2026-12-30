@@ -21,7 +21,7 @@ export interface Patch { before: string; after: string; at?: number | null }
 export interface AttachmentInfo { id: string; name: string; kind: 'text' | 'image' }
 export type Attachment = AttachmentInfo & ({ kind: 'text'; text: string } | { kind: 'image'; url: string });
 export interface AttachmentContext { token: string; attachments: AttachmentInfo[] }
-export interface ActionPayload { values: Record<string, string>; context?: AttachmentContext | null }
+export interface ActionPayload { values: Record<string, string>; target?: string; context?: AttachmentContext | null }
 export type UITree = {
   type: 'stack' | 'row' | 'text' | 'heading' | 'pre' | 'button' | 'textarea' | 'input' | 'select' | 'details' | 'conversation' | 'timeline' | 'message' | 'activity' | 'composer' | 'notice' | 'changes';
   text?: string;
@@ -38,7 +38,7 @@ export type UITree = {
   tone?: 'muted' | 'error' | 'success';
   shortcut?: 'mod-enter' | 'enter';
   role?: 'user' | 'assistant' | 'system';
-  status?: 'running' | 'complete' | 'error';
+  status?: 'running' | 'complete' | 'error' | 'pending';
   /** Change this token to explicitly reset an input. Otherwise drafts and focus survive renders. */
   resetKey?: string;
   /** Sent-context token; host renders canonical attachment thumbnails for a message. */
@@ -81,6 +81,8 @@ export interface PluginSDK {
     list(path?: string): Promise<{ files: { path: string; bytes: number; directory: boolean; version?: string }[] }>;
     read(path: string, encoding?: 'utf8' | 'base64', offset?: number, length?: number): Promise<{ path: string; content: string; encoding: string; offset: number; total: number; version: string }>;
     write(path: string, content: string, expected?: string | null, encoding?: 'utf8' | 'base64'): Promise<{ applied: boolean; saved?: boolean; cancelled?: boolean }>;
+    /** Apply a version 1 .ietheme object to status().layout using its current read version. */
+    applyTheme(path: string, theme: { version: 1; id: string; name: string; style: Record<string, JSONValue> }, expected: string): Promise<{ applied: boolean; saved?: boolean; cancelled?: boolean }>;
     delete(path: string, expected: string): Promise<{ applied: boolean; saved?: boolean; cancelled?: boolean }>;
   };
   /** Desktop workspace only. Writes follow the host approval setting; expected is a read version or null for create. */
@@ -91,12 +93,19 @@ export interface PluginSDK {
     write(path: string, content: string, expected?: string | null): Promise<{ applied: boolean; cancelled?: boolean; path?: string; version?: string }>;
   };
   readonly network: {
+    /** Whether the host has a credential for this declared connection. Never returns the credential. */
+    status?(connection: string): Promise<{ configured: boolean }>;
+    /** Optional desktop Claude Agent SDK engine. Connection credentials stay in the host. */
+    claude?(connection: string, body: JSONValue, session: string | null,
+      onTool: (call: { id: string; name: string; args: Record<string, JSONValue> }) => Promise<JSONValue>,
+      onProgress: (update: { kind: 'request' } | { kind: 'text'; content: string }) => void | Promise<void>,
+      signal?: AbortSignal): Promise<string>;
     stream(connection: string, path: string, body: JSONValue, session: string | null, onEvent: (event: JSONValue) => void | Promise<void>, signal?: AbortSignal): Promise<void>;
     request<T = JSONValue>(connection: string, path: string, method?: 'GET' | 'POST', body?: JSONValue, session?: string | null): Promise<T>;
   };
   /** Host-issued token from the user's explicit send. Staged files cannot be read. */
   /** Read and reveal this generation's own editor-managed change sets. No apply/approve capability. */
-  readonly changes: { get(id: string): Promise<ChangeSet>; list(): Promise<ChangeSet[]>; show(id: string, hunk?: number): Promise<{ id: string; visible: true }>; hide(): Promise<void> };
+  readonly changes: { discard?(id: string): Promise<void>; get(id: string): Promise<ChangeSet>; list(): Promise<ChangeSet[]>; show(id: string, hunk?: number): Promise<{ id: string; visible: true }>; hide(): Promise<void> };
   readonly attachments: { read(context: string): Promise<Attachment[]> };
   readonly settings: { get(): Promise<Record<string, string | boolean>> };
   readonly storage: { get(key: string): Promise<JSONValue>; set(key: string, value: JSONValue): Promise<void> };
@@ -108,6 +117,7 @@ export interface PluginSDK {
 }
 export type Activate = (context: ExtensionContext) => unknown | Promise<unknown>;
 export interface ExtensionContext {
+  hasPermission(permission: string): boolean;
   subscriptions: { dispose(): unknown }[];
   readonly api: PluginSDK;
   readonly extensionUri: Uri;
@@ -172,7 +182,9 @@ export interface WorkspaceAPI {
 }
 export interface Extension<T = unknown> { readonly id: string; readonly packageJSON: unknown; readonly extensionUri: Uri; readonly isActive: boolean; readonly exports: T; activate(): Promise<T> }
 export interface ExtensionsAPI { readonly all: Extension[]; getExtension<T = unknown>(id: string): Extension<T> | undefined }
-export interface DOMAPI { readonly document: Document; readonly window: Window; mount(selector: string | HTMLElement, render: (root: HTMLElement) => void | (() => void) | Disposable): Disposable; injectStyle(css: string): Disposable; onDidChangePage(listener: (document: Document) => unknown): Disposable }
+export interface DOMAPI {
+  mountNoteEditor?(host: HTMLElement, onChange: () => void): (Disposable & { markdown(): string; focus(): void }) | null;
+  readonly document: Document; readonly window: Window; mount(selector: string | HTMLElement, render: (root: HTMLElement) => void | (() => void) | Disposable): Disposable; injectStyle(css: string): Disposable; onDidChangePage(listener: (document: Document) => unknown): Disposable }
 export interface ProcessAPI { connect(command: string, args?: string[]): Promise<{ request<T = unknown>(method: string, params?: unknown[]): Promise<T>; dispose(): void }> }
 export class TreeItem { constructor(label: string, collapsibleState?: number); label: string; collapsibleState: number; tooltip?: string; command?: { command: string; title: string; arguments?: unknown[] } }
 export interface TreeDataProvider<T> { getChildren(element?: T): T[] | Promise<T[]>; getTreeItem(element: T): TreeItem | Promise<TreeItem>; onDidChangeTreeData?: Event<T | undefined | null | void> }

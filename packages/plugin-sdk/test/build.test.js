@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { buildPlugin } from '../build.js';
-import { validatePackage, sha256 } from '../manifest.js';
+import { validatePackage, sha256, LIMITS } from '../manifest.js';
 
 const manifest = () => ({
   name: 'standalone', publisher: 'example', displayName: '独立插件', version: '1.0.0', main: 'src/index.js',
@@ -52,7 +52,7 @@ test('invalid permissions and incompatible API versions fail before producing a 
 });
 
 test('source size limits are enforced by the standalone builder', async t => {
-  const directory = await project(t, `export const value = ${JSON.stringify('x'.repeat(256001))}; export function activate() { return value; }`);
+  const directory = await project(t, `export const value = ${JSON.stringify('x'.repeat(LIMITS.sourceBytes + 1))}; export function activate() { return value; }`);
   await assert.rejects(buildPlugin({ directory }), /入口或校验值/);
   await assert.rejects(access(join(directory, 'dist')));
 });

@@ -7,6 +7,13 @@ export function createExtensionViews({ target, host, metadata, commandAPI, own, 
   const dom = {
     get document() { guard(); return document; },
     get window() { guard(); return target; },
+    mountNoteEditor(element, onChange) {
+      guard();
+      const editor = target.InfiniteWysiwygEditor?.mountNoteEditor?.(element, onChange);
+      if (!editor) return null;
+      const cleanup = own(new Disposable(() => editor.destroy()));
+      return { markdown: editor.markdown, focus: editor.focus, dispose: () => cleanup.dispose() };
+    },
     mount(selector, render) {
       guard(); let parent, child, cleanup;
       const attach = () => {

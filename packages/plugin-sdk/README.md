@@ -117,3 +117,21 @@ Webview 使用 `acquireInfiniteApi()` 获取 `postMessage`、`getState`、`setSt
 宿主先发送 `activate`，参数为 `[插件上下文]`。后台可反向请求 `commands.registerCommand`、`ui.onAction`、`events.on`，参数为 `[标识]`；此后宿主向后台发送 `command`、`action` 或 `event`，首个参数为对应标识。`document.*`、`network.*`、`files.*`、`package.*`、`ui.*` 等 JSON 服务可通过相同方法名和位置参数调用；`window.activeTextEditor` 返回文档快照，`textEditor.edit` 接受一组 `{range:{start:{line,character},end:{line,character}},newText}`。
 
 stdout 只用于协议消息，日志写 stderr。需要函数、DOM 对象的接口由 JS 界面部分使用。停止或卸载插件会终止后台程序并取消待处理请求。完整示例见 [Python 工具](../../examples/plugins/python-tools/main.py)。
+
+### 应用文档包纸张主题
+
+在当前文档范围、可修改模式下，具备 `package.read` 和 `package.write` 权限的插件可以使用以下接口。主题对象与第 1 版 `.ietheme` 字段对应，`margins_mm` 按上、右、下、左指定四边毫米数，优先于统一的 `margin_mm`。
+
+```js
+const info = await sdk.package.status();
+if (info.available && info.layout && sdk.package.applyTheme) {
+  const { version } = await sdk.package.read(info.layout);
+  const result = await sdk.package.applyTheme(info.layout, {
+    version: 1, id: 'sample', name: '示例主题',
+    style: { paper: 'a4', language: 'chinese', font: 'cjk-serif',
+      heading_font: 'cjk-sans', margins_mm: [25, 20, 25, 35] },
+  }, version);
+}
+```
+
+这是完整主题替换，省略的样式字段采用主题默认值。宿主保留其他布局设置，按包内写入策略审批并检查版本。仅 `result.applied === true` 表示已应用到内存，保存文档后才会落盘。

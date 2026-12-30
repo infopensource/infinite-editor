@@ -1,7 +1,7 @@
 export const CONTRIBUTION_ICONS = Object.freeze(['puzzle', 'sparkles', 'chart', 'list']);
 export const API_VERSION = '2.0.0';
 export const PERMISSIONS = Object.freeze(['document.read', 'document.propose', 'network', 'storage', 'files.read', 'files.write', 'package.read', 'package.write']);
-export const LIMITS = Object.freeze({ packageBytes: 768000, sourceBytes: 256000, plugins: 32, rpcBytes: 600000, uiNodes: 250 });
+export const LIMITS = Object.freeze({ packageBytes: 1800000, sourceBytes: 1500000, plugins: 32, rpcBytes: 600000, uiNodes: 250 });
 const ID = /^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9.-]{1,63}$/;
 const LOCAL = /^[a-z][a-zA-Z0-9._-]{0,127}$/;
 export function fail(message) { throw new Error(message); }

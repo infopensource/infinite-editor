@@ -17,16 +17,22 @@ export async function buildPlugin({ directory = process.cwd(), outDir } = {}) {
     if (backend.script) args.push(await readFile(resolve(directory, backend.script), 'utf8'));
     input = { stdin: { contents: `import { process } from '@infinite-editor/plugin-sdk'; export function activate() { return process.connect(${JSON.stringify(backend.command)}, ${JSON.stringify(args)}); }`, resolveDir: directory, sourcefile: 'extension-backend.js', loader: 'js' } };
   }
+  // Browser extensions can bundle local styles, templates and browser shims.
+  const browser = project.browser && typeof project.browser === 'object';
   const result = await build({
     absWorkingDir: directory,
     ...input,
     bundle: true,
     write: false,
-    platform: 'neutral',
+    platform: browser ? 'browser' : 'neutral',
+    loader: { '.css': 'text', '.xml': 'text', '.csl': 'text' },
+    alias: browser ? Object.fromEntries(Object.entries(project.browser)
+      .filter(([key, value]) => !key.startsWith('.') && typeof value === 'string' && value.startsWith('./'))
+      .map(([key, value]) => [key, resolve(directory, value)])) : undefined,
     format: 'cjs',
     external: ['@infinite-editor/plugin-sdk'],
     target: 'es2020',
-    minify: false,
+    minify: Boolean(browser),
   });
   const source = result.outputFiles[0].text;
   const pkg = await validatePackage({
