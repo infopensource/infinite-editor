@@ -8,7 +8,7 @@ import { DocumentScheduler } from "../../document_scheduler.js";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { defaultNoteKind, formatFootnotes, FOOTNOTE_GAP, footnoteSourceSpacers, noteKind, planNotePages, referenceLine } from "../../notes.js";
 import { tableRowGroups } from "../../table_layout.js";
-import { flushNativeSelection } from "./selection.js";
+import { flushNativeSelection, scrollSelectionIntoView } from "./selection.js";
 
 export const paginationKey = new PluginKey("infinite-pagination");
 
@@ -762,6 +762,7 @@ export function paginationPlugin(options = {}) {
             notes,
             hiddenSources,
             document: doc,
+            revealCaret: meta?.revealCaret ? transaction.selection.head : null,
             dirty,
           };
         }
@@ -785,6 +786,7 @@ export function paginationPlugin(options = {}) {
         if (page) page.dataset.paginationState = state;
       };
       let editPending = false;
+      let pendingCaret = null;
       let activeJob = null;
       let destroyed = false;
       const workspace = new MeasurementWorkspace(view);
@@ -918,6 +920,11 @@ export function paginationPlugin(options = {}) {
             // Align footers after that reflow, even when spacers were reused.
             formatFootnotes(view.dom, defaultNoteKind(view.dom));
             reconcileNotePageGaps(view, layout.notePageStride);
+            // The page gap is created asynchronously, after ProseMirror's scroll.
+            if (pendingCaret != null && view.state.selection.empty && view.state.selection.head === pendingCaret) {
+              scrollSelectionIntoView(view);
+            }
+            pendingCaret = null;
             reportPageStatus();
             metrics.maxCommitMs = Math.max(metrics.maxCommitMs, performance.now() - commitStart);
             metrics.committed++;
@@ -981,6 +988,7 @@ export function paginationPlugin(options = {}) {
           // Selection moves and our own decoration transactions do not change
           // content. Neither should launch another full-document layout pass.
           if (nextView.state.doc !== previousState.doc) {
+            pendingCaret = paginationKey.getState(nextView.state).revealCaret;
             if (ownsScope) scope.scheduler.contentChanged();
             scope.cancel('pagination');
             editPending = true;

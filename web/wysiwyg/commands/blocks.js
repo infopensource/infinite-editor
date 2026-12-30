@@ -1,6 +1,8 @@
 import { Fragment } from "prosemirror-model";
 import { Selection, TextSelection } from "prosemirror-state";
 import { tableAt, cellCaret } from "../tables/state.js";
+import { paginationKey } from "../plugins/pagination.js";
+import { setPageBreakCaret } from "../plugins/footnote_selection.js";
 
 function insertNode(node) {
   return (state, dispatch) => {
@@ -56,14 +58,9 @@ function insertPaperBlock(schema, tag, attrs = null) {
 function insertPageBreak(schema) {
   return (state, dispatch) => {
     if (!dispatch) return true;
-    let transaction = state.tr.replaceSelectionWith(schema.nodes.page_break.create(), false);
-    const after = transaction.selection.to;
-    if (after === transaction.doc.content.size) {
-      transaction = transaction.insert(after, schema.nodes.paragraph.create());
-    }
-    const selection = Selection.findFrom(transaction.doc.resolve(after), 1, true);
-    if (selection) transaction = transaction.setSelection(selection);
-    dispatch(transaction.scrollIntoView());
+    const transaction = state.tr.replaceSelectionWith(schema.nodes.page_break.create(), false);
+    setPageBreakCaret(state, transaction, paginationKey);
+    dispatch(transaction.setMeta(paginationKey, { revealCaret: true }).scrollIntoView());
     return true;
   };
 }

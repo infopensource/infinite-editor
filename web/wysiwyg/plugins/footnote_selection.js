@@ -26,6 +26,34 @@ function bodyCaret(doc, pos, direction, notes) {
   return null;
 }
 
+function definitionStart($pos) {
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    if ($pos.node(depth).type.name === 'footnote_definition') return $pos.before(depth);
+  }
+  return null;
+}
+
+export function setPageBreakCaret(state, tr, paginationKey) {
+  // replaceSelectionWith may already have advanced into a note on another page.
+  const next = Selection.findFrom(tr.selection.$to, 1, true);
+  const definition = next && definitionStart(next.$head);
+  if (definition != null && definitionStart(state.selection.$from) == null) {
+    const excluded = excludedSourceRanges(state, paginationKey).map(note => ({
+      position: tr.mapping.map(note.position),
+      endPosition: tr.mapping.map(note.endPosition, -1),
+    }));
+    const body = bodyCaret(tr.doc, definition, 1, excluded);
+    if (body && definitionStart(body.$head) == null) return tr.setSelection(body);
+  } else if (next) {
+    return tr.setSelection(next);
+  }
+
+  // Keep the new paragraph and the break in the same undo step.
+  const pos = definition ?? tr.selection.to;
+  tr.insert(pos, state.schema.nodes.paragraph.create());
+  return tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+}
+
 function omitDefinitions(fragment, identifiers, hiddenIndexes = new Set()) {
   const children = [];
   fragment.forEach((node, _offset, index) => {
