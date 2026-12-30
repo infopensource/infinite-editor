@@ -166,9 +166,9 @@ fn font(value: &str) -> String {
 
 fn marks(field: &PageField, region: &PageRegion) -> Vec<PageTextMark> {
     let marks = match field {
-        PageField::Text { marks, .. } | PageField::Page { marks } | PageField::Pages { marks } => {
-            marks.clone()
-        }
+        PageField::Text { marks, .. }
+        | PageField::Page { marks, .. }
+        | PageField::Pages { marks, .. } => marks.clone(),
         _ => vec![],
     };
     if !marks.is_empty() {
@@ -200,8 +200,26 @@ fn decode_image(src: &str) -> Result<(&str, Vec<u8>), String> {
     ))
 }
 
+fn slot_font_size(fields: Option<&Vec<PageField>>, default: f32) -> f32 {
+    fields
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field.font()?.font_size_pt)
+        .fold(default, f32::max)
+}
+
 fn run_properties(field: &PageField, region: &PageRegion) -> String {
-    let mut props = format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:eastAsia=\"{0}\" w:cs=\"{0}\"/><w:sz w:val=\"{1}\"/><w:szCs w:val=\"{1}\"/><w:color w:val=\"{2}\"/>", escape(&font(&region.style.font_family)), (region.style.font_size_pt * 2.0).round() as i32, &region.style.color[1..]);
+    let overrides = field.font();
+    let family = overrides
+        .and_then(|f| f.font_family.as_deref())
+        .unwrap_or(&region.style.font_family);
+    let size = overrides
+        .and_then(|f| f.font_size_pt)
+        .unwrap_or(region.style.font_size_pt);
+    let color = overrides
+        .and_then(|f| f.color.as_deref())
+        .unwrap_or(&region.style.color);
+    let mut props = format!("<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:eastAsia=\"{0}\" w:cs=\"{0}\"/><w:sz w:val=\"{1}\"/><w:szCs w:val=\"{1}\"/><w:color w:val=\"{2}\"/>", escape(&font(family)), (size * 2.0).round() as i32, color.trim_start_matches('#'));
     for mark in marks(field, region) {
         props.push_str(match mark {
             PageTextMark::Bold => "<w:b/>",
@@ -246,7 +264,7 @@ fn docx_region(
         margins.bottom_mm
     } - style.margin_top_mm
         - style.margin_bottom_mm;
-    let color = &style.color[1..];
+    let color = style.color.trim_start_matches('#');
     let border = if style.separator {
         format!(
             "<w:{} w:val=\"single\" w:sz=\"4\" w:color=\"{color}\"/>",
@@ -290,7 +308,7 @@ fn docx_region(
     .enumerate()
     {
         let alignment = ["left", "left", "center", "left", "right"][index];
-        table.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/><w:vAlign w:val=\"{}\"/>{}</w:tcPr><w:p><w:pPr><w:jc w:val=\"{alignment}\"/><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/></w:pPr>", twips(widths[index]), if kind == "header" { "bottom" } else { "top" }, if index == 0 { format!("<w:tcMar><w:left w:w=\"{}\" w:type=\"dxa\"/></w:tcMar>", twips(style.padding_left_mm)) } else if index == 4 { format!("<w:tcMar><w:right w:w=\"{}\" w:type=\"dxa\"/></w:tcMar>",twips(style.padding_right_mm)) } else { String::new() }, (style.font_size_pt * 1.3 * 20.0).round() as i32));
+        table.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/><w:vAlign w:val=\"{}\"/>{}</w:tcPr><w:p><w:pPr><w:jc w:val=\"{alignment}\"/><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/></w:pPr>", twips(widths[index]), if kind == "header" { "bottom" } else { "top" }, if index == 0 { format!("<w:tcMar><w:left w:w=\"{}\" w:type=\"dxa\"/></w:tcMar>", twips(style.padding_left_mm)) } else if index == 4 { format!("<w:tcMar><w:right w:w=\"{}\" w:type=\"dxa\"/></w:tcMar>",twips(style.padding_right_mm)) } else { String::new() }, (slot_font_size(fields, style.font_size_pt) * 1.3 * 20.0).round() as i32));
         if let Some(fields) = fields {
             for field in fields {
                 let props = run_properties(field, region);
@@ -583,7 +601,7 @@ fn odt_region(
     .enumerate()
     {
         let alignment = ["left", "left", "center", "left", "right"][index];
-        definitions.push_str(&format!(r#"<style:style style:name="{prefix}Paragraph{index}" style:family="paragraph"><style:paragraph-properties fo:text-align="{alignment}" fo:margin-top="0pt" fo:margin-bottom="0pt" fo:margin-left="{:.4}mm" fo:margin-right="{:.4}mm" fo:line-height="{:.4}pt"/><style:text-properties style:font-name="Infinite{kind}Font" style:font-name-asian="Infinite{kind}Font" fo:font-size="{:.4}pt" style:font-size-asian="{:.4}pt" fo:color="{}"/></style:style>"#, if index==0 {style.padding_left_mm}else{0.0}, if index==4 {style.padding_right_mm}else{0.0}, style.font_size_pt*1.3, style.font_size_pt, style.font_size_pt, style.color));
+        definitions.push_str(&format!(r#"<style:style style:name="{prefix}Paragraph{index}" style:family="paragraph"><style:paragraph-properties fo:text-align="{alignment}" fo:margin-top="0pt" fo:margin-bottom="0pt" fo:margin-left="{:.4}mm" fo:margin-right="{:.4}mm" fo:line-height="{:.4}pt"/><style:text-properties style:font-name="Infinite{kind}Font" style:font-name-asian="Infinite{kind}Font" fo:font-size="{:.4}pt" style:font-size-asian="{:.4}pt" fo:color="{}"/></style:style>"#, if index==0 {style.padding_left_mm}else{0.0}, if index==4 {style.padding_right_mm}else{0.0}, slot_font_size(fields, style.font_size_pt)*1.3, style.font_size_pt, style.font_size_pt, style.color));
         result.push_str(&format!("<table:table-cell table:style-name=\"{prefix}Cell\"><text:p text:style-name=\"{prefix}Paragraph{index}\">"));
         if let Some(fields) = fields {
             for (field_index, field) in fields.iter().enumerate() {
@@ -604,6 +622,22 @@ fn odt_region(
                 }
                 let name = format!("{prefix}Run{index}_{field_index}");
                 let mut attrs = String::new();
+                if let Some(overrides) = field.font() {
+                    if let Some(family) = &overrides.font_family {
+                        attrs.push_str(&format!(
+                            r#" fo:font-family="{0}" style:font-family-asian="{0}""#,
+                            escape(&font(family))
+                        ));
+                    }
+                    if let Some(size) = overrides.font_size_pt {
+                        attrs.push_str(&format!(
+                            r#" fo:font-size="{size}pt" style:font-size-asian="{size}pt""#
+                        ));
+                    }
+                    if let Some(color) = &overrides.color {
+                        attrs.push_str(&format!(r#" fo:color="{}""#, escape(color)));
+                    }
+                }
                 for mark in marks(field, region) {
                     attrs.push_str(match mark {
                     PageTextMark::Bold => " fo:font-weight=\"bold\" style:font-weight-asian=\"bold\"",
@@ -800,4 +834,35 @@ fn apply_odt(parts: &mut Parts, layout: &LayoutDocument, page_count: usize) -> R
     parts.insert("styles.xml".into(), styles.into_bytes());
     parts.insert("META-INF/manifest.xml".into(), manifest.into_bytes());
     Ok(())
+}
+
+#[test]
+fn page_furniture_fonts_are_exported_per_field() {
+    let mut layout = LayoutDocument::default();
+    let region = &mut layout.page_furniture.footer;
+    region.enabled = true;
+    region.center = serde_json::from_value(serde_json::json!([
+        {"kind": "page", "font": {"font_family":"Arial", "font_size_pt":14, "color":"#123456"}},
+        {"kind": "pages"}
+    ]))
+    .unwrap();
+    let properties = run_properties(&region.center[0], region);
+    assert!(properties.contains(r#"w:eastAsia="Arial""#));
+    assert!(properties.contains(r#"<w:sz w:val="28"/>"#));
+    assert!(properties.contains(r#"<w:color w:val="123456"/>"#));
+    assert!(!run_properties(&region.center[1], region).contains("123456"));
+    let mut definitions = String::new();
+    odt_region(
+        &mut Parts::new(),
+        &layout,
+        "footer",
+        &layout.page_furniture.footer,
+        2,
+        &mut definitions,
+        &mut String::new(),
+    )
+    .unwrap();
+    assert!(definitions.contains(r#"style:font-family-asian="Arial""#));
+    assert!(definitions.contains(r#"fo:font-size="14pt""#));
+    assert_eq!(definitions.matches(r##"fo:color="#123456""##).count(), 1);
 }

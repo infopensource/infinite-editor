@@ -203,8 +203,19 @@ mod desktop {
                             .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
                             .map(|axis| format!("{} {}", axis.min_value, axis.max_value))
                             .unwrap_or_else(|| face.weight().to_number().to_string());
+                        let mime = match path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .as_deref()
+                        {
+                            Some("ttf") => "font/ttf",
+                            Some("woff2") => "font/woff2",
+                            Some("woff") => "font/woff",
+                            _ => "font/otf",
+                        };
                         catalog.css.push_str(&format!(
-                            "@font-face{{font-family:\"{family}\";src:url(\"data:font/otf;base64,{}\");font-weight:{weight};font-style:{};font-display:swap;}}",
+                            "@font-face{{font-family:\"{family}\";src:url(\"data:{mime};base64,{}\");font-weight:{weight};font-style:{};font-display:swap;}}",
                             STANDARD.encode(&data), if face.is_italic() { "italic" } else { "normal" }
                         ));
                     }
@@ -250,12 +261,39 @@ mod desktop {
             .clone()
     }
 
+    fn layout_uses_font(layout: &crate::document::LayoutDocument, family: &str) -> bool {
+        if layout.typography.body_font.contains(family)
+            || layout
+                .resources
+                .fonts
+                .iter()
+                .any(|font| font.family.contains(family))
+        {
+            return true;
+        }
+        for region in [&layout.page_furniture.header, &layout.page_furniture.footer] {
+            if region.style.font_family.contains(family) {
+                return true;
+            }
+            for slot in [&region.left, &region.center, &region.right] {
+                if slot.iter().any(|field| {
+                    field
+                        .font()
+                        .and_then(|font| font.font_family.as_deref())
+                        .is_some_and(|font| font.contains(family))
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn export_css(document: &crate::document::ProjectDocument) -> String {
         let mut css = CATALOG
             .get()
             .map(|catalog| catalog.css.clone())
             .unwrap_or_default();
-        let layout = serde_json::to_string(&document.layout).unwrap_or_default();
         let theme_css = document.layout.paper_typography_css();
         for (family, file) in BUNDLED_FONTS {
             let theme_font = theme_css.contains(family)
@@ -266,7 +304,10 @@ mod desktop {
                     && *family == "Noto Sans CJK SC")
                 || (document.layout.paper_theme == crate::document::PaperTheme::NatureArticle
                     && matches!(*family, "Carlito" | "Noto Sans CJK SC"));
-            if !theme_font && !document.markdown.contains(family) && !layout.contains(family) {
+            if !theme_font
+                && !document.markdown.contains(family)
+                && !layout_uses_font(&document.layout, family)
+            {
                 continue;
             }
             let path = dioxus::asset_resolver::asset_path(format!("{FONT_DIRECTORY}/{file}"))
@@ -307,8 +348,32 @@ mod desktop {
             }
             assert_eq!(custom.css.matches("@font-face").count(), 3);
             assert!(custom.css.contains("data:font/otf;base64,"));
+            assert!(custom.css.contains("data:font/ttf;base64,"));
             let system = scan(&[], &[root]);
             assert!(system.css.is_empty());
+        }
+
+        #[test]
+        fn export_css_checks_structured_layout_font_fields_without_false_title_matches() {
+            let mut document = crate::document::ProjectDocument::new("正文".into());
+            document.layout.document.title = "Carlito".into();
+            assert!(!export_css(&document).contains("Carlito"));
+
+            document.layout.page_furniture.header.style.font_family = "Carlito".into();
+            assert!(export_css(&document).contains("Carlito"));
+
+            document.layout.page_furniture.header.style.font_family = "system-ui".into();
+            document.layout.page_furniture.footer.left.push(
+                crate::document::PageField::Text {
+                    value: "页脚".into(),
+                    marks: Vec::new(),
+                    font: Some(serde_json::from_value(serde_json::json!({
+                        "font_family": "Carlito"
+                    }))
+                    .unwrap()),
+                },
+            );
+            assert!(export_css(&document).contains("Carlito"));
         }
     }
 }

@@ -81,7 +81,7 @@ fn RegionPanel(kind: String, title: String) -> Element {
                     Field { title: title.clone(), name: "首页隐藏", field: "hide_first_page", input_type: "checkbox" }
                 }
                 section { class: "page-furniture-group page-furniture-typography",
-                    h3 { "字体与线条" }
+                    h3 { "字体 · 区域默认" }
                     Field { title: title.clone(), name: "字体", field: "font_family", input_type: "text" }
                     Field { title: title.clone(), name: "字号 (pt)", field: "font_size_pt", input_type: "number" }
                     Field { title: title.clone(), name: "颜色", field: "color", input_type: "color" }

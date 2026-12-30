@@ -132,3 +132,22 @@ test('horizontal offsets use paper edges, with unset values following document m
   assert.equal(layer.firstChild.style.left, '0px');
   assert.equal(parseFloat(layer.lastChild.style.left), 120);
 });
+
+test('footer font overrides split adjacent fields and participate in height validation', () => {
+  const layer = document.createElement('div');
+  const settings = defaultPageFurniture();
+  const font = { font_family: 'serif', color: '#123456', font_size_pt: 14 };
+  settings.footer.enabled = true;
+  settings.footer.center = [{ kind: 'text', value: '第' }, { kind: 'page', font }, { kind: 'text', value: '页' }];
+  const metrics = { width: 800, height: 1100, top: 80, bottom: 80, left: 80, right: 80 };
+  const render = () => renderPageFurniture(layer, settings, [pageGeometry(metrics, 0)], metrics, 12);
+  assert.equal(render(), null);
+  const spans = layer.firstChild.children[1].children;
+  assert.deepEqual([...spans].map(span => span.style.fontSize), ['9pt', '14pt', '9pt']);
+  assert.equal(spans[1].style.fontFamily, 'serif');
+  assert.equal(spans[1].style.color, 'rgb(18, 52, 86)');
+  font.font_size_pt = 36;
+  assert.match(render(), /页脚中间放不下/);
+  font.font_size_pt = 37;
+  assert.match(render(), /页脚字号/);
+});

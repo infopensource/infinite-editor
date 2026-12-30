@@ -54,3 +54,15 @@ test('old fields stay readable and legacy region formatting expands to per-field
   assert.deepEqual(pageDocToFields(pageFieldsToDoc(parts, { bold: true })),
     parts.map(part => ({ ...part, marks: ['bold'] })));
 });
+
+test('font changes across text and page fields preserve independent marks and undo', () => {
+  const parts = [{ kind: 'text', value: '第', font: { color: '#abcdef' } },
+    { kind: 'page', marks: ['bold'], font: { font_size_pt: 12 } }, { kind: 'pages' }];
+  let state = EditorState.create({ doc: pageFieldsToDoc(parts), plugins: [history()] });
+  const dispatch = tr => { state = state.apply(tr); };
+  dispatch(state.tr.addMark(1, 3, pageTextSchema.marks.font_family.create({ value: 'serif' })));
+  assert.deepEqual(pageDocToFields(state.doc), parts.map((part, i) =>
+    i === 2 ? part : { ...part, font: { ...part.font, font_family: 'serif' } }));
+  undo(state, dispatch);
+  assert.deepEqual(pageDocToFields(state.doc), parts);
+});

@@ -5,7 +5,8 @@
 .page-furniture-text-toolbar [data-mark="italic"] { font-style: italic; }
 .page-furniture-text-toolbar [data-mark="underline"] { text-decoration: underline; }
 .page-furniture-text-toolbar [data-mark="strikethrough"] { text-decoration: line-through; }
-.page-furniture-text-editor { min-height: 34px; max-width: 100%; overflow-x: auto; padding: 6px 8px; border: 1px solid #cbd6e1; border-radius: 5px; background: #fff; color: #24364b; font: 13px/1.4 "Segoe UI", "Microsoft YaHei", sans-serif; white-space: pre; overflow-wrap: normal; }
+.page-furniture-text-editor { -webkit-user-select: text; user-select: text; min-height: 34px; max-width: 100%; overflow-x: auto; padding: 6px 8px; border: 1px solid #cbd6e1; border-radius: 5px; background: #fff; color: #24364b; font: 13px/1.4 "Segoe UI", "Microsoft YaHei", sans-serif; white-space: pre; overflow-wrap: normal; }
+.page-font-target:not(:focus) .page-font-selection { background-color: #b8d9ff80; }
 .page-furniture-text-editor p { margin: 0; white-space: pre; }
 .page-furniture-text-editor strong { font-weight: bold; }
 .page-furniture-text-editor em { font-style: italic; }

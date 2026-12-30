@@ -10,6 +10,10 @@ export function defaultPageFurniture() {
 export function pageRegionFont(style) {
   return `${style.italic ? 'italic' : 'normal'} ${style.bold ? 'bold' : 'normal'} ${style.font_size_pt * 96 / 72}px ${style.font_family}`;
 }
+export const PAGE_FONT_KEYS = ['font_family', 'font_size_pt', 'color'];
+export function pageFontCSS(font) {
+  return { fontFamily: font.font_family, fontSize: `${font.font_size_pt}pt`, color: font.color };
+}
 export const PAGE_TEXT_MARKS = ['bold', 'italic', 'underline', 'strikethrough'];
 export function pageFieldMarks(part, style = {}) {
   return PAGE_TEXT_MARKS.filter(mark => part.marks ? part.marks.includes(mark) : style[mark]);
@@ -25,9 +29,11 @@ export function pageTextRuns(parts, style) {
   for (const part of parts) {
     if (part.kind === 'image') { runs.push(part); continue; }
     const marks = pageFieldMarks(part, style);
+    const font = { ...style, ...part.font };
     const previous = runs.at(-1);
-    if (previous?.kind === 'text' && previous.marks.join() === marks.join()) previous.parts.push(part);
-    else runs.push({ kind: 'text', parts: [part], marks });
+    if (previous?.kind === 'text' && previous.marks.join() === marks.join()
+      && PAGE_FONT_KEYS.every(key => previous.font[key] === font[key])) previous.parts.push(part);
+    else runs.push({ kind: 'text', parts: [part], marks, font });
   }
   return runs;
 }
@@ -39,13 +45,13 @@ export function measurePageSlot(context, parts, style, total) {
       height = Math.max(height, run.height_mm * MM);
       continue;
     }
-    context.font = pageRegionFont({ ...style, bold: run.marks.includes('bold'), italic: run.marks.includes('italic') });
+    context.font = pageRegionFont({ ...run.font, bold: run.marks.includes('bold'), italic: run.marks.includes('italic') });
     let digit = '0';
     for (const candidate of '123456789') if (context.measureText(candidate).width > context.measureText(digit).width) digit = candidate;
     const text = resolvePageFields(run.parts, digit.repeat(String(total).length), total);
     invalidText ||= /[\r\n\t]/.test(text);
     width += context.measureText(text).width;
-    height = Math.max(height, style.font_size_pt * 96 / 72 * 1.3);
+    height = Math.max(height, run.font.font_size_pt * 96 / 72 * 1.3);
   }
   return { width, height, invalidText };
 }
@@ -128,7 +134,7 @@ export function createPageRegion(kind, region, geometry, metrics, total) {
       if (run.kind === 'text') {
         const span = document.createElement('span');
         span.textContent = resolvePageFields(run.parts, geometry.index + 1, total);
-        Object.assign(span.style, pageTextCSS(run.marks), { flexShrink: '0', userSelect: 'none' });
+        Object.assign(span.style, pageTextCSS(run.marks), pageFontCSS(run.font), { flexShrink: '0', userSelect: 'none' });
         cell.appendChild(span);
         continue;
       }
@@ -156,9 +162,15 @@ export function validatePageFurniture(value, metrics, total = 1) {
     const padding = regionPadding(style);
     if (Object.values({ ...spacing, left: style.margin_left_mm ?? 0, right: style.margin_right_mm ?? 0, pt: padding.top, pb: padding.bottom, pl: padding.left, pr: padding.right }).some(value => !Number.isFinite(value) || value < 0 || value > 100)) return `${label}留白和栏间距必须在 0–100 mm 之间`;
     const width = (metrics.width - (spacing.left + spacing.right + padding.left + padding.right + 2 * spacing.gap) * MM) / 3;
-    if (!Number.isFinite(style.font_size_pt) || style.font_size_pt < 6 || style.font_size_pt > 36) return `${label}字号必须在 6–36 pt 之间`;
-    if (!/^#[0-9a-f]{6}$/i.test(style.color)) return `${label}颜色必须为 #RRGGBB`;
-    if (globalThis.CSS?.supports && !CSS.supports('font-family', style.font_family)) return `${label}字体名称无效`;
+    const fonts = [style];
+    for (const slot of ['left', 'center', 'right']) {
+      for (const part of region[slot]) if (part.font) fonts.push({ ...style, ...part.font });
+    }
+    for (const font of fonts) {
+      if (!Number.isFinite(font.font_size_pt) || font.font_size_pt < 6 || font.font_size_pt > 36) return `${label}字号必须在 6–36 pt 之间`;
+      if (!/^#[0-9a-f]{6}$/i.test(font.color)) return `${label}颜色必须为 #RRGGBB`;
+      if (globalThis.CSS?.supports && !CSS.supports('font-family', font.font_family)) return `${label}字体名称无效`;
+    }
     if (!region.enabled) continue;
     if (!Number.isFinite(width) || width <= 0 || style.font_size_pt * 96 / 72 * 1.3 + (style.separator ? 96 / 144 : 0) + (spacing.top + spacing.bottom + padding.top + padding.bottom) * MM > margin) return `${label}放不下，请增大对应页边距或减小字号`;
     context ??= document.createElement('canvas').getContext('2d');

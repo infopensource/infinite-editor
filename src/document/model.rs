@@ -378,6 +378,16 @@ pub struct PageFurnitureSettings {
     pub footer: PageRegion,
 }
 
+fn validate_page_color(name: &str, color: &str) -> Result<(), String> {
+    if color.len() != 7
+        || !color.starts_with('#')
+        || !color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(format!("{name}颜色必须为 #RRGGBB"));
+    }
+    Ok(())
+}
+
 impl PageFurnitureSettings {
     pub fn validate(&self, margins: &PageMargins) -> Result<(), String> {
         for (name, region, available) in [
@@ -412,6 +422,22 @@ impl PageFurnitureSettings {
                 .chain(&region.center)
                 .chain(&region.right)
             {
+                if let Some(font) = field.font() {
+                    if let Some(size) = font.font_size_pt {
+                        if !(6.0..=36.0).contains(&size) {
+                            return Err(format!("{name}字号必须在 6–36 pt 之间"));
+                        }
+                        content_height = content_height.max(size * 25.4 / 72.0 * 1.3);
+                    }
+                    if let Some(color) = &font.color {
+                        validate_page_color(name, color)?;
+                    }
+                    if font.font_family.as_ref().is_some_and(|family| {
+                        family.trim().is_empty() || family.chars().any(char::is_control)
+                    }) {
+                        return Err(format!("{name}字体名称无效"));
+                    }
+                }
                 if let PageField::Image {
                     src,
                     width_mm,
@@ -461,13 +487,7 @@ impl PageFurnitureSettings {
                     "{name}放不下，请减少上下留白、增大页边距或减小字号"
                 ));
             }
-            let color = &region.style.color;
-            if color.len() != 7
-                || !color.starts_with('#')
-                || !color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err(format!("{name}颜色必须为 #RRGGBB"));
-            }
+            validate_page_color(name, &region.style.color)?;
             for slot in [&region.left, &region.center, &region.right] {
                 if slot.iter().any(|part| matches!(part, PageField::Text { value, .. } if value.chars().any(char::is_control))) {
                     return Err(format!("{name}仅支持单行文本"));
@@ -496,14 +516,20 @@ pub enum PageField {
         value: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         marks: Vec<PageTextMark>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<PageFont>,
     },
     Page {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         marks: Vec<PageTextMark>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<PageFont>,
     },
     Pages {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         marks: Vec<PageTextMark>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<PageFont>,
     },
     Image {
         src: String,
@@ -511,6 +537,27 @@ pub enum PageField {
         width_mm: f32,
         height_mm: f32,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageFont {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size_pt: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+impl PageField {
+    pub fn font(&self) -> Option<&PageFont> {
+        match self {
+            Self::Text { font, .. } | Self::Page { font, .. } | Self::Pages { font, .. } => {
+                font.as_ref()
+            }
+            Self::Image { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -716,6 +763,11 @@ mod tests {
         layout.page_furniture.header.enabled = true;
         layout.page_furniture.header.left = vec![PageField::Text {
             value: "标题".into(),
+            font: Some(PageFont {
+                font_family: Some("Arial".into()),
+                font_size_pt: Some(14.0),
+                color: Some("#abcdef".into()),
+            }),
             marks: vec![PageTextMark::Bold, PageTextMark::Italic],
         }];
         layout.page_furniture.header.style.color = "#ff0000".into();
@@ -728,13 +780,16 @@ mod tests {
         layout.page_furniture.footer.style.column_gap_mm = 5.0;
         layout.page_furniture.footer.center = vec![
             PageField::Page {
+                font: None,
                 marks: vec![PageTextMark::Underline],
             },
             PageField::Text {
                 value: "/".into(),
+                font: None,
                 marks: vec![],
             },
             PageField::Pages {
+                font: None,
                 marks: vec![PageTextMark::Strikethrough],
             },
         ];
@@ -784,6 +839,7 @@ mod tests {
         let mut layout = LayoutDocument::default();
         layout.page_furniture.header.left = vec![PageField::Text {
             value: "第一行\n第二行".into(),
+            font: None,
             marks: vec![PageTextMark::Bold],
         }];
         assert!(layout

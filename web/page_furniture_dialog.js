@@ -1,7 +1,7 @@
 import { mountPageTextEditor } from './page_furniture_text.js';
 import { importPageImage, fitPageImage } from './page_furniture_image.js';
 import { defaultPageFurniture, furnitureRoot, readPageFurniture, publishPageFurniture,
-  PAGE_TEXT_MARKS, pageFieldMarks, renderPageFurniture, validatePageFurniture, pageGeometry, MM } from './page_furniture.js';
+  PAGE_FONT_KEYS, pageFontCSS, PAGE_TEXT_MARKS, pageFieldMarks, renderPageFurniture, validatePageFurniture, pageGeometry, MM } from './page_furniture.js';
 
 export function openPageFurnitureDialog(api) {
   const existing = document.getElementById('page-furniture-dialog');
@@ -118,11 +118,49 @@ export function openPageFurnitureDialog(api) {
     for (const key of ['enabled', 'hide_first_page']) {
       bindInput(panel, key, region[key], value => { region[key] = value; });
     }
-    bindInput(panel, 'font_family', region.style.font_family, value => { region.style.font_family = value || 'system-ui'; });
-    for (const key of ['color', 'separator']) {
-      bindInput(panel, key, region.style[key], value => { region.style[key] = value; });
+    // Keep the ProseMirror selection while the font controls have DOM focus.
+    const views = [];
+    let selectedView = null;
+    const heading = panel.querySelector('.page-furniture-typography h3');
+    const fontControls = {};
+    const syncFontControls = view => {
+      const { doc, selection } = view.state;
+      selectedView?.dom.classList.remove('page-font-target');
+      selectedView = selection.empty ? null : view;
+      selectedView?.dom.classList.add('page-font-target');
+      heading.textContent = selectedView ? '字体 · 选中内容' : '字体 · 区域默认';
+      const values = {};
+      if (selectedView) doc.nodesBetween(selection.from, selection.to, node => {
+        if (!node.isInline) return;
+        for (const key of PAGE_FONT_KEYS) {
+          const mark = view.state.schema.marks[key].isInSet(node.marks);
+          const value = mark?.attrs.value ?? region.style[key];
+          values[key] = key in values && values[key] !== value ? null : value;
+        }
+      });
+      for (const key of PAGE_FONT_KEYS) {
+        const mixed = values[key] === null;
+        const control = fontControls[key];
+        control.placeholder = mixed ? '混合' : '';
+        control.value = mixed && key !== 'color' ? '' : values[key] ?? region.style[key];
+      }
+    };
+    for (const key of PAGE_FONT_KEYS) {
+      fontControls[key] = bindInput(panel, key, region.style[key], raw => {
+        const value = key === 'font_size_pt' ? (raw === '' ? NaN : Number(raw)) : raw || 'system-ui';
+        if (!selectedView) {
+          region.style[key] = value;
+          for (const view of views) Object.assign(view.dom.style, pageFontCSS(region.style));
+          return;
+        }
+        const { selection: { from, to }, tr, schema } = selectedView.state;
+        const type = schema.marks[key];
+        selectedView.dispatch(value === region.style[key] ? tr.removeMark(from, to, type)
+          : tr.addMark(from, to, type.create({ value })));
+      });
     }
-    for (const key of ['font_size_pt', 'margin_top_mm', 'margin_bottom_mm',
+    bindInput(panel, 'separator', region.style.separator, value => { region.style.separator = value; });
+    for (const key of ['margin_top_mm', 'margin_bottom_mm',
       'column_gap_mm', 'padding_top_mm',
       'padding_bottom_mm', 'padding_left_mm', 'padding_right_mm']) {
       bindInput(panel, key, region.style[key], value => { region.style[key] = value === '' ? NaN : Number(value); });
@@ -151,10 +189,13 @@ export function openPageFurnitureDialog(api) {
     }
     for (const slot of ['left', 'center', 'right']) {
       const slotEditor = panel.querySelector(`[data-slot="${slot}"]`);
-      textEditors.push(mountPageTextEditor(slotEditor, region[slot], region.style, parts => {
+      const view = mountPageTextEditor(slotEditor, region[slot], region.style, parts => {
         region[slot] = [...parts, ...region[slot].filter(part => part.kind === 'image')];
         if (!composing) scheduleRefresh();
-      }));
+      }, syncFontControls);
+      Object.assign(view.dom.style, pageFontCSS(region.style));
+      views.push(view);
+      textEditors.push(view);
       const picker = slotEditor.querySelector('[type="file"]');
       const choose = slotEditor.querySelector('.page-furniture-image-button');
       choose.addEventListener('click', () => picker.click());

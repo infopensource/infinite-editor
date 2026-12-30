@@ -238,6 +238,19 @@ function verifyRegions(total, zoom = 1) {
     richField.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
     await pause(50);
     assert(richField.querySelector('em'), 'Local formatting redo failed');
+    for (const [key, value] of [['font_family', 'serif'], ['font_size_pt', '12'], ['color', '#123456']]) {
+      const control = richDialog.querySelector(`[data-field="${key}"]`);
+      control.focus();
+      control.value = value;
+      control.dispatchEvent(new Event('input', { bubbles: true }));
+      await pause(50);
+    }
+    const styled = richField.querySelector('strong');
+    assert(getComputedStyle(styled).fontFamily === 'serif' && getComputedStyle(styled).fontSize === '16px'
+      && getComputedStyle(styled).color === 'rgb(18, 52, 86)', 'Font controls lost the selection on blur');
+    const runs = page.querySelector('.infinite-page-header').firstChild.children;
+    assert(runs.length === 3 && runs[1].style.fontFamily === 'serif' && runs[1].style.fontSize === '12pt'
+      && runs[0].style.fontFamily !== 'serif' && runs[2].style.fontSize !== '12pt', 'Selected font leaked into neighbors');
     richDialog.querySelector('[type="submit"]').click();
     await pause(100);
     const richParts = api.getPageFurniture().header.left;
@@ -246,6 +259,7 @@ function verifyRegions(total, zoom = 1) {
     const restoredRich = document.getElementById('page-furniture-dialog');
     assert(restoredRich.querySelector('[aria-label="页眉左侧"] strong')?.textContent === '加粗', 'Reopening lost selected formatting');
     const restoredField = restoredRich.querySelector('[aria-label="页眉左侧"]');
+    assert(getComputedStyle(restoredField.querySelector('strong')).color === 'rgb(18, 52, 86)', 'Reopening lost selected color');
     restoredField.focus();
     const tail = restoredField.querySelector('p').lastChild;
     window.getSelection().setBaseAndExtent(tail, tail.textContent.length, tail, tail.textContent.length);
@@ -281,6 +295,23 @@ function verifyRegions(total, zoom = 1) {
     assert(right.querySelector('s [data-page-field="page"]'), 'Copy/paste lost field formatting');
     right.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
     assert(restoredRich.open, 'Enter submitted the settings from a text editor');
+    restoredRich.querySelector('.page-furniture-tab[data-region="footer"]').click();
+    const footerField = restoredRich.querySelector('[aria-label="页脚中间"]');
+    footerField.focus();
+    const footerRange = document.createRange();
+    footerRange.selectNode(footerField.querySelector('[data-page-field="page"]'));
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(footerRange);
+    await pause(50);
+    const footerSize = restoredRich.querySelector('[aria-label="页脚字号 (pt)"]');
+    footerSize.focus();
+    footerSize.value = '13';
+    footerSize.dispatchEvent(new Event('input', { bubbles: true }));
+    await pause(50);
+    assert(footerField.querySelector('.page-font-selection'), 'Footer selection disappeared during formatting');
+    const footerRuns = page.querySelector('.infinite-page-footer').children[1].children;
+    assert(footerRuns.length === 3 && footerRuns[1].style.fontSize === '13pt'
+      && footerRuns[2].style.fontSize === '10pt', 'Selected footer page number changed the total');
     restoredRich.close(); await pause(50);
     session.command('undo'); await pause(100);
     assert(api.getPageFurniture().header.left[0].value === '独立页眉', 'Formatting apply was not a single document undo');

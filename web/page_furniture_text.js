@@ -1,11 +1,31 @@
 import { Schema, Slice } from 'prosemirror-model';
 import { EditorState } from 'prosemirror-state';
-import { EditorView } from 'prosemirror-view';
+import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { toggleMark, selectAll } from 'prosemirror-commands';
 import { keymap } from 'prosemirror-keymap';
 import { history, undo, redo } from 'prosemirror-history';
 import { InputRule, inputRules, undoInputRule } from 'prosemirror-inputrules';
-import { PAGE_TEXT_MARKS, pageFieldMarks, parsePageFields } from './page_furniture.js';
+import { PAGE_FONT_KEYS, PAGE_TEXT_MARKS, pageFieldMarks, parsePageFields } from './page_furniture.js';
+
+function fontMark(key) {
+  const attribute = `data-page-${key}`;
+  return {
+    attrs: { value: {} },
+    toDOM(mark) {
+      const span = document.createElement('span');
+      const { value } = mark.attrs;
+      span.setAttribute(attribute, value);
+      if (key === 'font_size_pt') span.style.fontSize = `${value}pt`;
+      else if (key === 'font_family') span.style.fontFamily = value;
+      else span.style.color = value;
+      return span;
+    },
+    parseDOM: [{ tag: `span[${attribute}]`, getAttrs(dom) {
+      const value = dom.getAttribute(attribute);
+      return { value: key === 'font_size_pt' ? Number(value) : value };
+    } }],
+  };
+}
 
 export const pageTextSchema = new Schema({
   nodes: {
@@ -22,6 +42,7 @@ export const pageTextSchema = new Schema({
     },
   },
   marks: {
+    ...Object.fromEntries(PAGE_FONT_KEYS.map(key => [key, fontMark(key)])),
     bold: { toDOM: () => ['strong', 0], parseDOM: [{ tag: 'strong' }, { tag: 'b' }, { style: 'font-weight=bold' }] },
     italic: { toDOM: () => ['em', 0], parseDOM: [{ tag: 'em' }, { tag: 'i' }, { style: 'font-style=italic' }] },
     underline: { toDOM: () => ['u', 0], parseDOM: [{ tag: 'u' }] },
@@ -32,18 +53,31 @@ export const pageTextSchema = new Schema({
 export function pageFieldsToDoc(parts, style = {}) {
   const nodes = parts.filter(part => part.kind !== 'image').flatMap(part => {
     const marks = pageFieldMarks(part, style).map(mark => pageTextSchema.marks[mark].create());
+    for (const key of PAGE_FONT_KEYS) {
+      if (part.font?.[key] != null) marks.push(pageTextSchema.marks[key].create({ value: part.font[key] }));
+    }
     return part.kind === 'text'
       ? (part.value ? [pageTextSchema.text(part.value, marks)] : [])
       : [pageTextSchema.nodes.field.create({ kind: part.kind }, null, marks)];
   });
   return pageTextSchema.node('doc', null, [pageTextSchema.node('paragraph', null, nodes)]);
 }
+function fieldFormatting(markSet) {
+  const result = {};
+  for (const mark of markSet) {
+    const key = mark.type.name;
+    if (PAGE_FONT_KEYS.includes(key)) (result.font ??= {})[key] = mark.attrs.value;
+    else (result.marks ??= []).push(key);
+  }
+  return result;
+}
+
 export function pageDocToFields(doc) {
   const parts = [];
   doc.firstChild.forEach(node => {
-    const marks = node.marks.map(mark => mark.type.name);
+    const formatting = fieldFormatting(node.marks);
     const fields = node.isText ? parsePageFields(node.text) : [{ kind: node.attrs.kind }];
-    for (const part of fields) parts.push(marks.length ? { ...part, marks } : part);
+    for (const part of fields) parts.push({ ...part, ...formatting });
   });
   return parts;
 }
@@ -58,7 +92,7 @@ export function pageMarkActive(state, name) {
   return found && all;
 }
 
-export function mountPageTextEditor(slot, parts, style, onChange) {
+export function mountPageTextEditor(slot, parts, style, onChange, onSelection) {
   const host = slot.querySelector('[data-field="text"]');
   const label = host.getAttribute('aria-label');
   host.removeAttribute('aria-label');
@@ -82,10 +116,19 @@ export function mountPageTextEditor(slot, parts, style, onChange) {
   const view = new EditorView(host, {
     state,
     attributes: { role: 'textbox', 'aria-label': label, 'aria-multiline': 'false', class: 'page-furniture-text-editor' },
+    decorations({ doc, selection }) {
+      if (selection.empty) return null;
+      const from = Math.max(1, selection.from);
+      const to = Math.min(doc.content.size - 1, selection.to);
+      return from < to ? DecorationSet.create(doc, [
+        Decoration.inline(from, to, { class: 'page-font-selection' }),
+      ]) : null;
+    },
     dispatchTransaction(transaction) {
       const next = view.state.apply(transaction);
       view.updateState(next);
       updateButtons(next);
+      if (view.hasFocus()) onSelection(view);
       if (transaction.docChanged) onChange(pageDocToFields(next.doc));
     },
     handleKeyDown(_view, event) {
@@ -94,6 +137,7 @@ export function mountPageTextEditor(slot, parts, style, onChange) {
       return true;
     },
     handleDOMEvents: {
+      focus(view) { onSelection(view); return false; },
       beforeinput(_view, event) {
         if (!['insertParagraph', 'insertLineBreak'].includes(event.inputType)) return false;
         event.preventDefault();
@@ -110,9 +154,9 @@ export function mountPageTextEditor(slot, parts, style, onChange) {
       if (event.clipboardData.getData('text/html').includes('data-pm-slice')) {
         const collect = node => {
           if (node.isText) copied.push(...parsePageFields(node.text.replace(/[\r\n\t]+/g, ' '))
-            .map(part => ({ ...part, marks: node.marks.map(mark => mark.type.name) })));
+            .map(part => ({ ...part, ...fieldFormatting(node.marks) })));
           else if (node.type === pageTextSchema.nodes.field) copied.push({ kind: node.attrs.kind,
-            marks: node.marks.map(mark => mark.type.name) });
+            ...fieldFormatting(node.marks) });
           else node.forEach(collect);
         };
         slice.content.forEach((node, _offset, index) => {
@@ -121,7 +165,7 @@ export function mountPageTextEditor(slot, parts, style, onChange) {
         });
       }
       const fragment = pageFieldsToDoc(copied.length ? copied : parsePageFields(text).map(part =>
-        ({ ...part, marks: marks.map(mark => mark.type.name) }))).firstChild.content;
+        ({ ...part, ...fieldFormatting(marks) }))).firstChild.content;
       view.dispatch(view.state.tr.replaceSelection(new Slice(fragment, 0, 0)).scrollIntoView());
       return true;
     },
@@ -134,6 +178,10 @@ export function mountPageTextEditor(slot, parts, style, onChange) {
       view.focus();
     });
   }
+  view.dom.addEventListener('infinite-local-command', ({ detail }) => {
+    const command = { ...commands, strike: commands.strikethrough, undo, redo }[detail];
+    if (!view.composing) command?.(view.state, view.dispatch);
+  });
   updateButtons(state);
   return view;
 }
