@@ -103,6 +103,18 @@ pub(crate) fn execute(mut state: PackageSession, message: &Value) -> Result<Valu
                 .decode(source)
                 .map_err(|_| "Base64 内容无效")?,
             Some("utf8") => source.as_bytes().to_vec(),
+            Some("theme-json") => {
+                let package = workspace.document.package_contents()?;
+                if path != package.layout || source.len() as u64 > crate::document::MAX_THEME_BYTES
+                {
+                    return Err("主题只能应用于布局入口，且不能超过 16 KiB".into());
+                }
+                let theme: crate::document::CustomPaperTheme = serde_json::from_str(source)
+                    .map_err(|error| format!("主题格式无效：{error}"))?;
+                let mut layout = workspace.document.layout.clone();
+                theme.apply(&mut layout)?;
+                crate::storage::layout_text(package, &layout)?.into_bytes()
+            }
             _ => return Err("文件编码无效".into()),
         };
         let expected = match message.get("expected") {
@@ -156,6 +168,48 @@ fn read_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_write_checks_layout_version_and_preserves_content() {
+        fn app() -> Element {
+            let state = PackageSession {
+                document: use_signal(|| ProjectDocument::new_package("原文".into())),
+                resources: use_signal(ResourceBundle::default),
+                location: use_signal(|| None),
+                revision: use_signal(|| 7),
+                editor_revision: use_signal(|| 3),
+                status: use_signal(String::new),
+            };
+            let path = state
+                .document
+                .peek()
+                .package_contents()
+                .unwrap()
+                .layout
+                .clone();
+            let mut request = json!({
+                "action":"read", "package":"document-7", "path":path, "encoding":"utf8",
+                "offset":0, "length":1, "snapshot":{"documentRevision":7,"editRevision":3}
+            });
+            request["expected"] = execute(state, &request).unwrap()["version"].clone();
+            request["action"] = json!("write");
+            request["encoding"] = json!("theme-json");
+            let mut theme = json!({"version":1,"name":"示例","id":"sample","style":{"margins_mm":[25,20,25,90]}});
+            request["content"] = json!(theme.to_string());
+            assert!(execute(state, &request).is_err());
+            theme["style"]["margins_mm"][3] = json!(35);
+            request["content"] = json!(theme.to_string());
+            assert_eq!(execute(state, &request).unwrap()["applied"], true);
+            assert!(execute(state, &request).is_err());
+            let doc = state.document.peek();
+            assert_eq!(doc.markdown, "原文");
+            assert_eq!(doc.layout.margins.left_mm, 35.0);
+            assert_eq!(doc.layout.margins.right_mm, 20.0);
+            assert_eq!(doc.layout.custom_paper_theme.as_ref().unwrap().name, "示例");
+            rsx! {}
+        }
+        VirtualDom::new(app).rebuild_in_place();
+    }
 
     #[test]
     fn standalone_sessions_do_not_expose_or_create_a_package() {

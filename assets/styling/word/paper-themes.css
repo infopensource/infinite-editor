@@ -96,6 +96,7 @@
     widows: 2;
 }
 .paper-theme :is(.ProseMirror, .markdown-rendered-html) > p { text-indent: var(--paper-indent); }
+.paper-theme :is(.ProseMirror, .markdown-rendered-html) > p:is([style*="text-align:center"], [style*="text-align: center"], [style*="text-align:right"], [style*="text-align: right"]),
 .paper-theme :is(.ProseMirror, .markdown-rendered-html) > :is(h1,h2,h3,h4,h5,h6) + p { text-indent: 0; }
 .paper-theme :is(.ProseMirror, .markdown-rendered-html) :is(h1,h2,h3,h4,h5,h6) {
     color: inherit;

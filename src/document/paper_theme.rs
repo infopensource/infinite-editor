@@ -210,6 +210,9 @@ pub struct ThemeStyle {
     line_height: f32,
     paragraph_spacing_pt: f32,
     margin_mm: f32,
+    /// Optional clockwise overrides in millimetres, starting at the top.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    margins_mm: Option<[f32; 4]>,
     title_size_pt: f32,
     section_size_pt: f32,
     body_indent_em: f32,
@@ -295,6 +298,7 @@ impl Default for ThemeStyle {
             line_height: 1.5,
             paragraph_spacing_pt: 6.0,
             margin_mm: 25.0,
+            margins_mm: None,
             title_size_pt: 21.0,
             section_size_pt: 13.0,
             body_indent_em: 0.0,
@@ -347,6 +351,11 @@ impl CustomPaperTheme {
             return Err("accent 须为 #RRGGBB 颜色".into());
         }
         let s = &self.style;
+        if let Some(margins) = s.margins_mm {
+            if margins.iter().any(|v| !(0.0..=50.0).contains(v)) {
+                return Err("margins_mm 各边须为 0–50 mm".into());
+            }
+        }
         let limits = [
             ("body_size_pt", s.body_size_pt, 8.0..=18.0),
             ("line_height", s.line_height, 1.15..=2.5),
@@ -378,11 +387,12 @@ impl CustomPaperTheme {
                 PaperMode::Custom
             }
         };
+        let [top_mm, right_mm, bottom_mm, left_mm] = s.margins_mm.unwrap_or([s.margin_mm; 4]);
         next.margins = PageMargins {
-            top_mm: s.margin_mm,
-            bottom_mm: s.margin_mm,
-            left_mm: s.margin_mm,
-            right_mm: s.margin_mm,
+            top_mm,
+            right_mm,
+            bottom_mm,
+            left_mm,
         };
         next.typography = TypographySettings {
             body_font: s.font.family().into(),
@@ -391,7 +401,11 @@ impl CustomPaperTheme {
             paragraph_spacing_pt: s.paragraph_spacing_pt,
         };
         next.custom_paper_theme = Some(self.clone());
+        let requested = next.margins.clone();
         next.validate_and_normalize()?;
+        if next.margins != requested {
+            return Err("页边距过大，请为正文保留足够空间".into());
+        }
         *layout = next;
         Ok(())
     }
