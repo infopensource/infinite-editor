@@ -1,3 +1,4 @@
+use super::super::platform::javascript::eval_reply;
 use crate::document::{NoteKind, ProjectDocument, ResourceBundle};
 use crate::engine::{EditorMode, ParserGateway};
 use dioxus::prelude::*;
@@ -23,10 +24,9 @@ pub(crate) fn set_document(
     selection: Option<(usize, usize)>,
 ) {
     spawn(async move {
-        let view_epoch = document::eval(&format!(
+        let view_epoch = eval_reply::<Option<u64>>(&format!(
             "return window.InfiniteWysiwygEditor?.viewEpoch('{PROSEMIRROR_HOST_ID}') ?? null;"
         ))
-        .join::<Option<u64>>()
         .await
         .unwrap_or(None);
         let update = super::super::platform::background::run(move || {
@@ -98,35 +98,31 @@ fn mount_editor(
                     return await window.InfiniteWysiwygEditor.whenReady('{PROSEMIRROR_HOST_ID}', {mount_id});
                 }};
                 const isReady = () => window.InfiniteWysiwygEditor && window.InfiniteMarkdownEditor;
-                if (isReady()) return JSON.stringify(await mount());
+                if (isReady()) return mount();
                 return await new Promise((resolve) => {{
                     const events = ['infinite-wysiwyg-editor-ready', 'infinite-markdown-editor-ready'];
                     const cleanup = () => {{
                         clearTimeout(timeout);
                         for (const event of events) window.removeEventListener(event, ready);
                     }};
-                    const ready = async () => {{
+                    const ready = () => {{
                         if (!isReady()) return;
                         cleanup();
-                        resolve(JSON.stringify(await mount()));
+                        resolve(mount());
                     }};
                     const timeout = setTimeout(() => {{
                         cleanup();
-                        resolve(JSON.stringify({{ ok: false, error: '编辑内核或文档控制器在 5 秒内未就绪' }}));
+                        resolve({{ ok: false, error: '编辑内核或文档控制器在 5 秒内未就绪' }});
                     }}, 5000);
                     for (const event of events) window.addEventListener(event, ready);
                     ready();
                 }});
             "#,
         );
-        let result = document::eval(&script).join::<String>().await;
+        let result = eval_reply::<serde_json::Value>(&script).await;
         loading.set(false);
         let mut ok = false;
-        match result
-            .map_err(|eval_error| eval_error.to_string())
-            .and_then(|json| {
-                serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string())
-            }) {
+        match result {
             Ok(value) if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) => {
                 error.set(None);
                 ok = true;

@@ -1,3 +1,4 @@
+use super::super::platform::javascript::eval_reply;
 use crate::components::ui::loading_dialog::LoadingDialog;
 use crate::config::{
     MIN_PAGE_CONTENT_WIDTH_MM, RULER_MAJOR_STEP_MM, RULER_MID_STEP_MM, RULER_MINOR_STEP_MM,
@@ -71,14 +72,10 @@ fn render_markdown_preview(resources: &ResourceBundle, document_revision: u64, e
 
 fn report_editor_result(
     operation: &str,
-    result: Result<String, dioxus::document::EvalError>,
+    result: Result<serde_json::Value, String>,
     mut editor_error: Signal<Option<String>>,
 ) -> bool {
-    let parsed = result.map_err(|error| error.to_string()).and_then(|json| {
-        serde_json::from_str::<serde_json::Value>(&json).map_err(|error| error.to_string())
-    });
-
-    match parsed {
+    match result {
         Ok(value) if value.get("ok").and_then(|ok| ok.as_bool()) == Some(true) => {
             editor_error.set(None);
             true
@@ -114,7 +111,7 @@ fn mount_markdown_editor(
         let script = format!(
             r#"
                 await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-                const mount = () => {{
+                const mount = async () => {{
                     // The Markdown controller owns the history for both editing
                     // surfaces. Mounting source mode only attaches a new view to
                     // that persistent document session.
@@ -123,19 +120,19 @@ fn mount_markdown_editor(
                         '{MARKDOWN_PREVIEW_PANE_ID}'
                     );
                 }};
-                if (window.InfiniteMarkdownEditor) return JSON.stringify(mount());
+                if (window.InfiniteMarkdownEditor) return mount();
 
                 return await new Promise((resolve) => {{
                     const ready = () => {{
                         clearTimeout(timeout);
-                        resolve(JSON.stringify(mount()));
+                        resolve(mount());
                     }};
                     const timeout = setTimeout(() => {{
                         window.removeEventListener('infinite-markdown-editor-ready', ready);
-                        resolve(JSON.stringify({{
+                        resolve({{
                             ok: false,
                             error: 'CodeMirror 脚本在 5 秒内未就绪'
-                        }}));
+                        }});
                     }}, 5000);
                     window.addEventListener('infinite-markdown-editor-ready', ready, {{ once: true }});
                 }});
@@ -144,7 +141,7 @@ fn mount_markdown_editor(
             bridge_id = MARKDOWN_DOCUMENT_BRIDGE_ID,
         );
 
-        let result = document::eval(&script).join::<String>().await;
+        let result = eval_reply(&script).await;
         loading.set(false);
         let ok = report_editor_result("初始化", result, editor_error);
         on_mount_result.call((EditorMode::MarkdownSource, document_revision, ok));

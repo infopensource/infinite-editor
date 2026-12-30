@@ -32,8 +32,10 @@ pub fn LoadingDialog(
         .unwrap_or(false)
     });
     use_effect(move || {
-        delay_generation.with_mut(|generation| *generation = generation.wrapping_add(1));
-        let generation = delay_generation();
+        let generation = delay_generation.with_mut(|generation| {
+            *generation = generation.wrapping_add(1);
+            *generation
+        });
         delay_elapsed.set(false);
         if !active() {
             return;

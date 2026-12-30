@@ -1,4 +1,5 @@
 //! Editor bridge messages and mode-switch coordination.
+use super::super::platform::javascript::eval_reply;
 use crate::document::ProjectDocument;
 use crate::engine::EditorMode;
 use dioxus::prelude::*;
@@ -56,11 +57,9 @@ pub(crate) fn request_editor_mode(
         "wysiwyg"
     };
     spawn(async move {
-        let result = document::eval(&format!(
-            "return JSON.stringify(window.InfiniteMarkdownEditor?.requestModeSwitch('{name}') ?? {{ ok: false, error: '编辑调度器尚未就绪' }});"
-        )).join::<String>().await
-            .map_err(|error| error.to_string())
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|error| error.to_string()));
+        let result = eval_reply::<serde_json::Value>(&format!(
+            "return window.InfiniteMarkdownEditor?.requestModeSwitch('{name}') ?? {{ ok: false, error: '编辑调度器尚未就绪' }};"
+        )).await;
         match result {
             Ok(value)
                 if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
