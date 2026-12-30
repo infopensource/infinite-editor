@@ -4,7 +4,7 @@
 
 ## Plugins and AI assistant
 
-Use **插件管理** in the left activity bar to install, enable, configure or uninstall independent plugins. Enabled plugins have their own activity icons; disabling removes them. Enable
+Use **插件管理** in the left activity bar to install, enable, configure or uninstall independent plugins. The optional **引注与参考文献** plugin adds citation commands to the Insert ribbon. [Plugin instructions](plugins/references/README.md). Enable
 the optional Agent package and grant its capabilities, then open
 **AI 助手** to configure an HTTPS provider and a tool-capable text model. Chat is
 read-only; Agent proposes reviewed, undoable document edits. See the
@@ -13,7 +13,7 @@ read-only; Agent proposes reviewed, undoable document edits. See the
 Each plugin under `plugins/` is a separate npm project with its own lockfile,
 tests and build output. For example, run `npm ci`, `npm test` and `npm run build`
 inside `plugins/document-tools`; install the resulting `dist/*.infplugin.json`
-through the plugin manager. The root `npm run build:plugins` still builds and
+through the plugin manager. Run `npm --prefix plugins/references ci` before the first batch build to install the citation dependencies. The root `npm run build:plugins` still builds and
 collects all bundled plugins, and `npm run test:plugins` runs their unit tests.
 
 Extensions use SDK 2.0, `package.json` contributions and `activate(context)`.
@@ -441,6 +441,7 @@ cache for its `wasm-opt` executable.
 
 ```sh
 npm ci
+npm --prefix plugins/references ci
 npm test
 npm run test:links-browser
 cargo clippy --all-targets --features desktop -- -D warnings

@@ -1,4 +1,5 @@
 [
   "example.document-tools.infplugin.json",
-  "infinite.ai.infplugin.json"
+  "infinite.ai.infplugin.json",
+  "infinite.references.infplugin.json"
 ]

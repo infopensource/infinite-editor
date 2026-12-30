@@ -1,0 +1,76 @@
+{
+  "name": "@infinite-editor/plugin-references",
+  "version": "1.0.2",
+  "private": true,
+  "displayName": "引注与参考文献",
+  "description": "在正文或脚注中插入文献，预览、检查并统一引用格式。仅点击识别时向 Crossref 或 Open Library 发送 DOI 或 ISBN。",
+  "type": "module",
+  "engines": {
+    "node": ">=20",
+    "infinite": "^2.0.0"
+  },
+  "main": "./src/index.js",
+  "browser": {
+    "node-fetch": "./src/offline.js",
+    "sync-fetch": "./src/offline.js"
+  },
+  "scripts": {
+    "build": "infinite-plugin-build",
+    "test": "npm run build && node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@citation-js/core": "^0.8.2",
+    "@citation-js/plugin-bibtex": "^0.8.2",
+    "@citation-js/plugin-ris": "^0.8.2",
+    "citeproc": "2.5.0",
+    "fflate": "^0.8.4",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5"
+  },
+  "devDependencies": {
+    "@infinite-editor/plugin-sdk": "file:../../packages/plugin-sdk",
+    "jsdom": "^26.1.0"
+  },
+  "infinite": {
+    "id": "infinite.references",
+    "permissions": [
+      "document.read",
+      "document.propose",
+      "network"
+    ]
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "insert",
+        "title": "文献引用",
+        "permissions": [
+          "document.read",
+          "document.propose"
+        ]
+      },
+      {
+        "command": "check",
+        "title": "检查引用",
+        "permissions": [
+          "document.read"
+        ]
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "insert"
+        },
+        {
+          "command": "check"
+        }
+      ]
+    }
+  }
+}

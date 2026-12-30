@@ -98,6 +98,11 @@ try {
     const result = await testShortcuts({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
     if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
     console.log(JSON.stringify(result, null, 2));
+  } else if (process.argv.includes('--references')) {
+    const { testReferences } = await import('./references-browser.mjs');
+    const result = await testReferences({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });
+    if (exceptions.length || missing.length) throw new Error(JSON.stringify({ exceptions, missing }));
+    console.log(JSON.stringify(result, null, 2));
   } else if (process.argv.includes('--templates')) {
     const { testTemplates } = await import('./templates-browser.mjs');
     const result = await testTemplates({ send: (method, params) => send(method, params, sessionId), evaluate, until, output });

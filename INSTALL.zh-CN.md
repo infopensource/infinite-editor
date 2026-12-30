@@ -47,6 +47,7 @@ cargo install dioxus-cli --version 0.7.3 --locked
 
 ```bash
 npm ci
+npm --prefix plugins/references ci
 npm run build
 ```
 
@@ -163,11 +164,12 @@ pandoc --version
 
 ```bash
 npm ci
+npm --prefix plugins/references ci
 npm run build
 dx build --linux --release --locked
 ```
 
-三条命令全部成功后，重复第 5 节的安装命令，即可更新程序、运行资源和菜单入口。用户设置保存在独立的配置目录中。
+以上命令全部成功后，重复第 5 节的安装命令，即可更新程序、运行资源和菜单入口。用户设置保存在独立的配置目录中。
 
 ## 常见问题
 
